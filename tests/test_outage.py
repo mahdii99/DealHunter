@@ -123,3 +123,53 @@ def test_no_model_never_shows_another_kind_or_a_brand_inside_a_model_code():
     phone = agent.Product(store="Amazon.eg", title="Samsung Galaxy A36 5G 256GB", price=1, url="w")
     assert not agent._matches_request(tv, "refrigerator sharp 16")
     assert agent._matches_request(phone, "phone samsung galaxy a36")  # a title naming no kind is kept
+
+
+def test_budget_read_with_no_model():
+    """The shopper's budget as they write it, never a model number: "في حدود 15 ألف" is about 15,000 EGP."""
+    from app.query import budget_in, parse_query, without_budget
+    assert budget_in("موبايل كاميرته حلوة في حدود 15 ألف")[:2] == (10500, 17250)
+    assert budget_in("موبايل 15k")[:2] == (10500, 17250)
+    assert budget_in("لابتوب ب 30 الف")[:2] == (21000, 34500)
+    assert budget_in("غسالة من 9 لـ 12 ألف")[:2] == (9000, 12000)
+    assert budget_in("تلاجة تحت 20000")[:2] == (None, 20000)
+    assert budget_in("شاشة 55 بوصة فوق 10 الاف")[:2] == (10000, None)
+    for no_budget in ("عايز ايفون 15 برو", "شاشة 50 - 60 بوصة", "شاشة تحت 65 بوصة", "برفان 100 مل"):
+        assert budget_in(no_budget)[:2] == (None, None), no_budget
+    assert without_budget("موبايل كاميرته حلوة في حدود 15 ألف") == "موبايل كاميرته حلوة"
+    assert parse_query("لابتوب تحت 25 الف").max_price == 25000  # the thousands word counts
+    assert agent.describes("كاميرته") and agent.describes("حلوة") and not agent.describes("موبايل")
+
+
+def test_every_model_resting_keeps_to_the_budget(monkeypatch):
+    """Live 2026-11-28: "موبايل كاميرته حلوة في حدود 15 ألف" with every model resting showed an iPhone 15 at 54,444
+    ("15" read as its model). The quick answer keeps to the budget, and says what it couldn't compare."""
+    db.save_catalog([
+        {"url": "https://www.jumia.com.eg/iphone-15.html", "store": "Jumia",
+         "title": "Apple iPhone 15 128GB Black", "price": 54444},
+        {"url": "https://www.jumia.com.eg/redmi-note-14.html", "store": "Jumia",
+         "title": "Xiaomi Redmi Note 14 256GB 8GB", "price": 13999},
+        {"url": "https://www.amazon.eg/dp/B0A56A56A5", "store": "Amazon.eg",
+         "title": "Samsung Galaxy A26 5G 256GB", "price": 12500},
+        {"url": "https://www.jumia.com.eg/itel.html", "store": "Jumia", "title": "itel A70 64GB", "price": 3999},
+    ], "EG", "phones")
+    db.save_understood([(u, json.dumps({"kind": "phone"}), "موبايل") for u in (
+        "https://www.jumia.com.eg/iphone-15.html", "https://www.jumia.com.eg/redmi-note-14.html",
+        "https://www.amazon.eg/dp/B0A56A56A5", "https://www.jumia.com.eg/itel.html")])
+    moved = {"https://www.jumia.com.eg/redmi-note-14.html": 18999}  # its page shows a new price: over the budget now
+
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+        for p in picks:
+            p.verified, p.price = True, moved.get(p.url, p.price)
+        return picks, [], 0
+
+    async def no_stores(queries):
+        return [], {}
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "_store_search", no_stores)
+    raw = "موبايل كاميرته حلوة في حدود 15 ألف"
+    out = asyncio.run(agent._outage_answer(raw, agent.plain_request([agent._without_budget(raw)]), None, ""))
+    assert [r["price"] for r in out["results"]] == [12500]
+    assert (out["min_price"], out["max_price"]) == (10500, 17250)
+    assert "10,500" in out["summary"] and "كاميرته حلوة" in out["summary"]
+    assert out["no_llm_funnel"]["out_of_budget"] == 1
