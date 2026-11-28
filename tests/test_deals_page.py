@@ -84,3 +84,8 @@ def test_a_price_that_went_down_today_is_marked_new():
     html = main._deals_html({"checked_at": now, "deals": [
         _deal("A", price=90, hist=[[now - 9 * DAY, 120], [now - 3600, 90]]), _deal("C")]}, "x")
     assert html.count("data-new=1") == 1 and "📉 نزل النهارده" in html and 'id="newbtn"' in html
+
+
+def test_the_page_shows_deals_a_page_at_a_time():
+    html = main._deals_html({"checked_at": time.time(), "deals": [_deal(f"Phone {i}") for i in range(3)]}, "x")
+    assert 'id="moredeals"' in html and "PAGE=40" in html

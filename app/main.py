@@ -1805,6 +1805,7 @@ def _deals_html(got: dict, site: str) -> str:
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
     when = got.get("checked_at")
     body = (f'<div class="grid" id="grid">{"".join(cards)}</div>'
+            '<button type="button" class="moredeals" id="moredeals" hidden></button>'
             '<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
             'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>' if cards else
             '<p class="empty">لسه مفيش عروض متأكدين منها النهارده. بنراجع الأسعار مرتين في اليوم، ارجع كمان شوية '
@@ -1941,6 +1942,10 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 @media (prefers-color-scheme:dark){.why.real{color:#34D399}}
 .hbtn{margin-top:6px;border:1px solid var(--border);background:none;color:var(--ink);border-radius:8px;padding:5px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .hbtn:hover{border-color:var(--accent)}
+<<<<<<< HEAD
+.moredeals{display:block;width:100%;max-width:420px;margin:16px auto 0;height:44px;border:1px solid var(--accent);border-radius:12px;background:var(--card);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}.moredeals[hidden]{display:none}
+=======
+>>>>>>> origin/main
 .nw{position:absolute;top:6px;inset-inline-end:6px;background:#1D4ED8;color:#fff;font-size:11.5px;padding:1px 7px;border-radius:8px}
 .newbtn{height:34px;border:1px solid #1D4ED8;border-radius:999px;background:var(--card);color:#1D4ED8;font:inherit;font-size:14px;font-weight:600;padding:0 12px;cursor:pointer}
 .newbtn[aria-pressed=true]{background:#1D4ED8;color:#fff}.newbtn[hidden]{display:none}
@@ -1983,6 +1988,12 @@ var grid=document.getElementById('grid'),cards=[].slice.call(grid.children),sub=
 qi=document.getElementById('q'),sortI=document.getElementById('sort'),storeI=document.getElementById('store'),
 countEl=document.getElementById('count'),resets=document.querySelectorAll('.reset'),none=document.getElementById('none');
 var st={q:'',cat:'',brand:'',store:'',sort:'',fresh:''},nb=document.getElementById('newbtn');
+<<<<<<< HEAD
+// the first PAGE cards, then more on a tap: a phone doesn't lay out every deal at once
+var PAGE=40,limit=PAGE,more=document.getElementById('moredeals');
+more.addEventListener('click',function(){limit+=PAGE;render(true);});
+=======
+>>>>>>> origin/main
 // new since this visitor's last visit (this browser only), besides the deals whose price went down today
 try{var seen=JSON.parse(localStorage.getItem('dealsSeen')||'null');
 if(seen&&seen.length){var had={};seen.forEach(function(u){had[u]=1;});cards.forEach(function(c){if(!had[c.dataset.u]&&!c.dataset.new){
@@ -2007,12 +2018,13 @@ if(keys.length<2&&!st.brand)return '';
 function b(v,t){return '<button type="button" data-v="'+v.replace(/"/g,'&quot;')+'" aria-pressed="'+(st.brand===v)+'">'+t.replace(/</g,'&lt;')+'</button>';}
 return '<div class="chips" data-f="brand" role="group" aria-label="الماركة"><span class="lbl">الماركة:</span>'+b('','الكل')+
 keys.map(function(k){return b(k,names[k]||k);}).join('')+'</div>';}
-function render(){
+function render(keep){if(!keep)limit=PAGE;
 var shown=0;cards.forEach(function(c){var y=ok(c);c.hidden=!y;if(y)shown++;});
 var by={pct:function(a,b){return b.dataset.pct-a.dataset.pct;},
 low:function(a,b){return a.dataset.price-b.dataset.price;},high:function(a,b){return b.dataset.price-a.dataset.price;}}[st.sort]
 ||function(a,b){return a.dataset.i-b.dataset.i;};
-cards.slice().sort(by).forEach(function(c){grid.appendChild(c);});
+var k=0;cards.slice().sort(by).forEach(function(c){grid.appendChild(c);if(!c.hidden&&++k>limit)c.hidden=true;});
+more.hidden=shown<=limit;more.textContent='اعرض '+Math.min(PAGE,shown-limit).toLocaleString('ar-EG')+' كمان (باقي '+(shown-limit).toLocaleString('ar-EG')+')';
 sub.innerHTML=st.cat?brands():'';
 var any=Object.keys(st).some(function(k){return st[k];});
 countEl.textContent=shown.toLocaleString('ar-EG')+' عرض';
