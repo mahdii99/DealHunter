@@ -1,21 +1,24 @@
-import asyncio, collections, json, sys, time
-from app import agent, catalog, deals, trust
-from app.models import Product
-NEW = sys.argv[1].split(",")
+import asyncio, json, sys
+import httpx
+from app import agent, catalog, extract, fetchers, trust
+from app.stores import shopify
+URLS = sys.argv[1:]
 async def main():
-    rep = await catalog.scrape(NEW)
-    print(json.dumps(rep.get("report", rep), ensure_ascii=False)[:3000])
-    found = deals.fair_share(deals.candidates())[:deals.CHECK]
-    print("candidates", len(found), collections.Counter(d["store"] for d in found))
-    by = collections.defaultdict(lambda: [0, 0, 0])
-    for i in range(0, len(found), deals.BATCH):
-        b = found[i:i + deals.BATCH]
-        ps = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
-                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in b]
-        t = time.time()
-        shown, unchecked, gone = await agent.checked_only(ps, patient=True, use_llm=False)
-        print(f"batch {i//25}: {len(shown)} ok {len(unchecked)} no {gone} gone, {time.time()-t:.0f}s")
-        for p in shown: by[p.store][0] += 1; print("   ok", p.store, p.price, (p.image or "")[:80])
-        for u in unchecked: by[u["store"]][1] += 1; print("   no", u["url"][:110])
-    print(json.dumps(by, ensure_ascii=False))
+    async with httpx.AsyncClient(headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=20) as c:
+        for coll in URLS:
+            r = await c.get(coll)
+            items = shopify.parse_collection(r.text, coll, trust.store_name(coll))[:3]
+            print("==", coll, r.status_code, len(items))
+            for p in items:
+                print("  list:", p.price, p.old_price, p.in_stock, p.url)
+                sem = asyncio.Semaphore(4)
+                try:
+                    products, html = await agent._fetch_page(c, sem, p.url)
+                except Exception as e:
+                    print("   page error", type(e).__name__, e); continue
+                for q in products[:4]:
+                    print("   page:", q.price, q.in_stock, q.url, agent._page_id(q.url) == agent._page_id(p.url))
+                print("   says sold out:", extract._page_says_sold_out(html, extract._visible_text(html), p.title))
+                i = html.lower().find("sold out")
+                print("   'sold out' at", i, repr(html[max(0,i-200):i+60]) if i >= 0 else "")
 asyncio.run(main())

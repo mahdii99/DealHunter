@@ -3,21 +3,6 @@ on:
   push:
     branches: [fix/deal-store-checks]
 jobs:
-  live:
-    runs-on: ubuntu-latest
-    steps:
-      - env: {SITE_URL: "${{ secrets.SITE_URL }}"}
-        run: |
-          curl -sS --retry 3 --max-time 120 "$SITE_URL/api/deals" -o d.json
-          python3 -c "
-          import json,collections
-          d=json.load(open('d.json')); L=d['deals']
-          print({k:v for k,v in d.items() if k!='deals'})
-          print(collections.Counter(x['store'] for x in L))
-          print(collections.Counter((x['store'], bool(x.get('image'))) for x in L))
-          for x in L:
-              if x['store'] not in ('Amazon','Jumia','Amazon.eg','Jumia Egypt'): print(x['store'], x['price'], x['pct'], x['url'][:90], (x.get('image') or '')[:80])
-          "
   trial:
     runs-on: ubuntu-latest
     steps:
@@ -25,4 +10,4 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -q -r requirements.txt
-      - run: python -m scripts.deals_trial_tmp btech.com,cairosales.com,kimostore.net,tradelinestores.com,compumarts.com,dreamstores-eg.com,sourcebeauty.com,bloompharmacy.com
+      - run: python -m scripts.deals_trial_tmp "https://kimostore.net/collections/mobile-phone/products.json?limit=50&page=1" "https://dreamstores-eg.com/collections/all/products.json?limit=50&page=1" "https://sourcebeauty.com/collections/fragrance-deals/products.json?limit=50&page=1"
