@@ -49,13 +49,14 @@ def test_too_little_history_says_nothing_and_a_dearer_price_says_so():
     assert v["kind"] == "higher" and v["low"] == 9000
 
 
-def test_the_chart_is_a_step_line_to_now_and_needs_two_readings():
+def test_the_chart_is_a_step_line_to_now_even_from_one_reading():
     pts = _points((60, 26000), (30, 24000), (5, 25000))
     out = pricechart.svg(pts)
     assert out.startswith("<svg") and "26,000" in out and "24,000" in out and "النهارده" in out
     assert out.count("<title>") == 3 and "<style>" in out
     assert "<style>" not in pricechart.svg(pts, compact=True, style=False)
-    assert pricechart.svg(_points((5, 25000))) == ""
+    assert pricechart.svg(_points((5, 25000))).startswith("<svg")  # one price: a flat line to now
+    assert pricechart.svg(_points((5, 25000)), compact=True) == ""
     # a price older than the chart's window still holds at its start
     assert pricechart.svg(_points((200, 26000), (5, 25000)), days=90) != ""
 

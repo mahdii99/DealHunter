@@ -70,8 +70,28 @@ def _day(t: float) -> str:
 
 STYLE = ("<style>.pc{display:block;width:100%;height:auto;overflow:visible;direction:ltr}.pc .ln{fill:none;stroke:var(--accent,#0F766E);"
          "stroke-width:2;stroke-linejoin:round}.pc .ar{fill:var(--accent,#0F766E);opacity:.10}.pc .gd{stroke:var(--border,#DCE4E1);"
-         "stroke-width:1}.pc .tx{fill:var(--muted,#56665F);font:11px system-ui,sans-serif}.pc .lo{fill:var(--ok,#047857)}"
+         "stroke-width:1}.pc .vt{stroke-dasharray:2 3;opacity:.7}.pc .tx{fill:var(--muted,#56665F);font:11px system-ui,sans-serif}.pc .lo{fill:var(--ok,#047857)}"
          ".pc .dt{fill:var(--accent,#0F766E);stroke:var(--card,#fff);stroke-width:2}.pc .hit{fill:transparent}</style>")
+
+
+def _days_axis(t0: float, t1: float, x, top: float, bottom: float, y: float) -> list[str]:
+    """Dates under the chart, at a steady step a shopper can count (every day for a week, every 5 days up to ~6
+    weeks, else every 10), each with a faint line up the chart; the last one is "النهارده"."""
+    span = (t1 - t0) / 86400
+    step = 1 if span <= 8 else 5 if span <= 45 else 10
+    today = datetime.fromtimestamp(t1, CAIRO).replace(hour=0, minute=0, second=0, microsecond=0)
+    out, k = [], 0
+    while True:
+        t = (today - timedelta(days=k)).timestamp()
+        if t < t0:
+            break
+        tx = x(max(t, t0)) if k else x(t1)
+        label = "النهارده" if k == 0 else _day(t)
+        if k == 0 or (tx - x(t0) >= 14 and x(t1) - tx >= 44):  # no date squeezed against the ends or "النهارده"
+            out.append(f'<line class="gd vt" x1="{tx:.1f}" x2="{tx:.1f}" y1="{top}" y2="{bottom:.1f}"/>'
+                       f'<text class="tx" x="{tx:.1f}" y="{y}" text-anchor="{"end" if k == 0 else "middle"}">{label}</text>')
+        k += step
+    return out
 
 
 def svg(points: list[dict], now: float | None = None, days: int = 90, width: int = 320, height: int = 120,
@@ -84,9 +104,10 @@ def svg(points: list[dict], now: float | None = None, days: int = 90, width: int
     older = [p for p in points if p.get("price") and p["seen_at"] < now - days * 86400][-1:]
     if older:  # the price that held when the chart's time begins
         pts = [{**older[0], "seen_at": now - days * 86400}] + pts
-    if len(pts) < 2:
+    if not pts or (len(pts) < 2 and compact):
         return ""
-    t0, t1 = pts[0]["seen_at"], now
+    # one saved price (a product we only started following): its line runs from then to now, at least two days wide
+    t0, t1 = min(pts[0]["seen_at"], now - 2 * 86400), now
     lo, hi = min(p["price"] for p in pts), max(p["price"] for p in pts)
     pad = (hi - lo) * 0.15 or hi * 0.05 or 1
     y0, y1 = lo - pad, hi + pad
@@ -105,7 +126,7 @@ def svg(points: list[dict], now: float | None = None, days: int = 90, width: int
     line.append(f"H{x(t1):.1f}")
     d = "".join(line)
     base = top + h
-    area = f"{d}V{base:.1f}H{x(t0):.1f}Z"
+    area = f"{d}V{base:.1f}H{x(pts[0]['seen_at']):.1f}Z"
     parts = [f'<svg class="pc" direction="ltr" viewBox="0 0 {width} {height}" width="{width}" height="{height}" role="img" '
              f'aria-label="{escape(title)}: من {_money(lo)} لـ {_money(hi)}">', STYLE if style else "",
              f'<path class="ar" d="{area}"/><path class="ln" d="{d}"/>']
@@ -115,8 +136,7 @@ def svg(points: list[dict], now: float | None = None, days: int = 90, width: int
             parts.append(f'<line class="gd" x1="{left}" x2="{left + w}" y1="{y(v):.1f}" y2="{y(v):.1f}"/>'
                          f'<text class="tx{" lo" if v == lo and lo != hi else ""}" x="{left + w + 4}" '
                          f'y="{y(v) + 4:.1f}">{_money(v)}</text>')
-        parts.append(f'<text class="tx" x="{left}" y="{height - 6}">{_day(t0)}</text>'
-                     f'<text class="tx" x="{left + w}" y="{height - 6}" text-anchor="end">النهارده</text>')
+        parts += _days_axis(t0, t1, x, top, top + h, height - 6)
         for p in pts[1:] if older else pts:  # tooltips: a wide invisible target per point
             parts.append(f'<circle class="hit" cx="{x(p["seen_at"]):.1f}" cy="{y(p["price"]):.1f}" r="9">'
                          f'<title>{_day(p["seen_at"])}: {_money(p["price"])} ج.م</title></circle>')

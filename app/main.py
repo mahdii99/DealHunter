@@ -981,8 +981,11 @@ async def price_history(url: str = Query(..., max_length=1000), price: float | N
     'is this discount real?' label for the price shown now (`price`, `old` = the store's own before price)."""
     points = await _db(db.history, url, default=[])
     now_price = price or (points[-1]["price"] if points else None)
+    # the chart ends at the price shown now (just checked on the store page), even before it's saved in the history
+    drawn = points + ([{"price": price, "seen_at": time.time(), "in_stock": True}]
+                      if price and (not points or abs(points[-1]["price"] - price) >= 1) else [])
     return {"url": url, "points": points, "lowest": min((p["price"] for p in points), default=None),
-            "svg": pricechart.svg(points), "verdict": pricechart.verdict(points, now_price, old)}
+            "svg": pricechart.svg(drawn), "verdict": pricechart.verdict(points, now_price, old)}
 
 
 @app.get("/go")
@@ -1756,9 +1759,9 @@ def _deals_html(got: dict, site: str) -> str:
                if str(d.get("image") or "").startswith("https://") else "")
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
-        # the price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
+        # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
-                f'data-o="{d["was"]:.0f}">📈 تاريخ السعر</button>' if len(d.get("hist") or []) >= 2 else "")
+                f'data-o="{d["was"]:.0f}">📈 تاريخ السعر</button>')
         cards.append(
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
@@ -1993,11 +1996,11 @@ var loAt=pts.filter(function(p){return p.price===lo;}).pop(),since=pts.length?Ma
 var v=h.verdict||{},kind={real:'low',usual:'mid',higher:'high',fake:'high'}[v.kind]||'mid';
 var head={low:['🟢','السعر النهارده منخفض'],mid:['⚪','ده سعره العادي'],high:['🟠','كان أرخص من كده']}[kind];
 if(!v.kind)head=['⏳','لسه بنتابع سعره'];
-var txt=v.text||('بنسجّل سعره من '+since+' يوم. محتاجين أسبوع على الأقل عشان نقولك ده سعر كويس ولا لأ.');
+var txt=v.text||((since>=1?'بنسجّل سعره من '+since+' يوم. ':'لسه بادئين نسجّل سعره. ')+'محتاجين أسبوع على الأقل عشان نقولك ده سعر كويس ولا لأ.');
 hb.innerHTML='<p class="hname" dir="auto"></p><div class="verdict '+kind+'"><i>'+head[0]+'</i><div><b>'+head[1]+'</b><br><span></span></div></div>'
 +(h.svg||'')+'<div class="hstats"><div><small>أرخص سعر</small><b>'+money(lo)+'</b>'+(loAt?'<small>'+day(loAt.seen_at)+'</small>':'')+'</div>'
 +'<div><small>النهارده</small><b>'+money(price)+'</b></div><div><small>أغلى سعر</small><b>'+money(hi)+'</b></div></div>'
-+'<p class="hnote">من صفحة المنتج في المتجر نفسه، آخر '+Math.min(since,90)+' يوم.</p>';
++'<p class="hnote">الأسعار من صفحة المنتج في المتجر نفسه'+(since>=1?'، آخر '+Math.min(since,90)+' يوم.':'. لسه بادئين نتابعه.')+'</p>';
 hb.querySelector('.hname').textContent=name;hb.querySelector('.verdict span').textContent=txt;
 }).catch(function(){hb.querySelector('.hnote').textContent='معرفناش نجيب تاريخ السعر دلوقتي، جرّب تاني.';});});
 })();

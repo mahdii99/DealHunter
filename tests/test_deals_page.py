@@ -16,7 +16,7 @@ def test_cards_are_simple_and_the_price_history_opens_on_a_tap():
     now = time.time()
     html = main._deals_html({"checked_at": now, "deals": [
         _deal("A", price=90, was=150, hist=[[now - 20 * DAY, 120], [now, 90]], real=True), _deal("B")]}, "x")
-    assert html.count('class="hbtn"') == 1  # only a product we have a history for
+    assert html.count('class="hbtn"') == 2  # every product, even one we only started following
     assert 'id="hs"' in html and "/api/history?url=" in html and "✓ خصم حقيقي" in html
     assert 'class="meter"' not in html and 'id="off"' not in html and 'id="min"' not in html
 
@@ -46,3 +46,22 @@ def test_page_has_search_sort_and_store_filters():
         assert bit in html, bit
     empty = main._deals_html({"checked_at": None, "deals": []}, "https://x.test")
     assert 'id="q"' not in empty and "لسه مفيش عروض" in empty
+
+
+def test_chart_has_a_date_every_few_days_and_draws_a_single_price():
+    from app import pricechart
+    now = time.time()
+    month = [{"price": p, "seen_at": now - d * DAY} for d, p in ((28, 120), (14, 110), (2, 90))]
+    svg = pricechart.svg(month, days=30, now=now)
+    assert svg.count('class="gd vt"') >= 5 and "النهارده" in svg  # a line every 5 days
+    week = pricechart.svg([{"price": 50, "seen_at": now - 5 * DAY}, {"price": 45, "seen_at": now - DAY}], now=now)
+    assert week.count('class="gd vt"') >= 4  # every day for a short history
+    one = pricechart.svg([{"price": 100, "seen_at": now - 60}], now=now)
+    assert one.startswith("<svg") and "النهارده" in one
+    assert pricechart.svg([{"price": 100, "seen_at": now - 60}], now=now, compact=True) == ""
+
+
+def test_history_api_ends_at_the_price_shown_now(monkeypatch):
+    from fastapi.testclient import TestClient
+    got = TestClient(main.app).get("/api/history", params={"url": "https://j.eg/none", "price": 4099}).json()
+    assert got["points"] == [] and got["svg"].startswith("<svg")
