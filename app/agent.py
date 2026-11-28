@@ -2400,6 +2400,35 @@ PATIENT_DEADLINE = 25      # background checks (today's deals list): nobody wait
 PATIENT_LLM_DEADLINE = 75
 
 
+async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo: list[Product], pages: list,
+                        deadline: float) -> list:
+    """Shopify product pages: the shop's own live data for the product (price and stock of each option, the same
+    address + ".js") takes the place of what was read from the page's words. Its themes keep a hidden "Sold out"
+    badge and "back in stock" box in every product page, so reading the text called whole shops sold out (Kimo Store,
+    Dream Stores, live 2026-11-28). A page without that data keeps what was read from it."""
+    async def live(p: Product, res):
+        products, html = res
+        url = shopify.product_data_url(p.url)
+        if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
+            return res
+        async with sem, _host_sem(url):
+            r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+        got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
+        for q in got:
+            q.image = next((x.image for x in products if x.image), None) or extract_mod.page_image(html, p.url)
+        return (got, html) if got else res
+    idx = [i for i, (p, res) in enumerate(zip(todo, pages))
+           if not isinstance(res, Exception) and shopify.is_product_page(p.url, res[1])]
+    if not idx:
+        return pages
+    done = await _within(deadline, [live(todo[i], pages[i]) for i in idx])
+    out = list(pages)
+    for i, res in zip(idx, done):
+        if not isinstance(res, Exception):
+            out[i] = res
+    return out
+
+
 async def _verify_stock(picks: list[Product], options: str = "", patient: bool = False,
                         quick: bool = False, use_llm: bool = True) -> tuple[list[Product], int]:
     """Before results are shown, open each one's own product page: drop it when the store now says sold out,
@@ -2420,6 +2449,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         sem = asyncio.Semaphore(8)
         pages = await _within(PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE,
                               [_fetch_page(client, sem, p.url) for p in todo])
+        pages = await _shopify_live(client, sem, todo, pages, QUICK_DEADLINE if quick else VERIFY_DEADLINE)
         retry = []
         def check_pages() -> None:  # CPU work on every page: in a worker thread, the server keeps answering
             for p, res in zip(todo, pages):
@@ -2434,7 +2464,9 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                     p.image = next((q.image for q in same if q.image), None) or extract_mod.page_image(html, p.url)
                 if same:
                     _count_read(False)
-                    q = min(same, key=_paid)
+                    # the option at our price, when the page's data lists its options; else its cheapest
+                    q = next((x for x in same if abs(x.price - p.price) < 1 and x.in_stock is not False), None) \
+                        or min(same, key=_paid)
                     if q.in_stock is False:
                         sold.add(id(p))
                         continue

@@ -57,15 +57,27 @@ def candidates(now: float | None = None) -> list[dict]:
             # a "before" price this page never asked in 30 days is no deal (stores inflate it)
             out.append({**r, "kind": "store", "was": r["old_price"], "pct": off, "hist": trail,
                         "real": bool(judged and judged["kind"] == "real")})
-    out.sort(key=lambda d: (d["kind"] != "drop", -d["pct"], -(d["was"] - d["price"])))
-    picked, per_cat, per_store = [], {}, {}
+    def best(d: dict) -> tuple:  # a real drop first, then the biggest cut
+        return d["kind"] != "drop", -d["pct"], -(d["was"] - d["price"])
+    out.sort(key=best)
+    by_cat: dict[str, list[dict]] = {}
+    for d in out:
+        by_cat.setdefault(d["category"], []).append(d)
+    # each category's places go to its stores in turn: Amazon's and Jumia's many drops in "beauty" or "phones" would
+    # otherwise take every place before a smaller store's real discount is even looked at
+    out = [d for group in by_cat.values() for d in fair_share(group)]
+    picked, per_cat, per_store, seen = [], {}, {}, set()
     for d in out:
         if per_cat.get(d["category"], 0) >= PER_CATEGORY or per_store.get(d["store"], 0) >= PER_STORE:
             continue
+        same = (d["store"], " ".join(str(d.get("title") or "").lower().split()), d["price"])
+        if same in seen:  # one product listed twice by its store (another seller's offer link): one card
+            continue
+        seen.add(same)
         per_cat[d["category"]] = per_cat.get(d["category"], 0) + 1
         per_store[d["store"]] = per_store.get(d["store"], 0) + 1
         picked.append(d)
-    return picked
+    return sorted(picked, key=best)
 
 
 def fair_share(found: list[dict]) -> list[dict]:
@@ -119,17 +131,35 @@ async def build() -> dict:
             continue
         was = d["was"]
         about = _attrs(d)
-        deals.append({"title": p.title, "store": p.store, "url": p.url, "image": p.image or d["image"] or None,
+        deals.append({"title": p.title, "store": p.store, "url": p.url, "image": _secure(p.image or d["image"]),
                       "price": p.price, "was": was, "pct": round((was - p.price) / was * 100), "kind": d["kind"],
                       "category": d["category"], "checked_at": p.checked_at, "hist": d.get("hist") or [],
                       "real": d["kind"] == "drop" or bool(d.get("real")),
                       "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
     deals.sort(key=lambda d: (d["kind"] != "drop", -d["pct"]))
     payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
-               "unchecked": len(unchecked)}
+               "unchecked": len(unchecked), "by_store": _by_store(found, deals, unchecked)}
     await asyncio.to_thread(db.save_search, db.cache_key(KEY, market.current().code), market.current().code, payload)
     log.info("deals: %d of %d candidates checked on their page (%d sold out)", len(deals), len(found), gone)
     return payload
+
+
+def _by_store(found: list[dict], deals: list[dict], unchecked: list[dict]) -> dict:
+    """Per store: candidates opened, deals shown, pages that didn't confirm the price (to see a store that stopped
+    answering, or one whose pages we can't read, without guessing)."""
+    out: dict[str, dict] = {}
+    for key, rows in (("candidates", found), ("deals", deals), ("unchecked", unchecked)):
+        for d in rows:
+            out.setdefault(d.get("store") or "?", {"candidates": 0, "deals": 0, "unchecked": 0})[key] += 1
+    return out
+
+
+def _secure(image: str | None) -> str | None:
+    """Pictures over https only: the page is https, so a browser blocks an http:// picture (Shopify's og:image is
+    often http://), and the card would show none."""
+    if not image:
+        return None
+    return "https://" + image[len("http://"):] if image.startswith("http://") else image
 
 
 def current() -> dict:
