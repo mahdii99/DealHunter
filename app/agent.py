@@ -42,6 +42,8 @@ from .utils import drop_blocks, first_block, normalize, strip_tags
 
 log = logging.getLogger("uvicorn.error")
 MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = more tokens per search
+PER_MODEL_FIRST = 3  # for a need: each model's cheapest offers reach the judge before more colors of one model
+PER_MODEL_SHOWN = 2  # ... and are shown before a third color/store of the same model
 PER_STORE_FIRST = 8  # candidates from one store before other stores get their turn (more stores reach the judge)
 JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all marked "check it"
 MAX_PAGES = 20          # store pages opened per search
@@ -119,7 +121,9 @@ Set budget_cleared true only when the shopper drops their budget ("مش مهم �
 
 The chat is a conversation. A new message usually CHANGES THE CURRENT REQUEST instead of starting over:
 "سامسونج بس" / "عايزه أرخص" / "بلاش الأحمر" / "مقاس XL" / "تحت 5000" -> keep everything from the current request
-that still applies and apply the change. Start fresh only if the shopper clearly asks for a different product.
+that still applies and apply the change. "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
+all one model -> "recommend" again with suggested_products that are OTHER models than the ones on screen (different
+brands where the budget allows), never the same list again. Start fresh only if the shopper clearly asks for a different product.
 Never change the product type the shopper named: if you don't recognize a model name (e.g. "anker r50i nc"),
 search the shopper's own words as they are instead of guessing a category.
 Every word the shopper wrote matters: never drop one from the request. A word that looks out of place often names
@@ -1888,11 +1892,64 @@ def _paid(p: Product) -> float:
     return p.coupon_price or p.price
 
 
-def _candidates(pool: list[Product]) -> list[Product]:
+_VARIANT_WORDS = {"pro", "plus", "max", "ultra", "lite", "mini", "fe", "5g", "neo", "prime", "+"}
+_SPEC_TOKEN = re.compile(r"^\d+(?:\.\d+)?(?:gb|tb|mah|mp|inch|hz|w|g|ram|rom|mm|cm|\")?$|^\d+(?:gb|tb)/\d+")
+
+
+def _model_key(title: str, plan: dict | None = None) -> str:
+    """Which model the offer is, whatever its color, store or storage: the planner's suggested product it is, or
+    the title up to its model number ("Samsung Samsung Galaxy A16 Dual SIM 128GB - Grey" -> "samsung galaxy a16")."""
+    for i, name in enumerate((plan or {}).get("suggested_products") or []):
+        if _is_product(title, name):
+            return f"#{i}"
+    words: list[str] = []
+    for w in re.findall(r"[a-z0-9+.\"]+", (title or "").lower()):
+        if words and w == words[-1]:
+            continue  # "Samsung Samsung Galaxy"
+        if any(c.isdigit() for c in w):
+            if _SPEC_TOKEN.match(w) and words and any(c.isdigit() for c in "".join(words)):
+                break  # "128gb" after the model number
+            if _SPEC_TOKEN.match(w) and not words:
+                continue
+            words.append(w)
+            break
+        words.append(w)
+        if len(words) >= 5:
+            break
+    key = " ".join(words)
+    rest = re.findall(r"[a-z0-9+]+", (title or "").lower())
+    if words and words[-1] in rest:  # "a16 5g", "14 pro": the variant after the model number counts
+        nxt = rest[rest.index(words[-1]) + 1:rest.index(words[-1]) + 2]
+        if nxt and nxt[0] in _VARIANT_WORDS:
+            key += " " + nxt[0]
+    return key
+
+
+def _wants_variety(plan: dict | None) -> bool:
+    """The shopper described a need ("موبايل كاميرته حلوة"), not one product: they came to see their choices."""
+    plan = plan or {}
+    return bool(plan.get("need_based")) or len(plan.get("suggested_products") or []) >= 2
+
+
+def _varied(products: list[Product], plan: dict | None, per_model: int) -> list[Product]:
+    """For a need, the cheapest `per_model` offers of each model come first (cheapest first), and the other colors
+    and stores of a model only after every model had its turn: a list of ten colors of one phone (live 2026-11-28:
+    ten Galaxy A16 for "a good camera phone around 15,000") shows no choice at all."""
+    if not _wants_variety(plan):
+        return products
+    first, rest, per = [], [], {}
+    for p in sorted(products, key=_paid):
+        k = _model_key(p.title, plan)
+        per[k] = per.get(k, 0) + 1
+        (first if per[k] <= per_model else rest).append(p)
+    return first + rest
+
+
+def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
     """What the judge sees, cheapest first: each store's PER_STORE_FIRST cheapest and every discounted offer get
     in before the remaining places go to the cheapest of the rest. One store's long listing page then can't fill
     every place, and a product that only one store sells still gets all the places it needs."""
-    pool = sorted(pool, key=_paid)
+    pool = _varied(sorted(pool, key=_paid), plan, PER_MODEL_FIRST)  # for a need, every model gets its places
     first, per = [], {}
     for p in pool:
         if p.discount_pct or per.get(p.store, 0) < PER_STORE_FIRST:
@@ -1916,6 +1973,21 @@ def _ordered(picks: list[Product], options: str = "") -> list[Product]:
     """Show order: cheapest first, whatever the options. An offer whose page doesn't say the size/color the shopper
     named is in stock keeps its "check" badge, and the answer says so, instead of moving down the list."""
     return _show_order(picks)
+
+
+def _shown_varied(picks: list[Product], plan: dict | None) -> list[Product]:
+    """For a need, at most PER_MODEL_SHOWN offers of each model when there are other models to show (the cheapest
+    first): the shopper sees their real choice. With one model only, all its offers stay (one result is worse)."""
+    if not _wants_variety(plan) or len({_model_key(p.title, plan) for p in picks}) < 2:
+        return picks
+    per: dict[str, int] = {}
+    out = []
+    for p in picks:
+        k = _model_key(p.title, plan)
+        per[k] = per.get(k, 0) + 1
+        if per[k] <= PER_MODEL_SHOWN:
+            out.append(p)
+    return out
 
 
 def _discount(p: Product) -> int | None:
@@ -2003,7 +2075,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         pool = [p for p in pool if not any(p is q for q in shady)]
     for p in pool:
         p.discount_pct = _discount(p)
-    pool = _candidates(pool)
+    pool = _candidates(pool, plan)
 
     picks, summary, typical, follow_ups = [], "", None, []
     saved = await asyncio.to_thread(_verdicts, vkey) if vkey else {}  # the database: off the event loop
@@ -2144,7 +2216,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         shelf = shelf + _product_words(plan)
     if not has_words(codes + shelf) and llm.available():
         shelf = shelf + await _catalog_queries(want)
-    stocked = await asyncio.to_thread(_catalog_offers, shelf, codes)
+    stocked = await asyncio.to_thread(_catalog_offers, shelf, codes, plan)
     # the index's products with the attributes the shopper asked for: checked and shown in seconds, no LLM call
     indexed = await asyncio.to_thread(_index_offers, plan, minp, maxp)
     have = {p.url for p in stocked}
@@ -2259,7 +2331,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         seen_ids = {_vid(p) for p in shown_first}
         picks = shown_first + [p for p in picks if _vid(p) not in seen_ids]
     _flag_price_outliers(picks, typical)
-    picks = _ordered(picks, options)
+    picks = _shown_varied(_ordered(picks, options), plan)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
@@ -2318,7 +2390,7 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
     if judged is not None:
         judged["sent"] = True  # the index-only preview (if still running) must not replace this
     if shown:
-        firsts = _ordered(list(shown), options)
+        firsts = _shown_varied(_ordered(list(shown), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""),
                   "summary": _honest_summary("", firsts),
@@ -2789,7 +2861,7 @@ async def _catalog_queries(request: str) -> list[str]:
     return [q for q in data.get("queries") or [] if isinstance(q, str) and q.strip()][:2]
 
 
-def _catalog_offers(queries: list[str], codes: list[str]) -> list[Product]:
+def _catalog_offers(queries: list[str], codes: list[str], plan: dict | None = None) -> list[Product]:
     """Our price list's products that fit the request's words, best fit first (see catalog.offers). The list is
     read from the stores' English pages: the model numbers and the Latin words of the searches find them."""
     words = _latin_words(codes + queries)
@@ -2800,7 +2872,7 @@ def _catalog_offers(queries: list[str], codes: list[str]) -> list[Product]:
     pool = _db_safe(catalog.offers, words[:6]) or []
     if not pool:
         return []
-    picked = _fallback_pick(pool, codes + queries)
+    picked = _varied(_fallback_pick(pool, codes + queries), plan, PER_MODEL_FIRST)
     return sorted(picked[:CATALOG_MAX], key=_paid)
 
 
@@ -2866,10 +2938,10 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
         out = fits
     elif fits:
         out = fits + [p for p in out if p not in fits]
-    # several stores, not the 12 cheapest of one
+    # several stores and, for a need, several models: not the 12 cheapest colors of one phone in one store
     by_store: dict[str, int] = {}
     picked = []
-    for p in out:
+    for p in _varied(out, plan, PER_MODEL_SHOWN):
         if by_store.get(p.store, 0) < PER_STORE_FIRST // 2:
             by_store[p.store] = by_store.get(p.store, 0) + 1
             picked.append(p)
@@ -2910,7 +2982,7 @@ def _shelf_firsts(stocked: list[Product], raw: str, plan: dict, minp=None, maxp=
         out = [p for p in out if _suggested(p.title, plan)]
     by_store: dict[str, int] = {}
     picked = []
-    for p in sorted(out, key=_paid):
+    for p in _varied(sorted(out, key=_paid), plan, PER_MODEL_SHOWN):
         if by_store.get(p.store, 0) < PER_STORE_FIRST // 2:
             by_store[p.store] = by_store.get(p.store, 0) + 1
             picked.append(p)
@@ -2920,15 +2992,20 @@ def _shelf_firsts(stocked: list[Product], raw: str, plan: dict, minp=None, maxp=
 def _suggested(title: str, plan: dict) -> bool:
     """The title is one of the products the planner suggested for the shopper's need: most of that product's words
     (70%, and every model number in it) are in the title."""
+    return any(_is_product(title, name) for name in plan.get("suggested_products") or [])
+
+
+def _is_product(title: str, name: str) -> bool:
+    """The title is that product: most of its name's words (70%, and every model number in it) are in the title.
+    The spec the planner wrote in brackets ("Samsung Galaxy A36 5G (50MP camera AMOLED)") is why it fits, not part
+    of the name that titles have."""
     have = _squash_size(title)
-    for name in plan.get("suggested_products") or []:
-        words = [_squash_size(w) for w in re.split(r"[\s,/()+-]+", str(name).lower()) if _squash_size(w)]
-        if not words:
-            continue
-        codes = [w for w in words if re.search(r"\d", w)]
-        if all(c in have for c in codes) and sum(w in have for w in words) >= max(1, round(len(words) * 0.7)):
-            return True
-    return False
+    name = re.sub(r"\([^)]*\)?|\[[^\]]*\]?", " ", str(name or "")).lower()
+    words = [_squash_size(w) for w in re.split(r"[\s,/()+-]+", name) if _squash_size(w)]
+    if not words:
+        return False
+    codes = [w for w in words if re.search(r"\d", w)]
+    return all(c in have for c in codes) and sum(w in have for w in words) >= max(1, round(len(words) * 0.7))
 
 
 async def _index_first(found: list[Product], options: str, raw: str, plan: dict, judged: dict) -> list[Product]:
@@ -2940,7 +3017,7 @@ async def _index_first(found: list[Product], options: str, raw: str, plan: dict,
     TIMES["index_first"] = round(time.monotonic() - t, 1)
     log.info("agent: %d of %d index offers checked in %.1fs", len(shown), len(found), time.monotonic() - t)
     if shown and not judged.get("sent"):
-        firsts = _ordered(list(shown), options)
+        firsts = _shown_varied(_ordered(list(shown), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
                   "note": "دي أول عروض لقيناها في فهرس الأسعار بتاعنا واتأكدنا من سعرها دلوقتي، ولسه بدور في باقي المتاجر..."})
