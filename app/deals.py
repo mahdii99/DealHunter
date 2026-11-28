@@ -26,10 +26,10 @@ MAX_AGE_HOURS = 14          # an older list isn't shown (prices move)
 HISTORY_DAYS = 30
 MIN_DROP = 5                # % below the lowest price seen before today, to count as a real drop
 MIN_STORE_DISCOUNT = 15     # % off the store's own old price, for the store-discount part
-CHECK = 300                 # candidates opened per run (each one is a store page, read with no LLM call)
+CHECK = 800                 # candidates opened per run (each one is a store page, read with no LLM call: ~1 s each)
 BATCH = 25                  # opened together (agent.checked_only checks at most VERIFY_MAX pages per call)
-PER_CATEGORY = 40
-PER_STORE = 200
+PER_CATEGORY = None         # no cap on a category's deals (mahdy 2026-11-28: shoppers want them all)
+PER_STORE = 400
 
 
 def candidates(now: float | None = None) -> list[dict]:
@@ -68,7 +68,7 @@ def candidates(now: float | None = None) -> list[dict]:
     out = [d for group in by_cat.values() for d in fair_share(group)]
     picked, per_cat, per_store, seen = [], {}, {}, set()
     for d in out:
-        if per_cat.get(d["category"], 0) >= PER_CATEGORY or per_store.get(d["store"], 0) >= PER_STORE:
+        if (PER_CATEGORY and per_cat.get(d["category"], 0) >= PER_CATEGORY) or per_store.get(d["store"], 0) >= PER_STORE:
             continue
         same = (d["store"], " ".join(str(d.get("title") or "").lower().split()), d["price"])
         if same in seen:  # one product listed twice by its store (another seller's offer link): one card
