@@ -201,7 +201,7 @@ def test_agent_web_mode_finds_stores_itself(monkeypatch):
                 {"url": "https://www.youtube.com/watch?v=x", "title": "", "snippet": ""},
                 {"url": "https://unknown-shop.com/p/1", "title": "", "snippet": ""}]
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         if "btech" in url:
             ps = extract_products(page, trust.store_name(url), "https://btech.com", "https://btech.com/en/p/{slug}")
             for p in ps:
@@ -1464,7 +1464,7 @@ def test_results_are_checked_on_their_own_page_before_showing(monkeypatch):
              .replace("</h1>", "</h1><p>4,699 EGP</p><p>هيرو 3,599</p>"),
              "https://shop-b.com/p/olympic-hero-50": _jsonld_page("Olympic Hero 50L", 3700, "OutOfStock")}
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         if url not in pages:
             raise httpx.ConnectError("blocked")
         return agent._cheapest_variant(extract_products(pages[url], "x", url)), pages[url]
@@ -1502,7 +1502,7 @@ def test_store_the_shopper_names_is_searched_on_its_own(monkeypatch):
 
     opened = []
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         opened.append(url)
         raise httpx.ConnectError("x")
 
@@ -1887,7 +1887,7 @@ def test_only_prices_confirmed_on_the_store_page_are_shown(monkeypatch):
     pages = {"https://a.com/p/heater-50": "<html><h1>Heater 50L</h1><p>السعر ٣٬٩٩٩ جنيه</p></html>",
              "https://b.com/p/heater-50": "<html><h1>Heater 50L</h1><p>4,850 EGP</p></html>"}  # not the price we had
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         if url not in pages:
             raise httpx.ConnectError("robots")
         return [], pages[url]
@@ -2054,7 +2054,7 @@ def test_results_must_offer_the_shoppers_size(monkeypatch):
              "https://b.com/p/puma-smash-3": "<html><h1>Puma Smash</h1><p>1,650 EGP</p><p>sizes 40 41</p></html>",
              "https://c.com/p/puma-smash-3": "<html><h1>Puma Smash</h1><p>1,900 EGP</p></html>"}
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         return agent._cheapest_variant(extract_products(pages[url], "x", url)), pages[url]
     asked = []
 
