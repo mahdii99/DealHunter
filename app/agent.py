@@ -29,9 +29,10 @@ from . import catalog, db, fetchers, llm, market, noon_index, recipes, trust, we
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
-from .query import (AR_UNITS, AR_WORDS, BRAND_ALIASES, BRANDS, copy_or_tester, english_words, is_accessory, is_beauty,
+from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
-                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory)
+                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory,
+                    without_budget)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -1737,7 +1738,6 @@ def _states_budget(raw: str) -> bool:
     return bool(BUDGET_WORDS.search(raw))
 
 
-AROUND_LOW, AROUND_HIGH = 0.7, 1.15  # "في حدود 500": what a shopper still calls "around" that amount
 
 
 def _amount(x) -> float | None:
@@ -1866,32 +1866,18 @@ def _candidates(pool: list[Product]) -> list[Product]:
     return sorted(first + rest, key=_paid)
 
 
-DEAL_WEIGHT = 0.92  # a discounted offer is shown before others up to ~8% cheaper than it
 
 
 def _show_order(picks: list[Product]) -> list[Product]:
-    """The cheapest offer first; after it, discounted offers move ahead of slightly cheaper ones, and a run of
-    one store's offers lets in another store's offer of about the same price (never a much dearer one)."""
-    picks = sorted(picks, key=_paid)
-    if len(picks) < 3:
-        return picks
-    rest = sorted(picks[1:], key=lambda p: _paid(p) * (DEAL_WEIGHT if p.discount_pct else 1))
-    out = [picks[0]]
-    while rest:
-        p = rest[0]
-        if len(out) >= 2 and out[-1].store == out[-2].store == p.store:
-            other = next((q for q in rest[1:4] if q.store != p.store and _paid(q) <= _paid(p) * 1.1), None)
-            p = other or p
-        rest.remove(p)
-        out.append(p)
-    return out
+    """Cheapest first, always: a shopper reads the list as sorted by price (live 2026-11-28: discounts moved ahead and
+    one store's run broken up looked like an unsorted list). A discount, a size to check... show as badges."""
+    return sorted(picks, key=_paid)
 
 
 def _ordered(picks: list[Product], options: str = "") -> list[Product]:
-    """Show order; when the shopper named a size/color..., offers whose page says it's in stock come first."""
-    if not options:
-        return _show_order(picks)
-    return _show_order([p for p in picks if p.option_ok]) + _show_order([p for p in picks if not p.option_ok])
+    """Show order: cheapest first, whatever the options. An offer whose page doesn't say the size/color the shopper
+    named is in stock keeps its "check" badge, and the answer says so, instead of moving down the list."""
+    return _show_order(picks)
 
 
 def _discount(p: Product) -> int | None:
@@ -2995,7 +2981,7 @@ async def run_rules(raw: str, note: str) -> dict:
     (search engines understand them), with a shorter judge; if no model judges either, the word rules pick. Without
     one: the built-in store searches with simple word rules."""
     if websearch.available():
-        q = plain_request([raw])
+        q = plain_request([_without_budget(raw)])  # a budget ("في حدود 15 ألف") is not a word to search for
         # every model is resting for a while: the web search's pages couldn't be judged either (live 2026-11-25:
         # 50-80 s, then nothing). Answer in seconds from our own price list instead, each price checked on its page
         wait = None
@@ -3006,8 +2992,10 @@ async def run_rules(raw: str, note: str) -> dict:
         quick = await _outage_answer(raw, q, wait, note)
         if quick["results"]:
             return quick
+        lo, hi, _ = budget_in(raw)
         out = await run(q, plan={"action": "search", "request": q, "queries": [q], "web_queries": [q],
-                                 "simple": True, "judge_budget": 20}, budget_text=raw)
+                                 "simple": True, "judge_budget": 20, "min_price": lo, "max_price": hi},
+                        budget_text=raw)
         out["understood"] = note
         out["mode"] = "rules"
         return out
@@ -3062,13 +3050,9 @@ def _has_word(hay: str, word: str) -> bool:
     return word in hay
 
 
-_BUDGET_WORDS = re.compile(r"(?:تحت|اقل من|أقل من|فوق|اكتر من|أكثر من|لحد|في حدود|حوالي|under|below|over|above|around)"
-                           r"\s*\d[\d,.]*\s*(?:الف|ألف|k)?\s*(?:جنيه|جنية|ج|egp|le)?")
-
-
 def _without_budget(text: str) -> str:
-    """The request without its budget ("تحت 2000 جنيه"): a price is not a product word to search or match."""
-    return _BUDGET_WORDS.sub(" ", text or "")
+    """The request without its budget ("في حدود 15 ألف"): a price is not a product word to search or match."""
+    return without_budget(text)
 
 
 def _shelf_offers(raw: str, request: str) -> list[Product]:
@@ -3076,7 +3060,7 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
     from the indexing step) have most of the shopper's words, cheapest first. A model number they wrote must be
     there. Each is still checked on its own page before it's shown."""
     from .query import STOPWORDS, AR_VOCAB
-    parsed = parse_query(raw)
+    lo, hi, _ = budget_in(raw)
     # each word of the request, with its English word when we know one ("سماعات" -> "earbuds")
     text = phrased(_without_budget(request))  # "سماعة جي بي ال": the brand is one word, "jbl"
     groups: list[set[str]] = []
@@ -3085,6 +3069,8 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
         if not w or w in STOPWORDS or w in _SEARCH_NOISE or w in FILLER or (len(w) < 3 and not any(c.isdigit() for c in w)):
             continue
         if w.isdigit() and len(w) >= 4:  # "2000" with no unit is mostly a price, not a product word
+            continue
+        if describes(w):  # "كاميرته حلوة": what it should be like, which no title says and no rule can check
             continue
         alts = {_stem(w)} | ({AR_VOCAB[w]} if w in AR_VOCAB else set()) | ({AR_WORDS[w]} if w in AR_WORDS else set())
         # the other ways titles write it: a brand's spellings ("l'oreal"), a kind's words ("برفان" -> "eau de parfum")
@@ -3111,7 +3097,7 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
         price = r.get("price")
         if not isinstance(price, (int, float)) or price <= 0:
             continue
-        if (parsed.max_price and price > parsed.max_price) or (parsed.min_price and price < parsed.min_price):
+        if (hi and price > hi) or (lo and price < lo):
             continue
         try:
             accessory = bool(json.loads(r.get("attrs") or "{}").get("accessory"))
@@ -3211,6 +3197,32 @@ def _fitting(products: list[Product], eng: str) -> list[Product]:
     return sorted(out, key=_paid)
 
 
+# what a word says the product should be like, not what it is: no store title has it ("حلوة", "كويس") and no
+# rule can check it ("كاميرته", "بطاريتها": a part of the product the shopper wants good)
+_DESCRIBING = {_fold(w) for w in (
+    "حلو", "حلوة", "حلوين", "كويس", "كويسة", "كويسين", "ممتاز", "ممتازة", "جامد", "جامدة", "قوي", "قوية", "جميل",
+    "جميلة", "شيك", "كبير", "كبيرة", "صغير", "صغيرة", "خفيف", "خفيفة", "عالي", "عالية", "عالى",
+    "مناسب", "مناسبة", "معقول", "معقولة", "اقتصادي", "اقتصادية", "رخيص", "رخيصة", "مضمون", "مضمونة", "افضل", "أفضل",
+    "احسن", "أحسن", "اقوى", "أقوى", "اجمد", "أجمد", "جدا", "جداً", "اوي", "قوى", "خالص", "nice", "good", "great",
+    "strong", "big")}
+
+
+def describes(word: str) -> bool:
+    """The word says how the product should be ("حلوة", "كويس") or names a part of it the shopper wants good
+    ("كاميرته", "بطاريتها", "شاشتها"): words no title has, so the no-model match doesn't need them."""
+    w = _fold(word)
+    return w in _DESCRIBING or bool(re.fullmatch(r"[\u0600-\u06ff]{3,}(?:ته|تها|تهم)", w))
+
+
+def _budget_text(lo: float | None, hi: float | None) -> str:
+    """The budget in the shopper's words, for the answer: "من 10,500 لـ 17,250 ج.م"."""
+    if lo and hi:
+        return f"من {lo:,.0f} لـ {hi:,.0f} ج.م"
+    if hi:
+        return f"لحد {hi:,.0f} ج.م"
+    return f"من {lo:,.0f} ج.م وطالع" if lo else ""
+
+
 def _wait_text(wait: float | None) -> str:
     if wait is None or wait > 3 * 3600:
         return "بعد شوية"
@@ -3225,32 +3237,42 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     none, an honest message and today's deals."""
     t0 = time.monotonic()
     _progress("الموديلات الذكية مشغولة دلوقتي، فبدورلك في فهرس الأسعار بتاعنا وبتأكد من كل سعر من صفحة المتجر...")
+    lo, hi, said = budget_in(raw)  # the budget as the shopper wrote it ("في حدود 15 ألف": about 10,500-17,250)
+    if not said:
+        lo, hi, said = budget_in(request)
     eng = english_words(_without_budget(request))
-    parsed = parse_query(request)
+    fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
     shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, raw, request),
                                                   _store_search([eng]) if eng else _nothing())
     have = {p.url for p in shelf}
-    fitting = [p for p in _fitting(found, eng) if p.url not in have
-               and not (parsed.max_price and _paid(p) > parsed.max_price)
-               and not (parsed.min_price and _paid(p) < parsed.min_price)]
+    fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
     pool = shelf + fitting[:OUTAGE_MAX]
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
     shown, unchecked, gone = await checked_only(picks, quick=True) if picks else ([], [], 0)
+    # the price on its page just now, not the one in our list, must be in the budget
+    over = [p for p in shown if not fits(p)]
+    shown = [p for p in shown if fits(p)]
     # how many offers each step kept, for the live check: where a request with no model ends with too few
     funnel = {"understood": eng, "price_list": len(shelf), "store_search": len(found), "store_fitting": len(fitting),
-              "matched": len(picks), "checked": len(shown), "sold_out": gone,
+              "matched": len(picks), "checked": len(shown), "sold_out": gone, "budget": [lo, hi],
+              "out_of_budget": len(over),
               "left_out": [f"{why[p.url]}: {p.title[:60]}" for p in pool if why[p.url]][:6]}
     for p in shown:
         p.unconfirmed = True
     later = _wait_text(wait)
+    budget = _budget_text(lo, hi)
+    wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))]
     if shown:
-        summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض من فهرس الأسعار بتاعنا اتأكدنا من سعرها من صفحة المتجر "
-                   f"دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه. جرب تاني {later} لبحث أدق في كل المتاجر.")
+        summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض {budget + ' ' if budget else ''}من فهرس الأسعار بتاعنا "
+                   f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")
+        if wishes:  # "كاميرته حلوة": no rule can compare that, only a model
+            summary += f" مقدرتش أقارن \"{' '.join(wishes)}\" من غير الموديلات الذكية."
+        summary += f" جرب تاني {later} لبحث أدق في كل المتاجر."
     else:
-        summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش أدور بدقة. جرب تاني {later}، "
-                   "ولحد ساعتها شوف عروض النهارده اللي اتأكدنا من أسعارها.")
+        summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش ألاقي عروض {budget + ' ' if budget else ''}اتأكدنا من "
+                   f"سعرها. جرب تاني {later}، ولحد ساعتها شوف عروض النهارده اللي اتأكدنا من أسعارها.")
     TIMES.clear()
     TIMES["outage"] = round(time.monotonic() - t0, 1)
     log.info("agent: every model resting (free in %s s): %d of %d offers from our price list checked in %.1fs",
@@ -3258,7 +3280,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     return {
         "mode": "rules", "source": "catalog", "outage": True, "deals_link": True, "timings": dict(TIMES),
         "understood": note, "request": raw, "suggested_products": [], "queries": [request], "requirements": [],
-        "max_price": None, "min_price": None, "summary": summary, "candidates_checked": len(picks),
+        "max_price": hi, "min_price": lo, "summary": summary, "candidates_checked": len(picks),
         "sold_out_dropped": gone, "results": [p.to_dict() for p in _ordered(shown, "")], "unchecked": unchecked,
         "store_errors": errors or {}, "no_llm_funnel": funnel,
     }
