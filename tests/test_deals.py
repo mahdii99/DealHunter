@@ -31,7 +31,7 @@ def test_a_real_drop_comes_before_a_store_discount_and_small_moves_are_ignored()
     _seen("https://j.eg/b", "Redmi 15", 10000, days_ago=3)
     _seen("https://j.eg/b", "Redmi 15", 9800)                          # -2%: not a deal
     _seen("https://j.eg/c", "Honor X5c", 8250, old=11000)              # store says -25%
-    _seen("https://j.eg/d", "Oppo A6", 12899, old=13999)               # store says -8%: too small
+    _seen("https://j.eg/d", "Oppo A6", 6899, old=7499)                 # store says -8%, 600 pounds: too small
     got = deals.candidates()
     assert [(d["title"], d["kind"], d["pct"]) for d in got] == [("Galaxy A56", "drop", 12), ("Honor X5c", "store", 25)]
     assert got[0]["was"] == 26000
@@ -189,3 +189,51 @@ def test_a_deal_picture_is_served_over_https():
     assert deals._secure("http://sourcebeauty.com/cdn/shop/files/x.png") == "https://sourcebeauty.com/cdn/shop/files/x.png"
     assert deals._secure("https://media.btech.com/x.jpg") == "https://media.btech.com/x.jpg"
     assert deals._secure("") is None
+
+
+def _deal(title, cat, price, was, store="Jumia", kind="drop"):
+    return {"title": title, "category": cat, "price": price, "was": was, "store": store, "kind": kind,
+            "pct": round((was - price) / was * 100), "url": f"https://s.eg/{abs(hash(title))}"}
+
+
+def test_the_page_goes_through_the_categories_shoppers_want_first():
+    rows = [_deal("Baby Cardigan", "fashion", 609, 999), _deal("Magic Pencil", "home", 21.9, 24.99),
+            _deal("Eveready Batteries", "flash", 85, 110), _deal("Samsung S26", "phones", 43499, 49490),
+            _deal("LG 75 TV", "tvs", 36999, 40999), _deal("Infinix Smart 10", "phones", 7899, 8599),
+            _deal("Fleece Jacket", "fashion", 599, 939)]
+    got = [d["title"] for d in deals.shopper_order(rows)]
+    assert got[:2] == ["Samsung S26", "LG 75 TV"]         # phones, then TVs, before anything else
+    assert got.index("Baby Cardigan") > got.index("LG 75 TV")
+    assert set(got[-2:]) == {"Eveready Batteries", "Magic Pencil"}  # saves under 100 pounds: after every other deal
+
+
+def test_one_card_per_product_colour_and_brand_written_twice():
+    rows = [_deal("Infinix Smart 10 128GB/4GB Mobile Phone- TWILIGHT Gold", "phones", 7899, 8599),
+            _deal("Infinix Smart 10 128GB/4GB Mobile Phone - Sleek Black", "phones", 7899, 8599),
+            _deal("Ariston Electric Water Heater , 50 Liter White", "heaters", 4339, 4800, store="B.TECH"),
+            _deal("Ariston Electric Water Heater , 80 Liter White", "heaters", 4339, 4800, store="B.TECH"),
+            _deal("Activ Front Double Zipper Pockets Girls Backpack - Rose", "fashion", 299, 399),
+            _deal("Activ Self Pattern Backpack with Front Pocket - Black", "fashion", 299, 399)]
+    assert len(deals.one_per_product(rows)) == 5  # the two colours are one; 50 and 80 liter aren't
+    assert deals.tidy_title("L'Oreal Paris eal Paris Infaillible 24H Foundation") == "L'Oreal Paris Infaillible 24H Foundation"
+    assert deals.tidy_title("Eveready Eveready Black C Alkaline Batteries") == "Eveready Black C Alkaline Batteries"
+    assert deals.tidy_title("Samsung Galaxy A56 5G") == "Samsung Galaxy A56 5G"
+
+
+def test_big_savings_count_and_huge_unproven_discounts_dont():
+    _seen("https://j.eg/s", "Samsung S26", 45000, old=49490)       # -9%, 4,490 pounds: a deal
+    _seen("https://j.eg/r", "Redmi A7", 7599, old=7999)            # -5%, 400 pounds: not
+    _seen("https://j.eg/ac", "LG Hero AC", 29999, old=100000)      # -70% we never saw it sell at: not
+    got = {d["title"]: d["pct"] for d in deals.candidates()}
+    assert got == {"Samsung S26": 9}
+
+
+def test_a_heater_in_a_broad_section_is_shown_with_the_heaters():
+    for i in range(10):
+        _seen(f"https://a.eg/h{i}", f"Water Heater {i}", 4000 + i * 100, old=5000 + i * 100)
+    _seen("https://b.eg/x", "Ariston Electric Water Heater 50 Liter", 4099, old=5200)
+    _seen("https://b.eg/y", "Magic Pencil", 21.9, old=30)
+    db._db.run("UPDATE catalog SET category = 'heaters' WHERE url LIKE 'https://a.eg/%'")
+    db._db.run("UPDATE catalog SET category = 'home' WHERE url LIKE 'https://b.eg/%'")
+    got = {d["title"]: d["category"] for d in deals.candidates()}
+    assert got["Ariston Electric Water Heater 50 Liter"] == "heaters" and got["Magic Pencil"] == "home"

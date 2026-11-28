@@ -13,13 +13,13 @@ jobs:
           t = open("p.html", encoding="utf-8", errors="ignore").read()
           txt = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", t, flags=re.S|re.I)))
           txt = " ".join(txt.split())
-          for m in list(re.finditer(r"(?i)(promo ?code|coupon|voucher|discount code|use code|كود|كوبون|قسيمة)", txt))[:15]:
-              print("  txt:", txt[max(0,m.start()-100):m.end()+100])
-          raw = re.findall(r"(?i).{0,80}(?:with coupon|s-coupon|couponBadge|coupon-unclipped|promo_code|discount_code).{0,120}", t)
+          for m in list(re.finditer(r"(?i)(promo ?code|coupon|voucher|discount code|use code|كود|كوبون|قسيمة)", txt))[:40]:
+              print("  txt:", txt[max(0,m.start()-250):m.end()+250])
+          raw = re.findall(r"(?i).{0,80}(?:with coupon|s-coupon|couponBadge|coupon-unclipped|coupon-badge|coupon_badge|data-code|clipboard).{0,120}", t)
           for r in raw[:8]: print("  raw:", re.sub(r"\s+"," ",r)[:220])
           PY
           UA="DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)"
-          for u in https://btech.com/en/ https://kimostore.net/ https://dreamstores-eg.com/ https://sourcebeauty.com/ https://bloompharmacy.com/ https://cairosales.com/en/ https://www.compumarts.com/ https://tradelinestores.com/ "https://www.amazon.eg/s?k=smartphone&i=electronics&language=en_AE" "https://www.jumia.com.eg/mobile-phones/"; do
+          for u in https://www.compumarts.com/pages/promo-codes https://compumarts.com/pages/promo-code https://www.amazon.eg/coupons https://www.amazon.eg/-/en/coupons https://cairosales.com/en/ https://kimostore.net/ https://kimostore.net/pages/promo-codes https://btech.com/en/promotions https://www.jumia.com.eg/mlp-vouchers/; do
             code=$(curl -s -L -m 40 -A "$UA" -o p.html -w "%{http_code}" "$u" || true)
             echo "=== $u $code $(wc -c < p.html)"
             python3 look.py || true
