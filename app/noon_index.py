@@ -26,6 +26,7 @@ import httpx
 from . import db, fetchers, market
 from .catalog import BOT_HEADERS
 from .extract import extract_products
+from .query import english_words, wants_accessory, why_not, without_budget
 
 log = logging.getLogger("uvicorn.error")
 
@@ -228,12 +229,31 @@ def _size_key(text: str) -> str:
     return re.sub(r"[^a-z0-9.]", "", (text or "").lower().replace("inches", "inch").replace("gigabyte", "gb"))
 
 
-def title(slug: str) -> str:
+def _clean_words(words: list[str], brand: str = "") -> list[str]:
+    """A seller's messy name made readable: a word written twice in a row once ("12-12-..."), the stray words before
+    the brand dropped when they come again after it ("12-12-realme-12-pro..."), and the name cut where it starts over
+    ("realme-12-pro-plus-realme-12-pro": "Realme 12 Pro Plus")."""
+    out = [w for i, w in enumerate(words) if not i or w != words[i - 1]]
+    if brand and brand in out[1:] and set(out[:out.index(brand)]) <= set(out[out.index(brand) + 1:]):
+        out = out[out.index(brand):]
+    for i in range(2, len(out) - 1):
+        if out[i:i + 2] == out[:2]:
+            return out[:i]
+    return out
+
+
+def _messy(slug: str, brand: str = "") -> bool:
+    """The name needed cleaning (_clean_words): a seller's listing, shown after the tidy ones."""
+    words = slug.split("-")
+    return _clean_words(words, brand) != words
+
+
+def title(slug: str, brand: str = "") -> str:
     """A readable name from noon's address words: model numbers in capitals, the rest with a capital first letter."""
     # a decimal size loses its dot in the address ("1-5-hp", "2-25-hp"): written back as "1.5 Hp" (a one-digit whole
     # number, then digits, then a unit)
     slug = re.sub(r"(?<![a-z0-9])(\d)-(\d{1,2})-(hp|ton|kg|l|liter|litre|inch|cm|m)(?=-|$)", r"\1.\2-\3", slug)
-    words = slug.split("-")[:14]
+    words = _clean_words(slug.split("-"), brand or slug.split("-", 1)[0])[:14]
     return " ".join(w.upper() if any(c.isdigit() for c in w) and len(w) <= 8 else w.capitalize() for w in words)
 
 
@@ -241,12 +261,29 @@ def url(country: str, slug: str, sku: str) -> str:
     return f"https://www.noon.com/{country}-ar/{slug}/{sku}/p/"
 
 
-def links(product: dict | None, codes: list[str] | None = None, mk: str | None = None) -> list[dict]:
-    """The few noon products that fit what the shopper asked for (the planner's brand / model / size / kind), as
-    links without a price. noon's names start with the brand ("samsung-galaxy-a56-...") or with the product line
-    ("galaxy-a56-...", "iphone-16-..."), so both are looked up; every word of the model must be in the name, and the
-    size when the shopper gave one. Parts, accessories and used products are left out unless the shopper wants an
-    accessory. [] when the request names no brand (too vague to point anywhere)."""
+def _codes(eng: str) -> list[str]:
+    """The request's words with letters and digits (a model "a56", a chip "i5", "256gb"): each must be in the name."""
+    return [w for w in eng.split() if re.search(r"[a-z]", w) and re.search(r"\d", w)]
+
+
+def _has_codes(slug: str, codes: list[str]) -> bool:
+    """Every code is a whole word of the name, or two of its words together ("256-gb"): "i5" is not in "i3", "a5" is
+    not in "a56"."""
+    words = slug.split("-")
+    have = set(words) | {a + b for a, b in zip(words, words[1:])}
+    return all(c in have for c in codes)
+
+
+def links(product: dict | None, codes: list[str] | None = None, mk: str | None = None,
+          request: str = "") -> list[dict]:
+    """The few noon products that fit what the shopper asked for (the planner's brand / model / size / kind and the
+    shopper's own words), as links without a price. noon's names start with the brand ("samsung-galaxy-a56-...") or
+    with the product line ("galaxy-a56-...", "iphone-16-..."), so both are looked up; every word of the model must be
+    in the name, and the size when the shopper gave one. Then each name passes the same word checks as an offer with
+    no model to judge it (query.why_not): the kind ("after shave balm" is not a perfume), every model number or chip
+    the shopper wrote ("i5" never shows an i3 laptop), the variant (12 Pro, not 12 Pro+), accessories, copies,
+    editions, the size. Used products are left out. [] when the request names no brand (too vague to point
+    anywhere)."""
     mk = (mk or market.current().code).lower()
     country = MARKETS.get(mk)
     p = product if isinstance(product, dict) else {}
@@ -257,12 +294,19 @@ def links(product: dict | None, codes: list[str] | None = None, mk: str | None =
     model = _tokens(str(p.get("model") or "")) or [w for c in codes or [] for w in _tokens(c)][:3]
     model = [w for w in model if w not in brand]
     size = _size_key(str(p.get("size") or ""))
+    # what the shopper asked for in the words noon's names use (no model needed): their request and the plan's fields
+    # (the plan's fields first: "256GB" stays one size, "256 gb", before the request's own words)
+    eng = english_words(without_budget(" ".join(
+        [str(p.get(k) or "") for k in ("brand", "model", "size", "kind")] + [request or ""])))
+    need_codes = _codes(eng)
+    want_accessory = bool(set(kind) & ACCESSORY) or wants_accessory(eng)
     rows: dict[str, dict] = {}
-    lookups = [(brand[0], brand[1:] + model)] + ([(model[0], model[1:])] if model else [])
+    lookups = [(brand[0], brand[1:] + model)]
+    if model and re.search(r"[a-z]", model[0]) and len(model[0]) >= 3:  # a product line, never a bare number
+        lookups.append((model[0], model[1:]))
     for head, need in lookups:
         for r in db.noon_find(mk, head, list(dict.fromkeys(need))[:5]):
             rows.setdefault(r["slug"], r)  # the same name twice (two sellers' listings): shown once
-    want_accessory = bool(set(kind) & ACCESSORY)
     picked = []
     for r in rows.values():
         words = set(r["slug"].split("-"))
@@ -270,18 +314,34 @@ def links(product: dict | None, codes: list[str] | None = None, mk: str | None =
             continue
         if size and size not in _size_key(r["slug"]):
             continue
+        if not _has_codes(r["slug"], need_codes):
+            continue
+        # a name found by its product line ("galaxy-a56-...") is that brand's even when it doesn't say it
+        name = " ".join(r["slug"].split("-"))
+        if brand[0] not in words:
+            name = f"{' '.join(brand)} {name}"
+        if why_not(name, eng):
+            continue
         n = len(r["slug"].split("-"))
-        # the names that say what the product is (its kind) first, then noon's own catalogue products (their numbers
-        # start with N; the sellers' own listings with Z, often with a vague name like "samsung-galaxy-a56"), then
-        # the fuller names
-        picked.append((-sum(1 for w in kind if w in words), not r["sku"].startswith("N"), -min(n, 12), r))
-    picked.sort(key=lambda x: x[:3])
-    out = []
-    for *_, r in picked[:LINKS_MAX]:
+        # the names that say what the product is (its kind) first, then the tidy names (a seller's messy one like
+        # "12-12-realme-12-pro-plus-realme-12-pro" last), then noon's own catalogue products (their numbers start
+        # with N; the sellers' own listings with Z, often with a vague name like "samsung-galaxy-a56"), then the
+        # fuller names
+        picked.append((-sum(1 for w in kind if w in words), _messy(r["slug"], brand[0]), not r["sku"].startswith("N"),
+                       -min(n, 12), r))
+    picked.sort(key=lambda x: x[:4])
+    out, names = [], set()
+    for *_, r in picked:
+        shown = title(r["slug"], brand[0])
+        if shown.lower() in names:  # two listings with the same readable name: once
+            continue
+        names.add(shown.lower())
         u = url(country, r["slug"], r["sku"])
-        out.append({"title": title(r["slug"]), "url": u, "store": "noon",
+        out.append({"title": shown, "url": u, "store": "noon",
                     "image": f"https://f.nooncdn.com/p/v{r['img']}/{r['sku']}_1.jpg" if r["img"] else None,
                     "go": "/go?src=noon&u=" + quote(u, safe="")})
+        if len(out) >= LINKS_MAX:
+            break
     return out
 
 
