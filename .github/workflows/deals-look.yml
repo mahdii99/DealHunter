@@ -1,4 +1,4 @@
-# Temporary: reads the live deals list and prints what a shopper sees (removed before merge).
+# Temporary: looks for promo codes the stores publish on their own pages (removed before merge).
 name: deals look
 on:
   push:
@@ -7,24 +7,19 @@ jobs:
   look:
     runs-on: ubuntu-latest
     steps:
-      - env:
-          SITE_URL: ${{ secrets.SITE_URL }}
-        run: |
-          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 300 "$SITE_URL/api/deals" -o d.json
-          curl -fsS --max-time 120 "$SITE_URL/api/coupons" | head -c 400; echo
-          python3 - <<'PY'
-          import json, collections, time
-          g = json.load(open("d.json")); ds = g["deals"]
-          print("checked", time.ctime(g.get("checked_at") or 0), "deals", len(ds), "candidates", g.get("candidates"), "unchecked", g.get("unchecked"), "sold_out", g.get("sold_out"))
-          print("by_store", json.dumps(g.get("by_store"), ensure_ascii=False))
-          print("cats", collections.Counter(d["category"] for d in ds).most_common())
-          print("stores", collections.Counter(d["store"] for d in ds).most_common())
-          print("kinds", collections.Counter(d["kind"] for d in ds))
-          for i, d in enumerate(ds[:60]):
-              print(i, d["category"], d["store"], d["kind"], d["pct"], d["price"], d["was"], d["title"][:90])
-          print("--- phones")
-          for d in ds:
-              if d["category"] == "phones": print(d["store"], d["kind"], d["pct"], d["price"], d["title"][:90])
-          print("--- all titles")
-          for d in ds: print(d["category"], "|", d["store"], "|", d["price"], "|", d["title"][:120])
+      - run: |
+          UA="DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)"
+          for u in https://www.jumia.com.eg/ https://www.jumia.com.eg/mlp-vouchers/ https://www.jumia.com.eg/sp-vouchers/ https://btech.com/en/ https://kimostore.net/ https://dreamstores-eg.com/ https://www.sourcebeauty.com/ https://bloompharmacy.com/ https://cairosales.com/en/ https://compumarts.com/ https://tradelinestores.com/ "https://www.amazon.eg/s?k=smartphone&i=electronics&language=en_AE" "https://www.amazon.eg/s?k=air+fryer&language=en_AE"; do
+            code=$(curl -s -L -m 40 -A "$UA" -o p.html -w "%{http_code}" "$u")
+            echo "=== $u $code $(wc -c < p.html)"
+            python3 - "$u" <<'PY'
+          import re, sys, html
+          t = open("p.html", encoding="utf-8", errors="ignore").read()
+          txt = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", t, flags=re.S|re.I)))
+          txt = " ".join(txt.split())
+          for m in re.finditer(r"(?i)(promo ?code|coupon|voucher|discount code|use code|كود|كوبون|قسيمة)", txt):
+              print("  txt:", txt[max(0,m.start()-80):m.end()+80])
+          raw = re.findall(r"(?i).{0,60}(?:with coupon|s-coupon|couponBadge|coupon-unclipped).{0,120}", t)
+          for r in raw[:8]: print("  raw:", re.sub(r"\s+"," ",r)[:200])
           PY
+          done 2>&1 | head -c 60000
