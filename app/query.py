@@ -291,6 +291,7 @@ KIND_WORDS = {
     # beauty and personal care
     "perfume": ("perfume", "perfumes", "parfum", "eau de parfum", "eau de toilette", "edp", "edt", "fragrance",
                 "cologne", "برفان", "بارفان", "برفيوم", "بيرفيوم", "عطر", "عطور"),
+    "aftershave": ("after shave", "aftershave", "after-shave", "افتر شيف", "بعد الحلاقه"),
     "body splash": ("splash", "body splash", "body mist", "fragrance mist", "سبلاش", "بودي سبلاش", "بودي ميست"),
     "deodorant": ("deodorant", "deodorants", "antiperspirant", "deo", "roll on", "roll-on", "مزيل عرق", "ديودرانت"),
     "shampoo": ("shampoo", "شامبو"),
@@ -323,7 +324,8 @@ KIND_WORDS = {
 }
 # The kinds above that are beauty and personal-care products: their titles say "kit", "cover" ("full cover"),
 # "skin" or "cleansing" without being an accessory of another product.
-BEAUTY_KINDS = {"perfume", "body splash", "deodorant", "shampoo", "hair conditioner", "serum", "sunscreen", "cream",
+BEAUTY_KINDS = {"perfume", "aftershave", "body splash", "deodorant", "shampoo", "hair conditioner", "serum",
+                "sunscreen", "cream",
                 "cleanser", "toner", "lipstick", "lip gloss", "lip balm", "mascara", "eyeliner", "foundation",
                 "concealer", "face powder", "blush", "eyeshadow", "nail polish", "hair dryer", "hair straightener",
                 "hair curler", "epilator", "shaver", "soap", "shower gel", "hair color"}
@@ -488,10 +490,11 @@ def other_variant(title: str, eng: str) -> bool:
     names that model: the number isn't in it (a "C85 Pro"), or every time it is it's another variant of it (Pro+ for
     Pro, Pro for Pro Max, Pro for the plain one)."""
     req = eng.lower().split()
+    sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
     t = re.sub(r"\+", " plus ", _folded(title))
     t_words = [w for w in re.split(r"[^a-z0-9.]+", t) if w]
     for i, w in enumerate(req):
-        if not w.isdigit() or (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4:
+        if not w.isdigit() or (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4 or w in sizes:
             continue
         want = _variants_after(req, i)
         seen = [_variants_after(t_words, j) for j, x in enumerate(t_words) if x == w]
@@ -583,3 +586,38 @@ def other_edition(title: str, eng: str) -> bool:
         return False
     asked = _folded(eng)
     return any(m.group(0)[:5] not in asked for m in re.finditer(rf"(?<![a-z])(?:{FLANKERS})(?![a-z])", _folded(title)))
+
+
+def why_not(title: str, eng: str) -> str | None:
+    """Why a product with this title isn't what the request (english_words output) asks for, or None when it is.
+    With no model to judge (the quick answer, noon's links), every offer passes these word checks first."""
+    if not all(names_brand(title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
+        return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
+    if not same_kind(title, kinds_in(eng)):
+        return "kind"  # a "Sharp fridge" request never shows Sharp TVs
+    if lacks_wanted(title, eng):
+        return "lacks"  # "بارد ساخن" never shows a "Cooling Only" air conditioner
+    if misses_feature(title, eng):
+        return "feature"  # "لابتوب للالعاب" never shows a Celeron office laptop
+    if other_variant(title, eng):
+        return "model"  # "ريلمي 12 برو" never shows the 12 Pro+, the plain 12 or a C85 Pro
+    if not wants_accessory(eng) and (is_accessory(title) or made_for(title, eng)):
+        return "accessory"  # "سماعة" never shows a cleaning kit, "ايفون 15" never a stand "compatible with iPhone 15"
+    if bad := copy_or_tester(title, eng):
+        return bad  # "برفان لانكوم" never shows a perfume "inspired by" Lancome, or a tester
+    if other_gender(title, eng):
+        return "gender"  # "برفان حريمي" never shows a perfume for men
+    if other_edition(title, eng):
+        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir
+    if not all(shows_size(title, n, u) for n, u in wanted_sizes(eng)):
+        return "size"
+    return None
+
+
+BUDGET_WORDS = re.compile(r"(?:تحت|اقل من|أقل من|فوق|اكتر من|أكثر من|لحد|في حدود|حوالي|under|below|over|above|around)"
+                          r"\s*\d[\d,.]*\s*(?:الف|ألف|k)?\s*(?:جنيه|جنية|ج|egp|le)?")
+
+
+def without_budget(text: str) -> str:
+    """The request without its budget ("تحت 2000 جنيه"): a price is not a product word to search or match."""
+    return BUDGET_WORDS.sub(" ", text or "")

@@ -31,7 +31,8 @@ from .extract import extract_products
 from .models import ParsedQuery, Product
 from .query import (AR_UNITS, AR_WORDS, BRAND_ALIASES, BRANDS, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
-                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory)
+                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory, why_not,
+                    without_budget)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -2238,7 +2239,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     picks = _ordered(picks, options)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
-    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes) or []
+    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
+                                plan.get("request") or raw) or []
     used = llm.usage()
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
@@ -3062,13 +3064,9 @@ def _has_word(hay: str, word: str) -> bool:
     return word in hay
 
 
-_BUDGET_WORDS = re.compile(r"(?:تحت|اقل من|أقل من|فوق|اكتر من|أكثر من|لحد|في حدود|حوالي|under|below|over|above|around)"
-                           r"\s*\d[\d,.]*\s*(?:الف|ألف|k)?\s*(?:جنيه|جنية|ج|egp|le)?")
-
-
 def _without_budget(text: str) -> str:
     """The request without its budget ("تحت 2000 جنيه"): a price is not a product word to search or match."""
-    return _BUDGET_WORDS.sub(" ", text or "")
+    return without_budget(text)
 
 
 def _shelf_offers(raw: str, request: str) -> list[Product]:
@@ -3147,28 +3145,8 @@ def _matches_request(p: Product, eng: str) -> bool:
 
 
 def _why_not(p: Product, eng: str) -> str | None:
-    """Why the offer isn't what the request (english_words output) asks for, or None when it is."""
-    if not all(names_brand(p.title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
-        return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
-    if not same_kind(p.title, kinds_in(eng)):
-        return "kind"  # a "Sharp fridge" request never shows Sharp TVs
-    if lacks_wanted(p.title, eng):
-        return "lacks"  # "بارد ساخن" never shows a "Cooling Only" air conditioner
-    if misses_feature(p.title, eng):
-        return "feature"  # "لابتوب للالعاب" never shows a Celeron office laptop
-    if other_variant(p.title, eng):
-        return "model"  # "ريلمي 12 برو" never shows the 12 Pro+, the plain 12 or a C85 Pro
-    if not wants_accessory(eng) and (is_accessory(p.title) or made_for(p.title, eng)):
-        return "accessory"  # "سماعة" never shows a cleaning kit, "ايفون 15" never a stand "compatible with iPhone 15"
-    if bad := copy_or_tester(p.title, eng):
-        return bad  # "برفان لانكوم" never shows a perfume "inspired by" Lancome, or a tester
-    if other_gender(p.title, eng):
-        return "gender"  # "برفان حريمي" never shows a perfume for men
-    if other_edition(p.title, eng):
-        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir
-    if not all(shows_size(p.title, n, u) for n, u in wanted_sizes(eng)):
-        return "size"
-    return None
+    """Why the offer isn't what the request (english_words output) asks for, or None when it is (query.why_not)."""
+    return why_not(p.title, eng)
 
 
 async def _nothing() -> tuple[list, dict]:

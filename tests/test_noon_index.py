@@ -96,3 +96,62 @@ def test_index_endpoint_needs_the_cron_secret(monkeypatch):
     from app import main
     monkeypatch.setenv("CRON_SECRET", "s3cret")
     assert TestClient(main.app).post("/api/cron/noon-index").status_code == 403
+
+
+WRONG = ("<?xml version='1.0' encoding='utf-8'?><urlset>" +
+         _url("lenovo-ideapad-slim-3-15iau7-laptop-intel-core-i3-1215u-8gb-ram-256gb-ssd", "N80000001V") +
+         _url("lenovo-ideapad-slim-3-15iah8-laptop-intel-core-i5-12450h-8gb-ram-512gb-ssd", "N80000002V") +
+         _url("lenovo-ideapad-slim-3-laptop-15-6-inch-fhd-8gb-ram-512gb", "N80000003V") +
+         _url("dior-sauvage-after-shave-balm-100ml", "N80000004V") +
+         _url("dior-sauvage-eau-de-parfum-for-men-100ml", "N80000005V") +
+         _url("dior-sauvage-eau-de-toilette-tester-100ml", "Z80000006V") +
+         _url("12-12-realme-12-pro-plus-realme-12-pro", "Z80000007V") +
+         _url("realme-12-pro-plus-5g-dual-sim-12gb-ram-512gb-blue", "N80000008V") +
+         _url("realme-12-pro-5g-dual-sim-8gb-ram-256gb-beige", "N80000009V") +
+         "</urlset>")
+
+
+def _build_wrong():
+    def handler(request):
+        return httpx.Response(200, text=INDEX if request.url.path.endswith("sitemap-index.xml") else WRONG)
+    asyncio.run(noon_index.build(mk="EG", client=httpx.AsyncClient(transport=httpx.MockTransport(handler))))
+
+
+def _skus(got):
+    return [g["url"].split("/")[-3] for g in got]
+
+
+def test_links_keep_the_chip_the_shopper_asked_for():
+    """Live 2026-11-28: an IdeaPad Slim 3 i5 search showed i3 laptops on noon."""
+    _build_wrong()
+    got = noon_index.links({"brand": "Lenovo", "kind": "laptop", "model": "IdeaPad Slim 3"}, mk="eg",
+                           request="لابتوب لينوفو ايدياباد سليم 3 i5")
+    assert _skus(got) == ["N80000002V"]  # never the i3 one, nor the one whose name doesn't say its chip
+    every = noon_index.links({"brand": "Lenovo", "kind": "laptop", "model": "IdeaPad Slim 3"}, mk="eg",
+                             request="لابتوب لينوفو ايدياباد سليم 3")
+    assert len(every) == 3  # no chip asked: all of them
+
+
+def test_links_for_a_perfume_never_show_an_after_shave_or_a_tester():
+    """Live 2026-11-28: a Dior Sauvage 100 ml search showed "After Shave Balm"."""
+    _build_wrong()
+    got = noon_index.links({"brand": "Dior", "kind": "perfume", "model": "Sauvage", "size": "100 ml"}, mk="eg",
+                           request="برفان ديور سوفاج 100 مل")
+    assert _skus(got) == ["N80000005V"]
+
+
+def test_links_show_tidy_names_and_the_right_variant():
+    """Live 2026-11-28: "12 12 Realme 12 Pro Plus Realme 12 Pro" shown as a noon name."""
+    _build_wrong()
+    got = noon_index.links({"brand": "Realme", "kind": "smartphone", "model": "12 Pro Plus"}, mk="eg",
+                           request="ريلمي 12 برو بلس")
+    assert _skus(got)[0] == "N80000008V" and "N80000009V" not in _skus(got)  # never the plain 12 Pro
+    assert all("12 12" not in g["title"] and g["title"].count("Realme") == 1 for g in got)
+    assert noon_index.title("12-12-realme-12-pro-plus-realme-12-pro", "realme") == "Realme 12 Pro Plus"
+
+
+def test_a_storage_number_is_not_read_as_a_model_number():
+    from app.query import english_words, why_not
+    eng = english_words("Apple iPhone 16 Pro 256GB smartphone ايفون 16 برو 256")
+    assert why_not("apple iphone 16 pro 256gb desert titanium", eng) is None
+    assert why_not("apple iphone 16 pro max 256gb", eng) == "model"
