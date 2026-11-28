@@ -1745,6 +1745,18 @@ def _chips(name: str, label: str, options: list[tuple[str, str]]) -> str:
             f'<button type="button" data-v="" aria-pressed="true">الكل</button>{buttons}</div>')
 
 
+def _dropped_today(d: dict, now: float | None = None) -> bool:
+    """Its price went down in the last day: lower than the page's price before that (our own readings)."""
+    now = now or time.time()
+    pts = sorted((t, p) for t, p in d.get("hist") or [] if p)
+    if not pts:
+        return False
+    if pts[-1][1] > d["price"] + 1:  # dearer at our last reading, cheaper at today's check
+        return True
+    changed = [(t, before) for (_, before), (t, p) in zip(pts, pts[1:]) if abs(p - before) >= 1]
+    return bool(changed) and now - changed[-1][0] <= 26 * 3600 and changed[-1][1] > d["price"] + 1
+
+
 def _deals_html(got: dict, site: str) -> str:
     from html import escape as e
     from urllib.parse import quote
@@ -1766,6 +1778,7 @@ def _deals_html(got: dict, site: str) -> str:
                if str(d.get("image") or "").startswith("https://") else "")
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
+        fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
                 f'data-o="{d["was"]:.0f}" data-s="{e(d["store"])}" data-img="{e(d.get("image") or "")}">'
@@ -1779,10 +1792,12 @@ def _deals_html(got: dict, site: str) -> str:
         cards.append(
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
-            f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}">'
+            f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" data-u="{e(d["url"])}"'
+            f'{" data-new=1" if fresh else ""}>'
             f'<a class="dl" href="/go?src=deals&amp;u={quote(d["url"], safe="")}" '
             f'target="_blank" rel="noopener nofollow sponsored"><span class="pic">{img}'
-            f'<b class="pct">-{d["pct"]}%</b><span class="ok">✓ السعر متأكد منه</span></span>'
+            f'<b class="pct">-{d["pct"]}%</b>{"<b class=nw>📉 نزل النهارده</b>" if fresh else ""}'
+            f'<span class="ok">✓ السعر متأكد منه</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
             f'<span class="p">{_money(d["price"])}</span><s>{_money(d["was"])}</s>'
             f'{f"<span class=save>توفّر {_money(save)}</span>" if save >= 1 else ""}'
@@ -1802,7 +1817,8 @@ def _deals_html(got: dict, site: str) -> str:
                  '<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
                  'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' +
                  _chips("cat", "القسم", sorted(cats.items(), key=lambda x: x[1])) +
-                 '<div id="sub"></div><div class="more">'
+                 '<div id="sub"></div><div class="more"><button type="button" id="newbtn" class="newbtn" '
+                 'aria-pressed="false" hidden>🆕 الجديد <span></span></button>'
                  '<select id="sort" aria-label="رتّب"><option value="">الأحسن الأول</option>'
                  '<option value="pct">أكبر خصم</option><option value="low">الأرخص الأول</option>'
                  '<option value="high">الأغلى الأول</option></select>'
@@ -1924,7 +1940,11 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 .why.real{color:var(--ok);background:var(--soft);font-weight:600}
 @media (prefers-color-scheme:dark){.why.real{color:#34D399}}
 .hbtn{margin-top:6px;border:1px solid var(--border);background:none;color:var(--ink);border-radius:8px;padding:5px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
-.hbtn:hover{border-color:var(--accent)}.acts{display:flex;gap:6px;margin-top:6px}.acts .hbtn{flex:1;margin:0}
+.hbtn:hover{border-color:var(--accent)}
+.nw{position:absolute;top:6px;inset-inline-end:6px;background:#1D4ED8;color:#fff;font-size:11.5px;padding:1px 7px;border-radius:8px}
+.newbtn{height:34px;border:1px solid #1D4ED8;border-radius:999px;background:var(--card);color:#1D4ED8;font:inherit;font-size:14px;font-weight:600;padding:0 12px;cursor:pointer}
+.newbtn[aria-pressed=true]{background:#1D4ED8;color:#fff}.newbtn[hidden]{display:none}
+@media (prefers-color-scheme:dark){.newbtn{color:#93C5FD;border-color:#93C5FD}.newbtn[aria-pressed=true]{background:#1D4ED8;color:#fff}}.acts{display:flex;gap:6px;margin-top:6px}.acts .hbtn{flex:1;margin:0}
 .wa{flex:none;display:grid;place-items:center;width:34px;border:1px solid var(--border);border-radius:8px;color:#16A34A}
 .wa:hover{border-color:#16A34A}.wa svg{width:18px;height:18px}#hfollow{display:block;width:100%;margin-top:12px;padding:10px}
 #hfollow[hidden]{display:none}#hs .fmsg{margin-top:8px}#hs #gbtn{display:flex;justify-content:center}
@@ -1962,7 +1982,15 @@ document.querySelectorAll('.deal,.coupon').forEach(function(c){c.hidden=Object.k
 var grid=document.getElementById('grid'),cards=[].slice.call(grid.children),sub=document.getElementById('sub'),
 qi=document.getElementById('q'),sortI=document.getElementById('sort'),storeI=document.getElementById('store'),
 countEl=document.getElementById('count'),resets=document.querySelectorAll('.reset'),none=document.getElementById('none');
-var st={q:'',cat:'',brand:'',store:'',sort:''};
+var st={q:'',cat:'',brand:'',store:'',sort:'',fresh:''},nb=document.getElementById('newbtn');
+// new since this visitor's last visit (this browser only), besides the deals whose price went down today
+try{var seen=JSON.parse(localStorage.getItem('dealsSeen')||'null');
+if(seen&&seen.length){var had={};seen.forEach(function(u){had[u]=1;});cards.forEach(function(c){if(!had[c.dataset.u]&&!c.dataset.new){
+c.dataset.new='1';var pic=c.querySelector('.pic');if(pic)pic.insertAdjacentHTML('beforeend','<b class="nw">🆕 جديد</b>');}});}
+localStorage.setItem('dealsSeen',JSON.stringify(cards.map(function(c){return c.dataset.u;}).slice(0,500)));}catch(e){}
+var fresh=cards.filter(function(c){return c.dataset.new;}).length;
+if(fresh){nb.hidden=false;nb.querySelector('span').textContent='('+fresh.toLocaleString('ar-EG')+')';}
+nb.addEventListener('click',function(){st.fresh=st.fresh?'':'1';render();});
 function fold(t){return (t||'').toLowerCase().replace(/[ً-ٰٟـ]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي')
 .replace(/[٠-٩]/g,function(d){return '٠١٢٣٤٥٦٧٨٩'.indexOf(d);}).replace(/[’`]/g,"'");}
 function words(){return fold(st.q).split(/[\\s،,]+/).filter(Boolean);}
@@ -1970,7 +1998,7 @@ function hasWord(c,w){var q=c.dataset.q;if(q.indexOf(w)>=0)return true;
 var bare=w.replace(/^(وال|بال|لل|ال|و)/,'');return bare.length>1&&bare!==w&&q.indexOf(bare)>=0;}
 function ok(c,skip){var d=c.dataset;
 if(st.store&&d.store!==st.store)return false;if(st.cat&&d.cat!==st.cat)return false;
-if(skip!=='brand'&&st.brand&&d.brand!==st.brand)return false;
+if(skip!=='brand'&&st.brand&&d.brand!==st.brand)return false;if(st.fresh&&!d.new)return false;
 return words().every(function(w){return hasWord(c,w);});}
 function brands(){
 var n={},names={};cards.forEach(function(c){if(!ok(c,'brand'))return;var k=c.dataset.brand;if(!k)return;n[k]=(n[k]||0)+1;names[k]=c.dataset.bn;});
@@ -1988,7 +2016,7 @@ cards.slice().sort(by).forEach(function(c){grid.appendChild(c);});
 sub.innerHTML=st.cat?brands():'';
 var any=Object.keys(st).some(function(k){return st[k];});
 countEl.textContent=shown.toLocaleString('ar-EG')+' عرض';
-resets.forEach(function(r){r.hidden=!any;});none.hidden=shown>0;grid.hidden=shown===0;
+resets.forEach(function(r){r.hidden=!any;});nb.setAttribute('aria-pressed',st.fresh?'true':'false');none.hidden=shown>0;grid.hidden=shown===0;
 ui.querySelectorAll('.chips').forEach(function(row){var f=row.dataset.f;row.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',x.dataset.v===st[f]?'true':'false');});});
 try{var u=new URLSearchParams();Object.keys(st).forEach(function(k){if(st[k])u.set(k,st[k]);});
 history.replaceState(null,'',location.pathname+(u.toString()?'?'+u:''));}catch(e){}}
