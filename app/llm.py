@@ -405,6 +405,19 @@ def quota_report() -> list[dict]:
             name = f"{provider}:*" if part == "*" else f"{provider} {part or 'other models'}"
             rows[name] = {"name": name, "provider": provider, "used": 0, "limit": rpd, "resting_until": None}
     for row in rows.values():
+        if not (row["name"].endswith(":*") or row["name"].startswith(row["provider"] + " ")):
+            m = misses_today(row["name"])
+        else:  # a limit covering several models ("gemini gemma"): their refusals together
+            part = row["name"].split(" ", 1)[1] if " " in row["name"] else ""
+            m = {"busy": 0, "slow": 0}
+            for (d, model), got in _MISSES.items():
+                if _PROVIDER.get(model) == row["provider"] and (row["name"].endswith(":*") or part in model.lower()) \
+                        and d == quota_day(model):
+                    m = {k: m[k] + got.get(k, 0) for k in m}
+            listed = _MODEL_CACHE.get(row["provider"])
+            if listed and part and part != "other models" and not any(part in x.lower() for x in listed[1]):
+                row["not_offered"] = True  # the provider's model list has no such model any more
+        row["busy_today"], row["slow_today"] = m["busy"], m["slow"]
         row["resets_at"] = _daily_quota_reset(row["name"].startswith("@cf/"))
         row["source"] = "ours"
         got = _REPORTED.get(row["name"])
@@ -553,6 +566,49 @@ def reported(provider: str, model: str) -> dict | None:
     return got if got and (got.get("reset_at") or 0) > time.time() else None
 
 
+# Today's refusals per model (in memory): the daily counts on /admin show what was USED, but most failures at busy
+# hours are per-minute limits (Groq's gpt-oss models allow 8,000 tokens a minute: two page reads) and slow answers,
+# which leave the daily count low (live 2026-11-28: 4% of Groq's daily quota used, yet 429 at nearly every step).
+_MISSES: dict[tuple[str, str], dict[str, int]] = {}  # (quota day, model) -> {"busy": n, "slow": n}
+
+
+def _missed(model: str, kind: str) -> None:
+    row = _MISSES.setdefault((quota_day(model), model), {"busy": 0, "slow": 0})
+    row[kind] = row.get(kind, 0) + 1
+    if len(_MISSES) > 500:
+        _MISSES.clear()
+
+
+def misses_today(model: str) -> dict[str, int]:
+    return dict(_MISSES.get((quota_day(model), model)) or {"busy": 0, "slow": 0})
+
+
+def _duration(text: str | None) -> float | None:
+    """Groq's reset times: "7.66s", "2m59.56s", "120ms", "1h2m3s"."""
+    if not text:
+        return None
+    parts = re.findall(r"(\d+(?:\.\d+)?)(ms|h|m|s)", text)
+    if not parts:
+        return None
+    return sum(float(n) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600}[u] for n, u in parts)
+
+
+MINUTE_TOKENS_LOW = 3000  # tokens left this minute under which a model rests until its minute renews (a page read
+                          # takes ~2,000-4,000): asking it before that only earns a 429
+
+
+def _note_minute_left(model: str, r: httpx.Response) -> None:
+    """A provider that says how many tokens are left this minute (Groq, OpenAI style headers): when too few for the
+    next request, rest the model until the minute renews, so the next call starts on a model that can answer."""
+    try:
+        left = int(float(r.headers.get("x-ratelimit-remaining-tokens", "")))
+    except ValueError:
+        return
+    wait = _duration(r.headers.get("x-ratelimit-reset-tokens"))
+    if left < MINUTE_TOKENS_LOW and wait and 0 < wait <= 120:
+        _COOLDOWN[model] = max(_COOLDOWN.get(model, 0), time.time() + wait)
+
+
 def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> None:
     """Skip a model for a while: until tomorrow if its daily quota is gone, else a few minutes (or as long as the
     provider says, when it says). slow=True: it timed out with its full time; each time in a row it rests twice
@@ -572,7 +628,10 @@ def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> No
                             else _daily_quota_reset(utc_midnight=model.startswith("@cf/")) if daily or refused
                             else time.time() + min(BUSY_SECONDS, hint + 0.5) if hint is not None
                             else time.time() + (BUSY_SECONDS if busy else COOLDOWN_SECONDS))
+    if busy and not daily:
+        _missed(model, "busy")
     if slow:
+        _missed(model, "slow")
         _SLOW_COUNT[model] = n = _SLOW_COUNT.get(model, 0) + 1
         _COOLDOWN[model] = time.time() + min(SLOW_MAX, COOLDOWN_SECONDS * 2 ** (n - 1))
     if daily:
@@ -988,6 +1047,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     log.info("LLM %s -> %s in %.1fs", model, r.status_code, took)
                     if r.status_code == 200:
                         _count(provider, r, step, model)
+                        _note_minute_left(model, r)
                         try:
                             data = _json(_text(provider, r))
                         except (KeyError, IndexError, ValueError, TypeError):  # TypeError: no text in the reply (cut off)
@@ -1017,6 +1077,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 errors.append(f"{model}: out of time")
                 _failed(step, model, "out of time")
                 if time.monotonic() - since >= hedge:  # it was slow too: let the others go first next time
+                    _missed(model, "slow")
                     _rest(model)
             if running:
                 await asyncio.gather(*running, return_exceptions=True)  # let them stop before the client closes

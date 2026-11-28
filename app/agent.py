@@ -31,7 +31,7 @@ from .extract import extract_products
 from .models import ParsedQuery, Product
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
-                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory,
+                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory, why_not,
                     without_budget)
 from .ranking import rank
 from .stores import ALL_STORES
@@ -724,6 +724,7 @@ PER_STORE_READS = 2  # LLM reads per store, so more stores get read (a third lis
 LLM_READ_PARALLEL = 3  # pages read at once; each goes to a different model first, so per-minute limits hold
 PAGE_TIMEOUT = 7         # one store page: slower than this = a slow site, the reader service tries it instead
 PATIENT_PAGE_TIMEOUT = 15  # the same in a background check (today's deals list)
+KNOWN_PAGE_TIMEOUT = 9   # a well-known store's page (Amazon's are ~2 MB, Jumia answers our crawler in 3-10 s)
 PAGES_DEADLINE = 9       # all store pages: stop waiting for stragglers after this
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
 READER_DEADLINE = 12     # the reader service (Tavily Extract / Jina) for pages we couldn't open
@@ -1233,7 +1234,7 @@ _ROBOT_CHECK = re.compile(r"validateCaptcha|api-services-support@amazon\.com|Typ
 
 def _host(url: str) -> dict:
     return _HOSTS.setdefault(trust.domain(url), {"timeouts": 0, "slow_until": 0.0, "bot_until": 0.0,
-                                                 "unread": 0, "skip_until": 0.0})
+                                                 "unread": 0, "skip_until": 0.0, "opened": False})
 
 
 def _host_sem(url: str) -> asyncio.Semaphore:
@@ -1256,8 +1257,12 @@ def _is_robot_check(html: str) -> bool:
 
 
 def site_skipped(url: str) -> bool:
-    """Neither we nor the reader service opened this site's pages in the last searches: don't spend a slot on it."""
-    return _host(url)["skip_until"] > time.time()
+    """Neither we nor the reader service opened this site's pages in the last searches: don't spend a slot on it.
+    A well-known store that did open for us before (Jumia: slow some evenings, fine again later) keeps its slots:
+    losing a big store's offers costs a shopper far more than one slow page (live 2026-11-28: Jumia skipped in 5 of 8
+    searches)."""
+    h = _host(url)
+    return h["skip_until"] > time.time() and not (h.get("opened") and trust.is_known(url))
 
 
 def _note_unreadable(domains: set[str], worked: set[str]) -> None:
@@ -1274,21 +1279,23 @@ def _note_unreadable(domains: set[str], worked: set[str]) -> None:
 
 
 async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str,
-                      patient: bool = False) -> tuple[list[Product], str]:
-    """`patient`: a background check (today's deals list), where nobody waits: the page gets PATIENT_PAGE_TIMEOUT and
-    a slow answer doesn't make the site "slow" for shoppers' searches, nor is a site skipped for being slow in one
-    (live 2026-11-28: two slow Jumia pages in a row left 189 of its 194 deals unchecked for the rest of the run)."""
+                      timeout: float = 0, even_slow: bool = False, patient: bool = False) -> tuple[list[Product], str]:
+    """`timeout`: this page's own time (else PAGE_TIMEOUT, more for a well-known store's big pages). `even_slow`: asked
+    even while its site counts as slow (a big store's own search page: no reader copy can stand in for it).
+    `patient`: a background check (today's deals list), where nobody waits: the page gets PATIENT_PAGE_TIMEOUT, and a
+    slow answer neither makes the site "slow" for shoppers' searches nor is skipped for it (live 2026-11-28: two
+    slow Jumia pages in a row left 189 of its 194 deals unchecked for the rest of the run)."""
     host = _host(url)
-    if host["slow_until"] > time.time() and not patient:
+    if host["slow_until"] > time.time() and not (even_slow or patient):
         raise HostSlow()
+    timeout = timeout or (PATIENT_PAGE_TIMEOUT if patient else KNOWN_PAGE_TIMEOUT if trust.is_known(url) else PAGE_TIMEOUT)
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
     if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
         raise RobotsDisallowed(fetchers.robots_reason(url))
     async with sem, _host_sem(url):
         # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
         try:
-            wait = PATIENT_PAGE_TIMEOUT if patient else PAGE_TIMEOUT
-            r = await asyncio.wait_for(_get_page(client, url, host, wait), timeout=wait)
+            r = await asyncio.wait_for(_get_page(client, url, host, timeout), timeout=timeout)
         except (asyncio.TimeoutError, httpx.TimeoutException):
             if patient:
                 raise
@@ -1300,6 +1307,7 @@ async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: st
             raise
     host["timeouts"] = 0
     r.raise_for_status()
+    host["opened"], host["slow_until"] = True, 0.0  # it answered in time: no longer a slow site
     # reading a page is CPU work: in a worker thread, so the server keeps answering (Render's health check gives
     # 5 s; 20 pages parsed on the event loop of a free instance's slow CPU went past that, live 2026-11-28)
     return await asyncio.to_thread(_parse_page, url, r)
@@ -1315,6 +1323,7 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     except OSError:
         pass
     products = _cheapest_variant(extract_products(html, trust.store_name(url), str(r.url)))[:MAX_PER_PAGE]
+    _name_weak_titles(products, html)
     for p in products:
         p.store = trust.store_name(p.url or url)
         p.trusted = trust.is_known(p.url or url)
@@ -1324,7 +1333,31 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     return products, html
 
 
-async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: float | None = None) -> httpx.Response:
+_SIZE_ONLY_WORDS = {"ml", "مل", "ملي", "مللي", "g", "gm", "gram", "جم", "جرام", "kg", "كيلو", "gb", "tb", "جيجا", "تيرا",
+                    "inch", "بوصة", "انش", "l", "لتر", "liter", "litre", "pcs", "قطعة", "x"}
+
+
+def _weak_title(title: str) -> bool:
+    """A name that is only a size or option ("100 مل", "256GB / Black" has a word, "50 ml" hasn't): a product
+    page's data names its options this way, and a shopper can't tell from it what the offer is."""
+    words = re.findall(r"[^\W\d_]+", (title or "").lower())
+    return not [w for w in words if w not in _SIZE_ONLY_WORDS]
+
+
+def _name_weak_titles(products: list[Product], html: str) -> None:
+    """Offers named only by their option get the page's own product name in front of it (live 2026-11-28: a Dior
+    Sauvage offer shown as "100 مل")."""
+    if not any(_weak_title(p.title) for p in products):
+        return
+    name = extract_mod.page_title(html)
+    if not name or _weak_title(name):
+        return
+    for p in products:
+        if _weak_title(p.title):
+            p.title = name if p.title.strip().lower() in name.lower() else f"{name} - {p.title.strip()}"[:200]
+
+
+async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: float = 0) -> httpx.Response:
     """Our usual request; some stores (Jumia) refuse browser-looking requests but welcome a crawler that says who it
     is (their robots.txt asks for that): then once more under our own crawler name, and that name first next time."""
     bot_first = host["bot_until"] > time.time()
@@ -1417,14 +1450,16 @@ async def _store_search(queries: list[str]) -> tuple[list[Product], dict[str, st
         sem = asyncio.Semaphore(4)
 
         async def fetch(u: str):
+            # a big store's own search page lists every product it sells with no LLM call: asked even when its product
+            # pages were slow lately (live 2026-11-28: "amazon.eg search: HostSlow" in 5 of 8 searches), with its time
             try:
-                return await _fetch_page(client, sem, u)
+                return await _fetch_page(client, sem, u, timeout=STORE_SEARCH_DEADLINE - 1, even_slow=True)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code not in (429, 503):
                     raise
                 # a big store answers "busy" now and then (Amazon, live 2026-11-25): once more, a moment later
                 await asyncio.sleep(STORE_RETRY_WAIT)
-                return await _fetch_page(client, sem, u)
+                return await _fetch_page(client, sem, u, timeout=STORE_SEARCH_DEADLINE - 1, even_slow=True)
         pages = await _within(STORE_SEARCH_DEADLINE, [fetch(u) for u in urls])
     out, errors, seen = [], {}, set()
     for url, res in zip(urls, pages):
@@ -2233,7 +2268,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     picks = _ordered(picks, options)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
-    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes) or []
+    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
+                                plan.get("request") or raw) or []
     used = llm.usage()
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
@@ -2368,7 +2404,7 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
 
 VERIFY_PICKS = True    # open each result's own page before showing it (tests turn it off unless they check it)
 VERIFY_MAX = 25        # results checked per search (the cheapest first); the rest aren't shown
-VERIFY_DEADLINE = 8    # opening the result pages ourselves
+VERIFY_DEADLINE = 9    # opening the result pages ourselves (a well-known store gets KNOWN_PAGE_TIMEOUT)
 VERIFY_READER_DEADLINE = 6  # pages we couldn't open, through the reader service
 VERIFY_LLM_MAX = 16    # pages without clear product data whose main price the LLM reads, per search
 VERIFY_LLM_DEADLINE = 18  # those LLM reads
@@ -3163,28 +3199,8 @@ def _matches_request(p: Product, eng: str) -> bool:
 
 
 def _why_not(p: Product, eng: str) -> str | None:
-    """Why the offer isn't what the request (english_words output) asks for, or None when it is."""
-    if not all(names_brand(p.title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
-        return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
-    if not same_kind(p.title, kinds_in(eng)):
-        return "kind"  # a "Sharp fridge" request never shows Sharp TVs
-    if lacks_wanted(p.title, eng):
-        return "lacks"  # "بارد ساخن" never shows a "Cooling Only" air conditioner
-    if misses_feature(p.title, eng):
-        return "feature"  # "لابتوب للالعاب" never shows a Celeron office laptop
-    if other_variant(p.title, eng):
-        return "model"  # "ريلمي 12 برو" never shows the 12 Pro+, the plain 12 or a C85 Pro
-    if not wants_accessory(eng) and (is_accessory(p.title) or made_for(p.title, eng)):
-        return "accessory"  # "سماعة" never shows a cleaning kit, "ايفون 15" never a stand "compatible with iPhone 15"
-    if bad := copy_or_tester(p.title, eng):
-        return bad  # "برفان لانكوم" never shows a perfume "inspired by" Lancome, or a tester
-    if other_gender(p.title, eng):
-        return "gender"  # "برفان حريمي" never shows a perfume for men
-    if other_edition(p.title, eng):
-        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir
-    if not all(shows_size(p.title, n, u) for n, u in wanted_sizes(eng)):
-        return "size"
-    return None
+    """Why the offer isn't what the request (english_words output) asks for, or None when it is (query.why_not)."""
+    return why_not(p.title, eng)
 
 
 async def _nothing() -> tuple[list, dict]:

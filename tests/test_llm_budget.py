@@ -314,3 +314,28 @@ def test_search_services_own_usage_wins_and_used_up_survives_a_restart(monkeypat
     assert rows["exa"]["source"] == "ours" and rows["exa"]["left"] == 0 and rows["exa"]["quota_out_until"]
     assert websearch._REST["exa"] > time.time()   # skipped by searches too
     db.close()
+
+
+def test_a_model_with_few_tokens_left_this_minute_rests_until_the_minute_renews():
+    import httpx
+    llm._COOLDOWN.clear()
+    r = httpx.Response(200, headers={"x-ratelimit-remaining-tokens": "1200", "x-ratelimit-reset-tokens": "41.5s"})
+    llm._note_minute_left("openai/gpt-oss-20b", r)
+    assert 40 < llm._COOLDOWN["openai/gpt-oss-20b"] - time.time() <= 42
+    plenty = httpx.Response(200, headers={"x-ratelimit-remaining-tokens": "7000", "x-ratelimit-reset-tokens": "2s"})
+    llm._note_minute_left("qwen/qwen3-32b", plenty)
+    assert "qwen/qwen3-32b" not in llm._COOLDOWN
+    assert llm._duration("2m59.5s") == 179.5 and llm._duration("120ms") == 0.12
+    llm._COOLDOWN.clear()
+
+
+def test_per_minute_refusals_and_slow_answers_are_counted_for_the_admin_page():
+    import httpx
+    llm._MISSES.clear()
+    llm._rest("openai/gpt-oss-120b", httpx.Response(429, text="Rate limit reached: tokens per minute (TPM)"))
+    llm._rest("gemma-4-31b-it", slow=True)
+    assert llm.misses_today("openai/gpt-oss-120b") == {"busy": 1, "slow": 0}
+    assert llm.misses_today("gemma-4-31b-it")["slow"] == 1
+    llm._rest("openai/gpt-oss-20b", httpx.Response(429, text="Limit reached: requests per day (RPD)"))
+    assert llm.misses_today("openai/gpt-oss-20b")["busy"] == 0  # a used-up DAY isn't a per-minute refusal
+    llm._MISSES.clear(); llm._COOLDOWN.clear()
