@@ -1,4 +1,4 @@
-# Temporary: looks for promo codes the stores publish on their own pages (removed before merge).
+# Temporary: tries the store promo code reader and looks at the live deals list (removed before merge).
 name: deals look
 on:
   push:
@@ -7,20 +7,33 @@ jobs:
   look:
     runs-on: ubuntu-latest
     steps:
-      - run: |
-          cat > look.py <<'PY'
-          import re, sys, html
-          t = open("p.html", encoding="utf-8", errors="ignore").read()
-          txt = html.unescape(re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", t, flags=re.S|re.I)))
-          txt = " ".join(txt.split())
-          for m in list(re.finditer(r"(?i)(promo ?code|coupon|voucher|discount code|use code|كود|كوبون|قسيمة)", txt))[:40]:
-              print("  txt:", txt[max(0,m.start()-250):m.end()+250])
-          raw = re.findall(r"(?i).{0,80}(?:with coupon|s-coupon|couponBadge|coupon-unclipped|coupon-badge|coupon_badge|data-code|clipboard).{0,120}", t)
-          for r in raw[:8]: print("  raw:", re.sub(r"\s+"," ",r)[:220])
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -q -r requirements.txt
+      - name: Store codes
+        run: |
+          python - <<'PY'
+          import asyncio, json
+          from app import coupons
+          got = asyncio.run(coupons.read_store_sites())
+          for d, cs in got.items():
+              print("==", d, len(cs))
+              for c in cs: print("   ", c["code"], "|", c["title"], "|", c["link"])
+          print("not opened:", [coupons.domain_of(h) for h in coupons.STORE_HOMES if coupons.domain_of(h) not in got])
           PY
-          UA="DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)"
-          for u in $(curl -s -m 30 -A "$UA" https://www.compumarts.com/ | grep -oiE 'href="[^"]*(promo|coupon|voucher)[^"]*"' | sort -u | sed -E 's/href="//; s/"$//; s#^/#https://www.compumarts.com/#'); do
-            code=$(curl -s -L -m 40 -A "$UA" -o p.html -w "%{http_code}" "$u" || true)
-            echo "=== $u $code $(wc -c < p.html)"
-            python3 look.py || true
-          done
+      - name: Live deals
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 300 "$SITE_URL/api/deals" -o d.json
+          python - <<'PY'
+          import json, collections, time
+          g = json.load(open("d.json")); ds = g["deals"]
+          print("checked", time.ctime(g.get("checked_at") or 0), "deals", len(ds), "candidates", g.get("candidates"), "unchecked", g.get("unchecked"))
+          print("by_store", json.dumps(g.get("by_store"), ensure_ascii=False))
+          print("cats", collections.Counter(d["category"] for d in ds).most_common())
+          print("stores", collections.Counter(d["store"] for d in ds).most_common())
+          for d in ds:
+              if d["category"] in ("phones", "tvs", "laptops"): print(d["category"], d["store"], d["kind"], d["pct"], d["price"], d["title"][:80])
+          PY
