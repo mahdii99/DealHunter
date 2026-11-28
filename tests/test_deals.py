@@ -172,3 +172,20 @@ def test_a_bare_picture_path_is_not_joined_to_the_page_address():
     assert got and got[0].image is None
     got = extract_products(html, "B.TECH", "https://btech.com/en/c/x", image_base="https://media.btech.com/catalogs")
     assert got[0].image == "https://media.btech.com/catalogs/b/a/5/b/x.jpg"
+
+
+def test_a_smaller_store_gets_places_in_a_category_the_big_stores_fill(monkeypatch):
+    monkeypatch.setattr(deals, "PER_CATEGORY", 4)
+    for i in range(6):  # the big store's real drops come first in the order, and would take every place
+        _seen(f"https://j.eg/p{i}", f"Phone {i}", 10000, days_ago=5)
+        _seen(f"https://j.eg/p{i}", f"Phone {i}", 8000)
+    _seen("https://kimo.eg/x", "Kimo Phone", 8000, old=10000, store="Kimo Store")
+    _seen("https://kimo.eg/x2", "Kimo Phone", 8000, old=10000, store="Kimo Store")  # the same one under another link
+    got = deals.candidates()
+    assert len(got) == 4 and sum(d["store"] == "Kimo Store" for d in got) == 1
+
+
+def test_a_deal_picture_is_served_over_https():
+    assert deals._secure("http://sourcebeauty.com/cdn/shop/files/x.png") == "https://sourcebeauty.com/cdn/shop/files/x.png"
+    assert deals._secure("https://media.btech.com/x.jpg") == "https://media.btech.com/x.jpg"
+    assert deals._secure("") is None

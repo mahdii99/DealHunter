@@ -79,3 +79,41 @@ def parse_collection(text: str, url: str, store: str) -> list[Product]:
         out.append(Product(store=store, title=title[:200], price=price, url=link, image=image,
                            old_price=old if old and old > price else None, in_stock=True))
     return out
+
+
+def is_product_page(url: str, html: str) -> bool:
+    """A Shopify shop's product page (/products/<handle>): its live product data is at the same address + ".js"."""
+    return "/products/" in urlparse(url).path and ("cdn.shopify.com" in html or "Shopify.shop" in html
+                                                    or "/cdn/shop/" in html)
+
+
+def product_data_url(url: str) -> str:
+    parts = urlparse(url)
+    return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}.js"
+
+
+def parse_product_js(text: str, url: str, store: str) -> list[Product]:
+    """Shopify's own live data for one product page (/products/<handle>.js): each option with its price and whether
+    it's for sale right now (the shop's stock count, not a word somewhere on the page: themes keep a hidden "Sold out"
+    badge in every page). Every option for sale, or one sold-out entry when none is. [] when the text isn't one."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, dict) or not isinstance(data.get("variants"), list) or not data.get("title"):
+        return []
+    title = " ".join(str(data["title"]).split())
+    out = []
+    for v in data["variants"]:
+        if not isinstance(v, dict) or not isinstance(v.get("available"), bool):
+            continue
+        cents = v.get("price")
+        price = cents / 100 if isinstance(cents, (int, float)) else parse_price(str(cents or ""))
+        if not price or price < 5:
+            continue
+        old_cents = v.get("compare_at_price")
+        old = old_cents / 100 if isinstance(old_cents, (int, float)) else None
+        out.append(Product(store=store, title=title[:200], price=price, url=url.split("?")[0],
+                           old_price=old if old and old > price else None, in_stock=v["available"]))
+    sale = [p for p in out if p.in_stock]
+    return sale or out[:1]
