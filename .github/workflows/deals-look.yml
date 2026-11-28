@@ -1,0 +1,30 @@
+# Temporary: reads the live deals list and prints what a shopper sees (removed before merge).
+name: deals look
+on:
+  push:
+    branches: [fix/deals-order-coupons]
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 300 "$SITE_URL/api/deals" -o d.json
+          curl -fsS --max-time 120 "$SITE_URL/api/coupons" | head -c 400; echo
+          python3 - <<'PY'
+          import json, collections, time
+          g = json.load(open("d.json")); ds = g["deals"]
+          print("checked", time.ctime(g.get("checked_at") or 0), "deals", len(ds), "candidates", g.get("candidates"), "unchecked", g.get("unchecked"), "sold_out", g.get("sold_out"))
+          print("by_store", json.dumps(g.get("by_store"), ensure_ascii=False))
+          print("cats", collections.Counter(d["category"] for d in ds).most_common())
+          print("stores", collections.Counter(d["store"] for d in ds).most_common())
+          print("kinds", collections.Counter(d["kind"] for d in ds))
+          for i, d in enumerate(ds[:60]):
+              print(i, d["category"], d["store"], d["kind"], d["pct"], d["price"], d["was"], d["title"][:90])
+          print("--- phones")
+          for d in ds:
+              if d["category"] == "phones": print(d["store"], d["kind"], d["pct"], d["price"], d["title"][:90])
+          print("--- all titles")
+          for d in ds: print(d["category"], "|", d["store"], "|", d["price"], "|", d["title"][:120])
+          PY
