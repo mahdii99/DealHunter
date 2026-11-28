@@ -723,6 +723,7 @@ MAX_LLM_READS = 8  # all LLM page reads per search, incl. pages the reader servi
 PER_STORE_READS = 2  # LLM reads per store, so more stores get read (a third listing page of one store mostly repeats)
 LLM_READ_PARALLEL = 3  # pages read at once; each goes to a different model first, so per-minute limits hold
 PAGE_TIMEOUT = 7         # one store page: slower than this = a slow site, the reader service tries it instead
+KNOWN_PAGE_TIMEOUT = 9   # a well-known store's page (Amazon's are ~2 MB, Jumia answers our crawler in 3-10 s)
 PAGES_DEADLINE = 9       # all store pages: stop waiting for stragglers after this
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
 READER_DEADLINE = 12     # the reader service (Tavily Extract / Jina) for pages we couldn't open
@@ -1232,7 +1233,7 @@ _ROBOT_CHECK = re.compile(r"validateCaptcha|api-services-support@amazon\.com|Typ
 
 def _host(url: str) -> dict:
     return _HOSTS.setdefault(trust.domain(url), {"timeouts": 0, "slow_until": 0.0, "bot_until": 0.0,
-                                                 "unread": 0, "skip_until": 0.0})
+                                                 "unread": 0, "skip_until": 0.0, "opened": False})
 
 
 def _host_sem(url: str) -> asyncio.Semaphore:
@@ -1255,8 +1256,12 @@ def _is_robot_check(html: str) -> bool:
 
 
 def site_skipped(url: str) -> bool:
-    """Neither we nor the reader service opened this site's pages in the last searches: don't spend a slot on it."""
-    return _host(url)["skip_until"] > time.time()
+    """Neither we nor the reader service opened this site's pages in the last searches: don't spend a slot on it.
+    A well-known store that did open for us before (Jumia: slow some evenings, fine again later) keeps its slots:
+    losing a big store's offers costs a shopper far more than one slow page (live 2026-11-28: Jumia skipped in 5 of 8
+    searches)."""
+    h = _host(url)
+    return h["skip_until"] > time.time() and not (h.get("opened") and trust.is_known(url))
 
 
 def _note_unreadable(domains: set[str], worked: set[str]) -> None:
@@ -1272,17 +1277,21 @@ def _note_unreadable(domains: set[str], worked: set[str]) -> None:
                      UNREADABLE_SECONDS // 3600)
 
 
-async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str) -> tuple[list[Product], str]:
+async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str,
+                      timeout: float = 0, even_slow: bool = False) -> tuple[list[Product], str]:
+    """`timeout`: this page's own time (else PAGE_TIMEOUT, more for a well-known store's big pages). `even_slow`: asked
+    even while its site counts as slow (a big store's own search page: no reader copy can stand in for it)."""
     host = _host(url)
-    if host["slow_until"] > time.time():
+    if host["slow_until"] > time.time() and not even_slow:
         raise HostSlow()
+    timeout = timeout or (KNOWN_PAGE_TIMEOUT if trust.is_known(url) else PAGE_TIMEOUT)
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
     if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
         raise RobotsDisallowed(fetchers.robots_reason(url))
     async with sem, _host_sem(url):
         # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
         try:
-            r = await asyncio.wait_for(_get_page(client, url, host), timeout=PAGE_TIMEOUT)
+            r = await asyncio.wait_for(_get_page(client, url, host, timeout), timeout=timeout)
         except (asyncio.TimeoutError, httpx.TimeoutException):
             host["timeouts"] += 1
             if host["timeouts"] >= HOST_SLOW_AFTER:
@@ -1292,6 +1301,7 @@ async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: st
             raise
     host["timeouts"] = 0
     r.raise_for_status()
+    host["opened"], host["slow_until"] = True, 0.0  # it answered in time: no longer a slow site
     # reading a page is CPU work: in a worker thread, so the server keeps answering (Render's health check gives
     # 5 s; 20 pages parsed on the event loop of a free instance's slow CPU went past that, live 2026-11-28)
     return await asyncio.to_thread(_parse_page, url, r)
@@ -1307,6 +1317,7 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     except OSError:
         pass
     products = _cheapest_variant(extract_products(html, trust.store_name(url), str(r.url)))[:MAX_PER_PAGE]
+    _name_weak_titles(products, html)
     for p in products:
         p.store = trust.store_name(p.url or url)
         p.trusted = trust.is_known(p.url or url)
@@ -1316,14 +1327,39 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     return products, html
 
 
-async def _get_page(client: httpx.AsyncClient, url: str, host: dict) -> httpx.Response:
+_SIZE_ONLY_WORDS = {"ml", "مل", "ملي", "مللي", "g", "gm", "gram", "جم", "جرام", "kg", "كيلو", "gb", "tb", "جيجا", "تيرا",
+                    "inch", "بوصة", "انش", "l", "لتر", "liter", "litre", "pcs", "قطعة", "x"}
+
+
+def _weak_title(title: str) -> bool:
+    """A name that is only a size or option ("100 مل", "256GB / Black" has a word, "50 ml" hasn't): a product
+    page's data names its options this way, and a shopper can't tell from it what the offer is."""
+    words = re.findall(r"[^\W\d_]+", (title or "").lower())
+    return not [w for w in words if w not in _SIZE_ONLY_WORDS]
+
+
+def _name_weak_titles(products: list[Product], html: str) -> None:
+    """Offers named only by their option get the page's own product name in front of it (live 2026-11-28: a Dior
+    Sauvage offer shown as "100 مل")."""
+    if not any(_weak_title(p.title) for p in products):
+        return
+    name = extract_mod.page_title(html)
+    if not name or _weak_title(name):
+        return
+    for p in products:
+        if _weak_title(p.title):
+            p.title = name if p.title.strip().lower() in name.lower() else f"{name} - {p.title.strip()}"[:200]
+
+
+async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: float = 0) -> httpx.Response:
     """Our usual request; some stores (Jumia) refuse browser-looking requests but welcome a crawler that says who it
     is (their robots.txt asks for that): then once more under our own crawler name, and that name first next time."""
     bot_first = host["bot_until"] > time.time()
+    timeout = timeout or PAGE_TIMEOUT
     r = await client.get(url, headers=catalog.BOT_HEADERS if bot_first else HEADERS, follow_redirects=True,
-                         timeout=PAGE_TIMEOUT)
+                         timeout=timeout)
     if r.status_code == 403 and not bot_first:
-        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
         if r.status_code < 400:
             host["bot_until"] = time.time() + BOT_FIRST_SECONDS
     return r
@@ -1408,14 +1444,16 @@ async def _store_search(queries: list[str]) -> tuple[list[Product], dict[str, st
         sem = asyncio.Semaphore(4)
 
         async def fetch(u: str):
+            # a big store's own search page lists every product it sells with no LLM call: asked even when its product
+            # pages were slow lately (live 2026-11-28: "amazon.eg search: HostSlow" in 5 of 8 searches), with its time
             try:
-                return await _fetch_page(client, sem, u)
+                return await _fetch_page(client, sem, u, timeout=STORE_SEARCH_DEADLINE - 1, even_slow=True)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code not in (429, 503):
                     raise
                 # a big store answers "busy" now and then (Amazon, live 2026-11-25): once more, a moment later
                 await asyncio.sleep(STORE_RETRY_WAIT)
-                return await _fetch_page(client, sem, u)
+                return await _fetch_page(client, sem, u, timeout=STORE_SEARCH_DEADLINE - 1, even_slow=True)
         pages = await _within(STORE_SEARCH_DEADLINE, [fetch(u) for u in urls])
     out, errors, seen = [], {}, set()
     for url, res in zip(urls, pages):
@@ -2359,7 +2397,7 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
 
 VERIFY_PICKS = True    # open each result's own page before showing it (tests turn it off unless they check it)
 VERIFY_MAX = 25        # results checked per search (the cheapest first); the rest aren't shown
-VERIFY_DEADLINE = 8    # opening the result pages ourselves
+VERIFY_DEADLINE = 9    # opening the result pages ourselves (a well-known store gets KNOWN_PAGE_TIMEOUT)
 VERIFY_READER_DEADLINE = 6  # pages we couldn't open, through the reader service
 VERIFY_LLM_MAX = 16    # pages without clear product data whose main price the LLM reads, per search
 VERIFY_LLM_DEADLINE = 18  # those LLM reads

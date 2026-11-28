@@ -27,7 +27,7 @@ def test_the_big_stores_own_search_pages_are_read_without_the_llm(monkeypatch):
     monkeypatch.setattr(agent, "STORE_SEARCHES", {"EG": ["https://www.amazon.eg/s?k={q}", "https://btech.com/en/s?q={q}"]})
     asked = []
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         asked.append(url)
         if "btech" in url:
             raise TimeoutError("slow")
@@ -110,7 +110,7 @@ def test_a_busy_store_search_page_is_asked_once_more(monkeypatch):
     monkeypatch.setattr(agent, "STORE_RETRY_WAIT", 0)
     tries = []
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         tries.append(url)
         if len(tries) == 1:
             raise httpx.HTTPStatusError("busy", request=httpx.Request("GET", url),
