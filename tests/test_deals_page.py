@@ -73,3 +73,14 @@ def test_each_deal_can_be_followed_and_shared_on_whatsapp():
     assert 'id="hfollow"' in html and "/api/watches" in html and 'data-s="Jumia"' in html
     assert 'class="wa" href="https://wa.me/?text=' in html
     assert "https%3A//x.test/deals%3Fq%3DSamsung%2520Galaxy" in html  # the friend lands on our deals page
+
+
+def test_a_price_that_went_down_today_is_marked_new():
+    now = time.time()
+    assert main._dropped_today(_deal("A", price=90, hist=[[now - 9 * DAY, 120], [now - 3600, 90]]), now)
+    assert main._dropped_today(_deal("B", price=90, hist=[[now - 9 * DAY, 120]]), now)  # cheaper at today's check
+    assert not main._dropped_today(_deal("C", price=90, hist=[[now - 9 * DAY, 120], [now - 5 * DAY, 90]]), now)
+    assert not main._dropped_today(_deal("D", price=90), now)
+    html = main._deals_html({"checked_at": now, "deals": [
+        _deal("A", price=90, hist=[[now - 9 * DAY, 120], [now - 3600, 90]]), _deal("C")]}, "x")
+    assert html.count("data-new=1") == 1 and "📉 نزل النهارده" in html and 'id="newbtn"' in html
