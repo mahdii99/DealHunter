@@ -28,6 +28,8 @@ MIN_DROP = 5                # % below the lowest price seen before today, to cou
 MIN_STORE_DISCOUNT = 15     # % off the store's own old price, for the store-discount part
 CHECK = 800                 # candidates opened per run (each one is a store page, read with no LLM call: ~1 s each)
 BATCH = 25                  # opened together (agent.checked_only checks at most VERIFY_MAX pages per call)
+PER_STORE_BATCH = 4         # pages of one store in a batch (2 open at a time per site): each one gets its full time
+GIVE_UP_AFTER = 12          # pages of a store opened without one price confirmed: it isn't answering us today
 PER_CATEGORY = None         # no cap on a category's deals (mahdy 2026-11-28: shoppers want them all)
 PER_STORE = 400
 
@@ -118,12 +120,31 @@ async def build() -> dict:
                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in found]
     by_url = {d["url"]: d for d in found}
     shown, unchecked, gone = [], [], 0
-    for i in range(0, len(picks), BATCH):  # a few at a time: each batch gets the agent's full time to check its pages
-        batch = picks[i:i + BATCH]
+    tried: dict[str, list[int]] = {}  # store: [pages opened, prices confirmed]
+    queue = list(picks)
+    while queue:  # a few at a time: each batch gets the agent's full time to check its pages
+        batch, rest, per = [], [], {}
+        for p in queue:
+            t = tried.get(p.store, [0, 0])
+            if t[0] >= GIVE_UP_AFTER and not t[1]:  # this store isn't answering today: stop knocking
+                unchecked.append({"store": p.store, "title": p.title, "url": p.url})
+            elif len(batch) < BATCH and per.get(p.store, 0) < PER_STORE_BATCH:
+                per[p.store] = per.get(p.store, 0) + 1
+                batch.append(p)
+            else:
+                rest.append(p)
+        queue = rest
+        if not batch:
+            break
         got = await agent.checked_only(batch, patient=True, use_llm=False)
         shown += got[0]
         unchecked += got[1]
         gone += got[2]
+        for p in batch:
+            t = tried.setdefault(p.store, [0, 0])
+            t[0] += 1
+        for p in got[0]:
+            tried[p.store][1] += 1
     deals = []
     for p in shown:
         d = by_url[p.url]

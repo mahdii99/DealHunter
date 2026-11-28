@@ -723,6 +723,7 @@ MAX_LLM_READS = 8  # all LLM page reads per search, incl. pages the reader servi
 PER_STORE_READS = 2  # LLM reads per store, so more stores get read (a third listing page of one store mostly repeats)
 LLM_READ_PARALLEL = 3  # pages read at once; each goes to a different model first, so per-minute limits hold
 PAGE_TIMEOUT = 7         # one store page: slower than this = a slow site, the reader service tries it instead
+PATIENT_PAGE_TIMEOUT = 15  # the same in a background check (today's deals list)
 PAGES_DEADLINE = 9       # all store pages: stop waiting for stragglers after this
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
 READER_DEADLINE = 12     # the reader service (Tavily Extract / Jina) for pages we couldn't open
@@ -1272,9 +1273,13 @@ def _note_unreadable(domains: set[str], worked: set[str]) -> None:
                      UNREADABLE_SECONDS // 3600)
 
 
-async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str) -> tuple[list[Product], str]:
+async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str,
+                      patient: bool = False) -> tuple[list[Product], str]:
+    """`patient`: a background check (today's deals list), where nobody waits: the page gets PATIENT_PAGE_TIMEOUT and
+    a slow answer doesn't make the site "slow" for shoppers' searches, nor is a site skipped for being slow in one
+    (live 2026-11-28: two slow Jumia pages in a row left 189 of its 194 deals unchecked for the rest of the run)."""
     host = _host(url)
-    if host["slow_until"] > time.time():
+    if host["slow_until"] > time.time() and not patient:
         raise HostSlow()
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
     if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
@@ -1282,8 +1287,11 @@ async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: st
     async with sem, _host_sem(url):
         # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
         try:
-            r = await asyncio.wait_for(_get_page(client, url, host), timeout=PAGE_TIMEOUT)
+            wait = PATIENT_PAGE_TIMEOUT if patient else PAGE_TIMEOUT
+            r = await asyncio.wait_for(_get_page(client, url, host, wait), timeout=wait)
         except (asyncio.TimeoutError, httpx.TimeoutException):
+            if patient:
+                raise
             host["timeouts"] += 1
             if host["timeouts"] >= HOST_SLOW_AFTER:
                 host["slow_until"] = time.time() + HOST_SLOW_SECONDS
@@ -1316,14 +1324,15 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     return products, html
 
 
-async def _get_page(client: httpx.AsyncClient, url: str, host: dict) -> httpx.Response:
+async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: float | None = None) -> httpx.Response:
     """Our usual request; some stores (Jumia) refuse browser-looking requests but welcome a crawler that says who it
     is (their robots.txt asks for that): then once more under our own crawler name, and that name first next time."""
     bot_first = host["bot_until"] > time.time()
+    timeout = timeout or PAGE_TIMEOUT
     r = await client.get(url, headers=catalog.BOT_HEADERS if bot_first else HEADERS, follow_redirects=True,
-                         timeout=PAGE_TIMEOUT)
+                         timeout=timeout)
     if r.status_code == 403 and not bot_first:
-        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
         if r.status_code < 400:
             host["bot_until"] = time.time() + BOT_FIRST_SECONDS
     return r
@@ -2382,7 +2391,7 @@ def _price_moved(html: str, before: float, now: float) -> bool:
 QUICK_DEADLINE = 5          # the first results (shown by SEARCH_CAP_SECONDS): opening their pages
 QUICK_LLM_DEADLINE = 9      # ... and the LLM reading those without clear product data
 FIRST_JUDGE_BUDGET = 12     # the judge of the first results (our price list's offers): seconds
-PATIENT_DEADLINE = 25      # background checks (today's deals list): nobody waits, so pages get more time
+PATIENT_DEADLINE = 60      # background checks (today's deals list): nobody waits, so pages get more time
 PATIENT_LLM_DEADLINE = 75
 
 
@@ -2434,8 +2443,10 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(8)
         pages = await _within(PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE,
-                              [_fetch_page(client, sem, p.url) for p in todo])
-        pages = await _shopify_live(client, sem, todo, pages, QUICK_DEADLINE if quick else VERIFY_DEADLINE)
+                              [_fetch_page(client, sem, p.url, patient=True) if patient else _fetch_page(client, sem, p.url)
+                               for p in todo])
+        pages = await _shopify_live(client, sem, todo, pages,
+                                    PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE)
         retry = []
         def check_pages() -> None:  # CPU work on every page: in a worker thread, the server keeps answering
             for p, res in zip(todo, pages):
