@@ -475,8 +475,10 @@ _SITE_FIRST = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+\s*:\s*", re.I)
 _MD_CONTENT = re.compile(r"^Markdown Content:\s*$", re.M)
 _MONTHLY = re.compile(r"^\s*(?:/|per|a|كل|في)?\s*(?:month|mo\b|شهر|شهريا|شهرياً)", re.I)
 _DISCOUNT = re.compile(r"%|خصم|وفر|was\b|save|off\b|بدلا من|بدلاً من|instead of|before", re.I)
-_RELATED = re.compile(r"you may also like|related products|similar products|customers also|frequently bought|"
-                      r"منتجات (?:ذات صلة|مشابهة)|قد يعجبك|شاهد أيضا", re.I)
+_RELATED = re.compile(r"you may also like|you might also like|related (?:products|items)|similar (?:products|items)|"
+                      r"customers also|frequently bought|recently viewed|people also (?:bought|viewed)|more from this|"
+                      r"منتجات (?:ذات صلة|مشابهة)|المنتجات (?:ذات الصلة|المشابهة)|قد يعجبك|شاهد أيضا|شوهدت مؤخرا", re.I)
+_HEADING = re.compile(r"^\s*#{1,4}\s+(.+)$", re.M)
 _TEXT_BUY = re.compile(r"add to (?:cart|bag|basket)|buy now|[أا]ضف (?:[اإ]لى|لل) ?(?:ال)?(?:سل[ةه]|عرب[ةه])|[أا]ضف للسل[ةه]|"
                        r"اشتر[يى]? الآن|شراء الآن|اطلب الآن|"
                        r"\bin stock\b|متوفر في المخزون", re.I)
@@ -592,6 +594,18 @@ def _all_found(low: str, probe: str, body: int, most: int = 4) -> list[int]:
     return out
 
 
+def _other_product_heading(window: str, name: str) -> int:
+    """Where the copy starts naming another product (a related item's own heading: "### Apple iPhone 15 128GB"),
+    0 when it doesn't: prices after it are that product's (live 2026-11-28: 16 prices after an iPhone's name on 2B)."""
+    want = set(_words(name))
+    for m in _HEADING.finditer(window):
+        got = _words(m.group(1))
+        if len(got) >= 3 and any(c.isdigit() for c in m.group(1)) and len(want & set(got)) < 0.8 * len(set(got)) \
+                and (len(want & set(got)) < 0.8 * len(want) or _swapped(list(want), got)):
+            return m.start()
+    return 0
+
+
 def _read_after_name(text: str, start: int, name: str) -> tuple[tuple[str, float, bool | None] | None, str, int]:
     """The price written right after one mention of the product's name: (name, price, stock) or None, why not,
     and how many prices were there."""
@@ -599,6 +613,8 @@ def _read_after_name(text: str, start: int, name: str) -> tuple[tuple[str, float
     window = text[start:start + TEXT_WINDOW].translate(_ARABIC_NUMS)
     if m := _RELATED.search(window):
         window = window[:m.start()]
+    if cut := _other_product_heading(window, name):
+        window = window[:cut]
     found = sorted(((m.start(), n) for pattern in (_CURRENCY_FIRST, _CURRENCY_AFTER) for m in pattern.finditer(window)
                     if (n := _num(m.group(1))) and not _MONTHLY.match(window[m.end():m.end() + 15])
                     and not window[m.end():m.end() + 3].lstrip().startswith("%")),  # "-54%" is a discount

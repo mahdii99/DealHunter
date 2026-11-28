@@ -2021,14 +2021,23 @@ def _squash(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+_SIBLING_WORDS = ("plus", "max", "ultra", "mini", "lite", "pro")
+_PLUS = re.compile(r"\s*\+(?=\s|$|[^\w])|\s*\+$")
+
+
 def _names_code(p: Product, codes: list[str]) -> bool:
     """The listing (title or link) carries one of the requested product's model numbers ("FTM-8S" = "ftm8s")."""
-    have = f"{p.title} {unquote(p.url)}".lower()
-    for code in (_squash(x) for x in codes):
+    # "Pro+" is "Pro Plus": the "+" is part of the model (live 2026-11-28: "12 Pro+" took "Realme 12 Pro 5G", shown
+    # first and then dropped by the judge)
+    have = _PLUS.sub(" plus", f"{p.title} {unquote(p.url)}".lower())
+    for code in (_squash(_PLUS.sub(" plus", str(x).lower())) for x in codes):
         if len(code) < 4 or not (re.search(r"\d", code) and re.search(r"[a-z]", code)):
             continue  # "a55" or "2024" alone names many products
         # the same letters and digits, with or without - / space between them, and not the start of a longer code
-        if re.search(r"(?<![a-z0-9])" + r"[\s_-]?".join(map(re.escape, code)) + r"(?![a-z0-9])", have):
+        # ...and not a bigger sibling: "12 Pro" isn't "12 Pro Plus", "16 Pro" isn't "16 Pro Max"
+        more = "|".join(w for w in _SIBLING_WORDS if not code.endswith(w))
+        if re.search(r"(?<![a-z0-9])" + r"[\s_-]?".join(map(re.escape, code)) + r"(?![a-z0-9])"
+                     + (rf"(?![\s_-]*(?:{more})\b)" if more else ""), have):
             return True
     return False
 

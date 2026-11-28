@@ -76,3 +76,25 @@ def test_an_offer_named_only_by_its_option_gets_the_page_name():
     assert offers[0].title == "Dior Sauvage Eau de Parfum - 100 مل"
     assert offers[1].title == "Dior Sauvage EDP 60 ml"
     assert agent._weak_title("256GB / 8GB") and not agent._weak_title("256GB / Black")
+
+
+def test_a_bigger_sibling_is_not_the_requested_model():
+    P = agent.Product
+    titles = {"Realme 12 Pro 5G 256GB": [False, True], "Realme 12 Pro+ 5G 256GB": [True, False],
+              "Realme 12 Pro Plus 256GB": [True, False], "Apple iPhone 16 Pro Max": [False, False]}
+    for t, want in titles.items():
+        p = P("x", t, 1, "https://a.eg/x")
+        assert [agent._names_code(p, ["12 Pro+"]), agent._names_code(p, ["12 Pro"])] == want, t
+    assert agent._names_code(P("x", "Apple iPhone 16 Pro 512GB", 1, "https://a.eg/x"), ["16 Pro"])
+    assert not agent._names_code(P("x", "Apple iPhone 16 Pro Max 512GB", 1, "https://a.eg/x"), ["16 Pro"])
+
+
+def test_prices_under_another_products_heading_are_not_this_ones():
+    copy = ("Title: Apple iPhone 16 Pro 512GB\n\nMarkdown Content:\nnav\n# Apple iPhone 16 Pro 512GB Desert\n"
+            "EGP 75,999\nAdd to cart\n\n### Apple iPhone 15 128GB Black\nEGP 40,399\n### Apple iPhone 16 256GB\n"
+            "EGP 48,449\n")
+    got = extract.main_product_text(copy, "Apple iPhone 16 Pro 512GB")
+    assert got and got[1] == 75999.0 and got[2] is True
+    related = ("Title: Phone Y 128GB\n\nMarkdown Content:\n# Phone Y 128GB\nEGP 9,999\nAdd to cart\nRecently viewed\n"
+               "Phone Z 256GB EGP 15,000\n")
+    assert extract.main_product_text(related, "Phone Y 128GB")[1] == 9999.0
