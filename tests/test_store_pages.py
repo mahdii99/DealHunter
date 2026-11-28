@@ -144,3 +144,20 @@ def test_reader_copy_of_a_store_error_page_is_no_page():
             return await fetchers._jina(c, "https://www.amazon.eg/dp/X"), await fetchers._jina(c, "https://s.test/p")
     bad, good = asyncio.run(go())
     assert bad == "" and good.startswith("Title: Shop")
+
+
+def test_a_background_check_waits_longer_and_never_marks_a_site_slow(monkeypatch):
+    monkeypatch.setattr(agent, "PATIENT_PAGE_TIMEOUT", 0.2)
+
+    async def handler(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, text="late")
+
+    async def go(url):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await asyncio.gather(agent._fetch_page(c, asyncio.Semaphore(4), url, patient=True),
+                                        return_exceptions=True)
+    for i in range(3):
+        assert isinstance(asyncio.run(go(f"https://slowshop.test/p/{i}"))[0], (asyncio.TimeoutError, TimeoutError))
+    host = agent._host("https://slowshop.test/")
+    assert host["slow_until"] == 0.0 and host["timeouts"] == 0  # shoppers' searches still open its pages
