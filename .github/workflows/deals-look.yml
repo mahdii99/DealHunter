@@ -34,6 +34,8 @@ jobs:
           print("by_store", json.dumps(g.get("by_store"), ensure_ascii=False))
           print("cats", collections.Counter(d["category"] for d in ds).most_common())
           print("stores", collections.Counter(d["store"] for d in ds).most_common())
-          for d in ds:
-              if d["category"] in ("phones", "tvs", "laptops"): print(d["category"], d["store"], d["kind"], d["pct"], d["price"], d["title"][:80])
+          from app import deals
+          rows = deals.shopper_order(deals.one_per_product([{**d, "title": deals.tidy_title(d["title"])} for d in ds]))
+          print("after one_per_product", len(rows))
+          for i, d in enumerate(rows[:45]): print(i, d["category"], d["store"], d["pct"], d["price"], d["was"], d["title"][:70])
           PY

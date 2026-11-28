@@ -114,7 +114,24 @@ def test_the_deals_check_makes_no_llm_call_and_covers_every_batch(monkeypatch):
     monkeypatch.setattr(agent, "checked_only", checked)
     monkeypatch.setattr(deals, "PER_CATEGORY", 100)
     asyncio.run(deals.build())
-    assert calls == [(25, False), (25, False), (25, False), (5, False)]
+    # every batch with no LLM; a store none of whose pages could be read is given up on after 50, not all 80
+    assert calls == [(25, False), (25, False)]
+
+
+def test_a_store_that_stops_answering_doesnt_take_the_other_stores_checks(monkeypatch):
+    for i in range(60):
+        _seen(f"https://sb.eg/q{i}", f"Serum {i}", 800, old=1000, store="Source Beauty")
+        _seen(f"https://j.eg/q{i}", f"Phone {i}", 8000, old=10000)
+    opened = []
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        opened.extend(p.store for p in picks)
+        ok = [p for p in picks if p.store == "Jumia"]
+        return ok, [{"store": p.store, "url": p.url} for p in picks if p.store != "Jumia"], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = asyncio.run(deals.build())
+    assert opened.count("Jumia") == 60 and opened.count("Source Beauty") < 60
+    assert len(got["deals"]) == 60
 
 
 def test_broad_sections_are_in_the_deals_too():

@@ -31,6 +31,8 @@ BIG_SAVING = 1000           # EGP: a phone or TV 1,000 pounds cheaper is a deal 
 BIG_SAVING_PCT = 8
 UNPROVEN_MAX = 50           # % off a store's "before" price that our own history must back (100,000 -> 29,999)
 CHECK = 800                 # candidates opened per run (each one is a store page, read with no LLM call: ~1 s each)
+GIVE_UP_AFTER = 40          # pages of a store opened before we judge whether it still answers
+GIVE_UP_SHARE = 0.9         # ... and give up on it for this run when this many of them couldn't be read
 BATCH = 25                  # opened together (agent.checked_only checks at most VERIFY_MAX pages per call)
 PER_CATEGORY = None         # no cap on a category's deals (mahdy 2026-11-28: shoppers want them all)
 PER_STORE = 400
@@ -147,18 +149,33 @@ KIND_CATEGORY = {"tv": "tvs", "refrigerator": "fridges", "washing machine": "was
 
 async def build() -> dict:
     """Opens the best candidates on their store pages and keeps those still at (or under) that price."""
-    found = fair_share(await asyncio.to_thread(candidates))[:CHECK]  # the database: off the event loop
+    # the candidates in the page's order (every category in turn, phones first): ordered by % alone, the 800 checks
+    # went to fashion and beauty and not one phone was checked (live 2026-11-28 night: 0 phones, 86 fashion)
+    found = shopper_order(await asyncio.to_thread(candidates))[:CHECK]  # the database: off the event loop
     # no picture given: the product page opened for the check gives its own (a list page's can be broken or old)
     picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in found]
     by_url = {d["url"]: d for d in found}
     shown, unchecked, gone = [], [], 0
-    for i in range(0, len(picks), BATCH):  # a few at a time: each batch gets the agent's full time to check its pages
-        batch = picks[i:i + BATCH]
+    tried: dict[str, int] = {}
+    failed: dict[str, int] = {}
+    while picks:  # a few at a time: each batch gets the agent's full time to check its pages
+        # a store whose pages stopped answering (Source Beauty after ~100 fast requests: 189 of 193 unread) isn't
+        # given the rest of the run's checks: they go to the other stores' deals
+        picks = [p for p in picks if not (tried.get(p.store, 0) >= GIVE_UP_AFTER
+                                          and failed.get(p.store, 0) >= tried[p.store] * GIVE_UP_SHARE)]
+        batch, picks = picks[:BATCH], picks[BATCH:]
+        if not batch:
+            break
         got = await agent.checked_only(batch, patient=True, use_llm=False)
         shown += got[0]
         unchecked += got[1]
         gone += got[2]
+        for p in batch:
+            tried[p.store] = tried.get(p.store, 0) + 1
+        for u in got[1]:
+            st = u.get("store") or by_url.get(u.get("url"), {}).get("store")
+            failed[st] = failed.get(st, 0) + 1
     deals = []
     for p in shown:
         d = by_url[p.url]
@@ -231,7 +248,8 @@ def shopper_order(rows: list[dict]) -> list[dict]:
         for d in rows:
             if ((d.get("was") or 0) - (d.get("price") or 0) >= MIN_SAVING) == worth:
                 by_cat.setdefault(d.get("category") or "", []).append(d)
-        queues = [sorted(by_cat[c], key=_value, reverse=True)
+        # each category's best first, its stores in turn (Amazon's many drops don't hide a smaller store's)
+        queues = [fair_share(sorted(by_cat[c], key=_value, reverse=True))
                   for c in sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))]
         while queues:
             out += [q.pop(0) for q in queues]
