@@ -220,8 +220,17 @@ def current() -> dict:
     got = db.cached_search(db.cache_key(KEY, market.current().code), MAX_AGE_HOURS * 3600)
     if not got:
         return {"checked_at": None, "deals": []}
-    rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in got.get("deals") or []]
+    rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in got.get("deals") or [] if _believable(d)]
     return {**got, "deals": shopper_order(one_per_product(rows))}
+
+
+def _believable(d: dict) -> bool:
+    """A listed deal still passes today's rule (a list made before it is filtered too): a store's "before" price
+    over 50% above today's must be one our history saw the page ask."""
+    if d.get("kind") != "store" or (d.get("pct") or 0) <= UNPROVEN_MAX:
+        return True
+    seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+    return bool(seen) and max(seen) >= (d.get("was") or 0) * 0.9
 
 
 # What a shopper sees first. Sorting by the biggest % put a 609-pound baby cardigan, a 22-pound pencil and batteries
@@ -232,12 +241,24 @@ def current() -> dict:
 MIN_SAVING = 100
 
 
+_CATEGORY_KIND = {c: k for k, c in KIND_CATEGORY.items()}
+
+
 def _value(d: dict) -> float:
     """How good a deal is inside its category: the % off, weighed by the pounds it saves; our own history's proof
-    (a real drop) counts more than a store's word."""
+    (a real drop) counts more than a store's word. In a category of one kind, a product that names another kind
+    (a subwoofer or a TV remote among the TVs, a washer bag among the washers) comes after its real products."""
     save = max(0.0, (d.get("was") or 0) - (d.get("price") or 0))
     proof = 1.25 if d.get("kind") == "drop" or d.get("real") else 1.0
-    return (d.get("pct") or 0) * math.log10(save + 10) * proof
+    value = (d.get("pct") or 0) * math.log10(save + 10) * proof
+    own = _CATEGORY_KIND.get(d.get("category") or "")
+    if own:
+        named = query.kinds_in(d.get("title") or "")
+        if own in named:
+            value *= 1.5
+        elif named:
+            value *= 0.3
+    return value
 
 
 def shopper_order(rows: list[dict]) -> list[dict]:

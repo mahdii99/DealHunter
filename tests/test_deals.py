@@ -254,3 +254,11 @@ def test_a_heater_in_a_broad_section_is_shown_with_the_heaters():
     db._db.run("UPDATE catalog SET category = 'home' WHERE url LIKE 'https://b.eg/%'")
     got = {d["title"]: d["category"] for d in deals.candidates()}
     assert got["Ariston Electric Water Heater 50 Liter"] == "heaters" and got["Magic Pencil"] == "home"
+
+
+def test_a_list_made_before_the_rule_loses_its_unproven_huge_discounts():
+    rows = [_deal("Le Bonheur Perfume 100ml", "perfumes", 1540, 5000, kind="store"),
+            {**_deal("Kenwood Vacuum", "vacuums", 3000, 6200, kind="store"), "hist": [[1, 6100], [2, 3000]]},
+            _deal("Samsung S26", "phones", 43499, 49490)]
+    db.save_search(db.cache_key(deals.KEY, "EG"), "EG", {"checked_at": time.time(), "deals": rows})
+    assert [d["title"] for d in deals.current()["deals"]] == ["Samsung S26", "Kenwood Vacuum"]
