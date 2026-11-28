@@ -89,3 +89,12 @@ def test_a_price_that_went_down_today_is_marked_new():
 def test_the_page_shows_deals_a_page_at_a_time():
     html = main._deals_html({"checked_at": time.time(), "deals": [_deal(f"Phone {i}") for i in range(3)]}, "x")
     assert 'id="moredeals"' in html and "PAGE=40" in html
+
+
+def test_no_merge_leftovers_in_the_code():
+    """A leftover merge marker in a page's script stops every button on it (live 2026-11-28)."""
+    import pathlib
+    import re
+    root = pathlib.Path(__file__).resolve().parent.parent
+    for f in list((root / "app").rglob("*.py")) + list((root / "static").rglob("*.html")):
+        assert not re.search(r"^(<<<<<<<|>>>>>>>|=======$)", f.read_text(encoding="utf-8"), re.M), f
