@@ -2430,7 +2430,7 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
 
 
 async def _verify_stock(picks: list[Product], options: str = "", patient: bool = False,
-                        quick: bool = False, use_llm: bool = True) -> tuple[list[Product], int]:
+                        quick: bool = False, use_llm: bool = True, take_moved: bool = False) -> tuple[list[Product], int]:
     """Before results are shown, open each one's own product page: drop it when the store now says sold out,
     take the page's current price when it changed, and mark it `verified` only when that page, opened just now,
     shows the price we'd show (or its own product data says exactly that price). Anything else - a page we
@@ -2506,7 +2506,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                         to_read.append((p, text))
             await asyncio.to_thread(check_copies)
     if not use_llm:  # (today's deals list) no LLM call at all: its free daily quota is kept for shoppers' searches
-        await asyncio.to_thread(_check_without_llm, to_read, sold, options)
+        await asyncio.to_thread(_check_without_llm, to_read, sold, options, take_moved)
         to_read = []
     else:  # a clear page needs no LLM read: only the pages that aren't clear go to the LLM
         to_read = await asyncio.to_thread(
@@ -2554,14 +2554,32 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     return [p for p in picks if id(p) not in sold], len(sold)
 
 
-def _check_without_llm(to_read: list[tuple[Product, str]], sold: set[int], options: str) -> None:
-    """Today's deals list: every page is checked with no LLM call (see _settled_without_llm). The price was read from
-    the store's own list page a few hours ago, so the page showing that exact number anywhere is enough."""
+def _check_without_llm(to_read: list[tuple[Product, str]], sold: set[int], options: str,
+                       take_moved: bool = False) -> None:
+    """Today's deals list and the product pages: every page is checked with no LLM call (see _settled_without_llm).
+    The price was read from the store's own list page a few hours ago, so the page showing that exact number anywhere
+    is enough. `take_moved`: (product pages) when the store's learned reader or buy box reads another price for the
+    page's own product, that price is shown instead (a deal is dropped instead: its discount was the old price's)."""
     for p, page in to_read:
-        _settled_without_llm(p, page, sold, options, near_title=False)
+        _settled_without_llm(p, page, sold, options, near_title=False, take_moved=take_moved)
 
 
-def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, near_title: bool = True) -> bool:
+MOVED_RANGE = (0.5, 2.0)  # a page's own new price this far from the listing's is likely another item: not taken
+
+
+def _take_moved(p: Product, price: float, old_price: float | None = None) -> bool:
+    """The page's own reader says a new price for this product: it's shown instead of the listing's old one."""
+    if not p.price or not MOVED_RANGE[0] <= price / p.price <= MOVED_RANGE[1]:
+        return False
+    log.info("agent: %s price now %g (was %g)", p.store, price, p.price)
+    p.price, p.coupon_price = float(price), None
+    p.old_price = old_price if old_price and old_price > price else None
+    p.discount_pct = _discount(p)
+    return True
+
+
+def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, near_title: bool = True,
+                         take_moved: bool = False) -> bool:
     """A page without product data for the offer, checked with no LLM call: the store's learned recipe
     (app/recipes.py) reads the main product's price and stock; without one, the page must show exactly the price we'd
     show. `near_title`: (a search, where a price can come from anywhere) that number must sit right where the page
@@ -2575,7 +2593,7 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
         if stock is False:
             sold.add(id(p))
             return True
-        if abs(price - p.price) < 1 and shows(_shown_numbers(page), price):
+        if shows(_shown_numbers(page), price) and (abs(price - p.price) < 1 or take_moved and _take_moved(p, price)):
             p.verified, p.in_stock = True, True
             if options:
                 p.option, p.option_ok = options, True
@@ -2586,7 +2604,7 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
         if got.in_stock is False:
             sold.add(id(p))
             return True
-        if abs(got.price - p.price) < 1:
+        if abs(got.price - p.price) < 1 or take_moved and _take_moved(p, got.price, got.old_price):
             p.verified, p.in_stock = True, True
             if options:
                 p.option, p.option_ok = options, True
@@ -2660,13 +2678,14 @@ def _shown_numbers(page: str) -> set[float]:
 
 
 async def checked_only(picks: list[Product], options: str = "", patient: bool = False,
-                       quick: bool = False, use_llm: bool = True) -> tuple[list[Product], list[dict], int]:
+                       quick: bool = False, use_llm: bool = True,
+                       take_moved: bool = False) -> tuple[list[Product], list[dict], int]:
     """What may be shown with a price: only offers whose own page, opened just now, shows that price (and, when the
     shopper named a size/color..., offers that option). Returns (those offers, the others (never shown to the
-    shopper), how many were sold out or without that option)."""
+    shopper), how many were sold out or without that option). `take_moved`: see _check_without_llm."""
     if not (picks and VERIFY_PICKS):
         return picks, [], 0
-    picks, gone = await _verify_stock(picks, options, patient, quick, use_llm)
+    picks, gone = await _verify_stock(picks, options, patient, quick, use_llm, take_moved)
     unchecked = [{"store": p.store, "title": p.title, "url": p.url} for p in picks if not p.verified]
     now = time.time()
     for p in picks:
