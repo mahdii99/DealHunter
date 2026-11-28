@@ -10,4 +10,4 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - run: pip install -q -r requirements.txt
-      - run: python -m scripts.deals_trial_tmp "https://kimostore.net/collections/mobile-phone/products.json?limit=50&page=1" "https://dreamstores-eg.com/collections/all/products.json?limit=50&page=1" "https://sourcebeauty.com/collections/fragrance-deals/products.json?limit=50&page=1"
+      - run: python -m scripts.deals_trial_tmp https://kimostore.net/products/infinix-smart-20-dual-sim-128gb-4gb-ram-6-78-inch-4g-lte https://dreamstores-eg.com/products/anker-soundcore-c30i

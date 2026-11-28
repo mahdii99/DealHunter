@@ -1,24 +1,15 @@
-import asyncio, json, sys
+import asyncio, json, re, sys
 import httpx
-from app import agent, catalog, extract, fetchers, trust
-from app.stores import shopify
-URLS = sys.argv[1:]
+from app import catalog
 async def main():
     async with httpx.AsyncClient(headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=20) as c:
-        for coll in URLS:
-            r = await c.get(coll)
-            items = shopify.parse_collection(r.text, coll, trust.store_name(coll))[:3]
-            print("==", coll, r.status_code, len(items))
-            for p in items:
-                print("  list:", p.price, p.old_price, p.in_stock, p.url)
-                sem = asyncio.Semaphore(4)
-                try:
-                    products, html = await agent._fetch_page(c, sem, p.url)
-                except Exception as e:
-                    print("   page error", type(e).__name__, e); continue
-                for q in products[:4]:
-                    print("   page:", q.price, q.in_stock, q.url, agent._page_id(q.url) == agent._page_id(p.url))
-                print("   says sold out:", extract._page_says_sold_out(html, extract._visible_text(html), p.title))
-                i = html.lower().find("sold out")
-                print("   'sold out' at", i, repr(html[max(0,i-200):i+60]) if i >= 0 else "")
+        for u in sys.argv[1:]:
+            h = (await c.get(u)).text
+            j = (await c.get(u.split("?")[0] + ".js")).json()
+            print("==", u, "product.js available:", j.get("available"), [(v["title"], v["available"], v["price"]) for v in j["variants"]][:4])
+            for m in re.finditer(r'<script[^>]+ld\+json[^>]*>(.*?)</script>', h, re.S):
+                t = m.group(1)
+                if "Offer" in t: print("  ld:", re.sub(r"\s+", " ", t)[:700])
+            for m in list(re.finditer(r'"available"\s*:\s*(true|false)|InStock|OutOfStock', h))[:8]:
+                print("  at", m.start(), repr(h[max(0, m.start()-120):m.end()+20]))
 asyncio.run(main())
