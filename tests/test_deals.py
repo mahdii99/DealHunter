@@ -90,7 +90,8 @@ def test_many_candidates_are_checked_a_batch_at_a_time(monkeypatch):
     monkeypatch.setattr(agent, "checked_only", checked)
     monkeypatch.setattr(deals, "PER_CATEGORY", 100)
     got = asyncio.run(deals.build())
-    assert sizes == [25, 20] and len(got["deals"]) == 45
+    # one store: a few of its pages at a time, each with its full time
+    assert sum(sizes) == 45 and max(sizes) == deals.PER_STORE_BATCH and len(got["deals"]) == 45
 
 
 def test_cheap_accessories_found_by_a_category_search_go_under_accessories():
@@ -113,25 +114,9 @@ def test_the_deals_check_makes_no_llm_call_and_covers_every_batch(monkeypatch):
         return [], [{"url": p.url} for p in picks], 0  # no page could be read without the LLM
     monkeypatch.setattr(agent, "checked_only", checked)
     monkeypatch.setattr(deals, "PER_CATEGORY", 100)
-    asyncio.run(deals.build())
-    # every batch with no LLM; a store none of whose pages could be read is given up on after 50, not all 80
-    assert calls == [(25, False), (25, False)]
-
-
-def test_a_store_that_stops_answering_doesnt_take_the_other_stores_checks(monkeypatch):
-    for i in range(60):
-        _seen(f"https://sb.eg/q{i}", f"Serum {i}", 800, old=1000, store="Source Beauty")
-        _seen(f"https://j.eg/q{i}", f"Phone {i}", 8000, old=10000)
-    opened = []
-
-    async def checked(picks, options="", patient=False, use_llm=True):
-        opened.extend(p.store for p in picks)
-        ok = [p for p in picks if p.store == "Jumia"]
-        return ok, [{"store": p.store, "url": p.url} for p in picks if p.store != "Jumia"], 0
-    monkeypatch.setattr(agent, "checked_only", checked)
     got = asyncio.run(deals.build())
-    assert opened.count("Jumia") == 60 and opened.count("Source Beauty") < 60
-    assert len(got["deals"]) == 60
+    # every call without the LLM; a store whose pages confirm nothing isn't asked for all 80 of them
+    assert calls == [(4, False)] * 3 and got["unchecked"] == 80
 
 
 def test_broad_sections_are_in_the_deals_too():
@@ -262,3 +247,20 @@ def test_a_list_made_before_the_rule_loses_its_unproven_huge_discounts():
             _deal("Samsung S26", "phones", 43499, 49490)]
     db.save_search(db.cache_key(deals.KEY, "EG"), "EG", {"checked_at": time.time(), "deals": rows})
     assert [d["title"] for d in deals.current()["deals"]] == ["Samsung S26", "Kenwood Vacuum"]
+
+
+def test_a_batch_mixes_stores_a_few_pages_each(monkeypatch):
+    for store in ("Jumia", "Kimo Store", "B.TECH", "Bloom Pharmacy", "Amazon.eg", "Cairo Sales", "Dream Stores", "Tradeline"):
+        for i in range(5):
+            _seen(f"https://{store[:4].lower()}.eg/p{i}", f"{store} Phone {i}", 8000, old=10000, store=store)
+    batches = []
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        batches.append([p.store for p in picks])
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = asyncio.run(deals.build())
+    assert len(batches[0]) == deals.BATCH and max(batches[0].count(s) for s in set(batches[0])) <= deals.PER_STORE_BATCH
+    assert len(got["deals"]) == 40

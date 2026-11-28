@@ -31,9 +31,9 @@ BIG_SAVING = 1000           # EGP: a phone or TV 1,000 pounds cheaper is a deal 
 BIG_SAVING_PCT = 8
 UNPROVEN_MAX = 50           # % off a store's "before" price that our own history must back (100,000 -> 29,999)
 CHECK = 800                 # candidates opened per run (each one is a store page, read with no LLM call: ~1 s each)
-GIVE_UP_AFTER = 40          # pages of a store opened before we judge whether it still answers
-GIVE_UP_SHARE = 0.9         # ... and give up on it for this run when this many of them couldn't be read
 BATCH = 25                  # opened together (agent.checked_only checks at most VERIFY_MAX pages per call)
+PER_STORE_BATCH = 4         # pages of one store in a batch (2 open at a time per site): each one gets its full time
+GIVE_UP_AFTER = 12          # pages of a store opened without one price confirmed: it isn't answering us today
 PER_CATEGORY = None         # no cap on a category's deals (mahdy 2026-11-28: shoppers want them all)
 PER_STORE = 400
 
@@ -157,14 +157,20 @@ async def build() -> dict:
                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in found]
     by_url = {d["url"]: d for d in found}
     shown, unchecked, gone = [], [], 0
-    tried: dict[str, int] = {}
-    failed: dict[str, int] = {}
-    while picks:  # a few at a time: each batch gets the agent's full time to check its pages
-        # a store whose pages stopped answering (Source Beauty after ~100 fast requests: 189 of 193 unread) isn't
-        # given the rest of the run's checks: they go to the other stores' deals
-        picks = [p for p in picks if not (tried.get(p.store, 0) >= GIVE_UP_AFTER
-                                          and failed.get(p.store, 0) >= tried[p.store] * GIVE_UP_SHARE)]
-        batch, picks = picks[:BATCH], picks[BATCH:]
+    tried: dict[str, list[int]] = {}  # store: [pages opened, prices confirmed]
+    queue = list(picks)
+    while queue:  # a few at a time: each batch gets the agent's full time to check its pages
+        batch, rest, per = [], [], {}
+        for p in queue:
+            t = tried.get(p.store, [0, 0])
+            if t[0] >= GIVE_UP_AFTER and not t[1]:  # this store isn't answering today: stop knocking
+                unchecked.append({"store": p.store, "title": p.title, "url": p.url})
+            elif len(batch) < BATCH and per.get(p.store, 0) < PER_STORE_BATCH:
+                per[p.store] = per.get(p.store, 0) + 1
+                batch.append(p)
+            else:
+                rest.append(p)
+        queue = rest
         if not batch:
             break
         got = await agent.checked_only(batch, patient=True, use_llm=False)
@@ -172,10 +178,10 @@ async def build() -> dict:
         unchecked += got[1]
         gone += got[2]
         for p in batch:
-            tried[p.store] = tried.get(p.store, 0) + 1
-        for u in got[1]:
-            st = u.get("store") or by_url.get(u.get("url"), {}).get("store")
-            failed[st] = failed.get(st, 0) + 1
+            t = tried.setdefault(p.store, [0, 0])
+            t[0] += 1
+        for p in got[0]:
+            tried[p.store][1] += 1
     deals = []
     for p in shown:
         d = by_url[p.url]
