@@ -275,12 +275,14 @@ function drawLimits() {
   const llm = data.llm_limits || [], share = num(Math.round((data.llm_background_share ?? 0.6) * 100));
   const reset = llm.find(r => !r.name.startsWith('@cf/'));
   $('#llmReset').innerHTML = (reset ? `بيتجدد الساعة ${clock(reset.resets_at)} (${inHours(reset.resets_at)}). ` : '') +
-    `شغل الخلفية بيقف عند ${share}٪ من كل حد، والباقي للزوار. «عدّنا إحنا» مابيشملش نفس المفتاح لو اشتغل من جهازك، بس أول ما الخدمة ترد إن الحد خلص بيبان «خلص» على طول ويفضل كده لحد التجديد.`;
+    `شغل الخلفية بيقف عند ${share}٪ من كل حد، والباقي للزوار. «رفض النهارده»: «مشغول» = الموديل رفض عشان حد الدقيقة (مش الحد اليومي)، و«بطيء» = مالحقش يرد في وقته. ده اللي بيبطّأ البحث حتى لو الحد اليومي لسه فاضل كتير. «عدّنا إحنا» مابيشملش نفس المفتاح لو اشتغل من جهازك، بس أول ما الخدمة ترد إن الحد خلص بيبان «خلص» على طول ويفضل كده لحد التجديد.`;
   $('#llmLimits').innerHTML = table(llm, [
     ['الموديل', r => `<td class="t" dir="ltr" style="text-align:right">${modelName(r.name)}${limitBar(r)}</td>`],
     ['اتصرف', r => `<td class="n">${r.limit ? `${num(r.used)} من ${num(r.limit)}` : r.out_until ? '' : num(r.used)}${source(r)}</td>`],
     ['فاضل', r => `<td class="n">${r.limit || r.out_until ? num(r.left) : '<span class="muted">مفيش حد يومي معروف</span>'}</td>`],
-    ['الحالة', r => `<td>${r.out_until || (r.limit && !r.left) ? `<span class="pill bad">خلص · يرجع ${clock(r.resets_at)}</span>`
+    ['رفض النهارده', r => `<td class="n">${r.busy_today || r.slow_today ? `${r.busy_today ? `${num(r.busy_today)} مشغول` : ''}${r.busy_today && r.slow_today ? ' · ' : ''}${r.slow_today ? `${num(r.slow_today)} بطيء` : ''}` : '<span class="muted">—</span>'}</td>`],
+    ['الحالة', r => `<td>${r.not_offered ? '<span class="pill warn">الخدمة مبقتش بتقدمه</span>'
+      : r.out_until || (r.limit && !r.left) ? `<span class="pill bad">خلص · يرجع ${clock(r.resets_at)}</span>`
       : r.resting_until ? `<span class="pill warn">مستريح لحد ${clock(r.resting_until)}</span>` : '<span class="pill search">شغال</span>'}</td>`]],
     'مفيش مفتاح موديلات متظبط.');
   const srch = data.search_limits || [];

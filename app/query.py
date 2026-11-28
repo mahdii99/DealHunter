@@ -24,8 +24,85 @@ STOPWORDS = {
     "علي", "لو", "سمحت", "ممكن", "يا", "ال", "the", "a", "an", "i", "want", "need", "cheap", "cheapest",
     "best", "for", "with", "please", "find", "me", "جنيه", "ج", "egp", "le",
 }
-BUDGET_MAX = r"(?:تحت|اقل من|أقل من|ميزانيه|ميزانية|لحد|under|below|less than|max|<)\s*(\d[\d,]*)"
-BUDGET_MIN = r"(?:فوق|اكتر من|أكثر من|over|above|more than|min|>)\s*(\d[\d,]*)"
+AROUND_LOW, AROUND_HIGH = 0.7, 1.15  # "في حدود 500": what a shopper still calls "around" that amount
+# a budget the shopper wrote, read with no model. An amount is a number with its thousands word ("15 ألف", "15k")
+# and maybe its currency; the words before it say how it limits the price
+_AMOUNT = r"(\d[\d,]*(?:\.\d+)?)\s*(الف|ألف|آلاف|الاف|k(?![a-z]))?\s*(?:جنيه|جنية|جنيهات|ج\.?\s?م|egp|le(?![a-z])|pounds?)?"
+_UNDER = r"تحت|اقل من|أقل من|مش اكتر من|مش أكتر من|ما يزيدش عن|ميزانيتي|ميزانيه|ميزانية|بحد اقصى|بحد أقصى|لحد|under|below|less than|max|<"
+_OVER = r"فوق|اكتر من|أكتر من|اكثر من|أكثر من|over|above|more than|min|>"
+_AROUND = r"في حدود|فى حدود|حدود|حوالي|حوالى|تقريبا|تقريبًا|around|about|approximately|~"
+_FROM_TO = re.compile(rf"(?:من|between|from)\s*{_AMOUNT}\s*(?:-|–|لحد|لـ|ل|الى|إلى|و|to|and)\s*{_AMOUNT}", re.I)
+_DASHED = re.compile(rf"(?<![\w.]){_AMOUNT}\s*(?:-|–)\s*{_AMOUNT}", re.I)
+_LIMITED = re.compile(rf"(?:(?P<u>{_UNDER})|(?P<o>{_OVER})|(?P<a>{_AROUND}))\s*{_AMOUNT}", re.I)
+# an amount alone counts only with a money word next to it ("موبايل 15 ألف", "بـ 9000 جنيه"): "ايفون 15" is a model
+_BARE = re.compile(r"(?:(?<![\w])بـ?\s*)?(\d[\d,]*(?:\.\d+)?)\s*(?:(الف|ألف|آلاف|الاف|k(?![a-z]))\s*(?:جنيه|جنية|جنيهات|ج\.?\s?م|egp)?"
+                   r"|(?:جنيه|جنية|جنيهات|ج\.?\s?م|egp|le(?![a-z])|pounds?))", re.I)
+
+
+def _money(num: str, thousands: str | None) -> float | None:
+    try:
+        n = float(num.replace(",", ""))
+    except ValueError:
+        return None
+    if thousands and n < 1000:
+        n *= 1000
+    return n if n > 0 else None
+
+
+_MONEY_WORD = re.compile(r"الف|ألف|آلاف|الاف|\dk|جنيه|جنية|ج\.?\s?م|egp|le\b|pound", re.I)
+_UNIT_AFTER = re.compile(r"\s*(?:بوصه|بوصة|انش|inch|قدم|كيلو|kg|لتر|liter|مل|ml|مللي|ملي|جيجا|gb|tb|تيرا|وات|w\b|"
+                         r"حصان|hp|mah|امبير|hz|mp|سم|cm)", re.I)
+
+
+def _is_price(text: str, m: re.Match, *amounts: float) -> bool:
+    """The amounts are a price: a money word says so, or each is a big number with no unit after it ("من 9000 لـ
+    12000"), never a size range ("50 - 60 بوصة", "تحت 65 بوصة")."""
+    if _UNIT_AFTER.match(text, m.end()):
+        return False  # "10 الاف مللي" is a power bank's size
+    return bool(_MONEY_WORD.search(m.group(0))) or all(n >= 100 for n in amounts)
+
+
+def budget_in(text: str) -> tuple[float | None, float | None, list[str]]:
+    """The price range the shopper wrote, read with no model, as (min, max, the phrases that say it):
+    "تحت 2000" -> (None, 2000), "فوق 10 الاف" -> (10000, None), "من 9 لـ 12 ألف" -> (9000, 12000), and "في حدود
+    15 ألف" / "حوالي 15k" / "موبايل 15 ألف جنيه" -> a band near 15,000 (what a shopper still calls "around" it).
+    A bare number with no price word ("ايفون 15", "شاشة 55") is never a budget."""
+    text = normalize(text or "")
+    if m := _FROM_TO.search(text) or _DASHED.search(text):
+        thousands = m.group(2) or m.group(4)  # "من 9 لـ 12 ألف": the first end takes the second's thousands word
+        lo, hi = _money(m.group(1), thousands), _money(m.group(3), m.group(4) or thousands)
+        if lo and hi and _is_price(text, m, lo, hi):
+            return min(lo, hi), max(lo, hi), [m.group(0)]
+    lo = hi = None
+    said: list[str] = []
+    for m in _LIMITED.finditer(text):
+        n = _money(m.group(4), m.group(5))
+        if not n or not _is_price(text, m, n):
+            continue
+        said.append(m.group(0))
+        if m.group("u"):
+            hi = n
+        elif m.group("o"):
+            lo = n
+        else:
+            lo, hi = round(n * AROUND_LOW), round(n * AROUND_HIGH)
+    if not said and (m := _BARE.search(text)) and (n := _money(m.group(1), m.group(2))) and n >= 50 \
+            and _is_price(text, m, n):
+        lo, hi = round(n * AROUND_LOW), round(n * AROUND_HIGH)
+        said.append(m.group(0))
+    if lo and hi and lo > hi:
+        lo, hi = hi, lo
+    return lo, hi, said
+
+
+def without_budget(text: str) -> str:
+    """The request without its budget ("في حدود 15 ألف"): a price is not a product word to search or match."""
+    text = normalize(text or "")
+    for phrase in budget_in(text)[2]:
+        text = text.replace(phrase, " ")
+    return re.sub(r"\s+", " ", text).strip()
+
+
 UNIT_TOKEN = re.compile(r"^\d+(?:\.\d+)?(mah|w|gb|tb|mp|hz|inch|ml)$")
 _BATTERY = re.compile(r"power\s*bank|powerbank|باور|بطاري|شاحن|امبير|أمبير|mah", re.I)
 
@@ -36,14 +113,8 @@ def battery_request(text: str) -> bool:
 
 
 def parse_query(raw: str) -> ParsedQuery:
-    text = normalize(raw.strip())
-    max_price = min_price = None
-    if m := re.search(BUDGET_MAX, text):
-        max_price = float(m.group(1).replace(",", ""))
-        text = text.replace(m.group(0), " ")
-    if m := re.search(BUDGET_MIN, text):
-        min_price = float(m.group(1).replace(",", ""))
-        text = text.replace(m.group(0), " ")
+    min_price, max_price, _ = budget_in(raw)
+    text = without_budget(raw.strip())
 
     # Arabic capacity phrasing: "10000 مللي" / "10 الاف مللي"
     # "مللي" is mAh for a battery ("باور بانك 10 الاف مللي") and millilitres for anything else ("برفان 100 مللي")
@@ -291,6 +362,7 @@ KIND_WORDS = {
     # beauty and personal care
     "perfume": ("perfume", "perfumes", "parfum", "eau de parfum", "eau de toilette", "edp", "edt", "fragrance",
                 "cologne", "برفان", "بارفان", "برفيوم", "بيرفيوم", "عطر", "عطور"),
+    "aftershave": ("after shave", "aftershave", "after-shave", "افتر شيف", "بعد الحلاقه"),
     "body splash": ("splash", "body splash", "body mist", "fragrance mist", "سبلاش", "بودي سبلاش", "بودي ميست"),
     "deodorant": ("deodorant", "deodorants", "antiperspirant", "deo", "roll on", "roll-on", "مزيل عرق", "ديودرانت"),
     "shampoo": ("shampoo", "شامبو"),
@@ -323,7 +395,8 @@ KIND_WORDS = {
 }
 # The kinds above that are beauty and personal-care products: their titles say "kit", "cover" ("full cover"),
 # "skin" or "cleansing" without being an accessory of another product.
-BEAUTY_KINDS = {"perfume", "body splash", "deodorant", "shampoo", "hair conditioner", "serum", "sunscreen", "cream",
+BEAUTY_KINDS = {"perfume", "aftershave", "body splash", "deodorant", "shampoo", "hair conditioner", "serum",
+                "sunscreen", "cream",
                 "cleanser", "toner", "lipstick", "lip gloss", "lip balm", "mascara", "eyeliner", "foundation",
                 "concealer", "face powder", "blush", "eyeshadow", "nail polish", "hair dryer", "hair straightener",
                 "hair curler", "epilator", "shaver", "soap", "shower gel", "hair color"}
@@ -488,10 +561,11 @@ def other_variant(title: str, eng: str) -> bool:
     names that model: the number isn't in it (a "C85 Pro"), or every time it is it's another variant of it (Pro+ for
     Pro, Pro for Pro Max, Pro for the plain one)."""
     req = eng.lower().split()
+    sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
     t = re.sub(r"\+", " plus ", _folded(title))
     t_words = [w for w in re.split(r"[^a-z0-9.]+", t) if w]
     for i, w in enumerate(req):
-        if not w.isdigit() or (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4:
+        if not w.isdigit() or (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4 or w in sizes:
             continue
         want = _variants_after(req, i)
         seen = [_variants_after(t_words, j) for j, x in enumerate(t_words) if x == w]
@@ -583,3 +657,29 @@ def other_edition(title: str, eng: str) -> bool:
         return False
     asked = _folded(eng)
     return any(m.group(0)[:5] not in asked for m in re.finditer(rf"(?<![a-z])(?:{FLANKERS})(?![a-z])", _folded(title)))
+
+
+def why_not(title: str, eng: str) -> str | None:
+    """Why a product with this title isn't what the request (english_words output) asks for, or None when it is.
+    With no model to judge (the quick answer, noon's links), every offer passes these word checks first."""
+    if not all(names_brand(title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
+        return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
+    if not same_kind(title, kinds_in(eng)):
+        return "kind"  # a "Sharp fridge" request never shows Sharp TVs
+    if lacks_wanted(title, eng):
+        return "lacks"  # "بارد ساخن" never shows a "Cooling Only" air conditioner
+    if misses_feature(title, eng):
+        return "feature"  # "لابتوب للالعاب" never shows a Celeron office laptop
+    if other_variant(title, eng):
+        return "model"  # "ريلمي 12 برو" never shows the 12 Pro+, the plain 12 or a C85 Pro
+    if not wants_accessory(eng) and (is_accessory(title) or made_for(title, eng)):
+        return "accessory"  # "سماعة" never shows a cleaning kit, "ايفون 15" never a stand "compatible with iPhone 15"
+    if bad := copy_or_tester(title, eng):
+        return bad  # "برفان لانكوم" never shows a perfume "inspired by" Lancome, or a tester
+    if other_gender(title, eng):
+        return "gender"  # "برفان حريمي" never shows a perfume for men
+    if other_edition(title, eng):
+        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir
+    if not all(shows_size(title, n, u) for n, u in wanted_sizes(eng)):
+        return "size"
+    return None

@@ -201,7 +201,7 @@ def test_agent_web_mode_finds_stores_itself(monkeypatch):
                 {"url": "https://www.youtube.com/watch?v=x", "title": "", "snippet": ""},
                 {"url": "https://unknown-shop.com/p/1", "title": "", "snippet": ""}]
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         if "btech" in url:
             ps = extract_products(page, trust.store_name(url), "https://btech.com", "https://btech.com/en/p/{slug}")
             for p in ps:
@@ -1464,7 +1464,7 @@ def test_results_are_checked_on_their_own_page_before_showing(monkeypatch):
              .replace("</h1>", "</h1><p>4,699 EGP</p><p>هيرو 3,599</p>"),
              "https://shop-b.com/p/olympic-hero-50": _jsonld_page("Olympic Hero 50L", 3700, "OutOfStock")}
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         if url not in pages:
             raise httpx.ConnectError("blocked")
         return agent._cheapest_variant(extract_products(pages[url], "x", url)), pages[url]
@@ -1502,7 +1502,7 @@ def test_store_the_shopper_names_is_searched_on_its_own(monkeypatch):
 
     opened = []
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         opened.append(url)
         raise httpx.ConnectError("x")
 
@@ -1589,9 +1589,7 @@ def test_more_stores_reach_the_judge_and_deals_come_first():
     assert any(p.price == 900 for p in pool)  # discounted: always gets a place
     assert agent._candidates([P("only", 100 + i) for i in range(10)])[-1].price == 109  # one store: all of it
     shown = agent._show_order([P("a", 100), P("a", 101), P("a", 102), P("a", 103), P("b", 106), P("c", 108, old=150)])
-    assert shown[0].price == 100  # the cheapest stays first
-    assert shown[1].store == "c"  # a discount comes before slightly cheaper offers
-    assert [p.store for p in shown[2:5]] != ["a", "a", "a"]  # another store breaks a run of one store's offers
+    assert [p.price for p in shown] == [100, 101, 102, 103, 106, 108]  # cheapest first, discount or not
 
 
 # ---------- the salesperson chat: ask, recommend, compare, next steps, reply typed live ----------
@@ -1889,7 +1887,7 @@ def test_only_prices_confirmed_on_the_store_page_are_shown(monkeypatch):
     pages = {"https://a.com/p/heater-50": "<html><h1>Heater 50L</h1><p>السعر ٣٬٩٩٩ جنيه</p></html>",
              "https://b.com/p/heater-50": "<html><h1>Heater 50L</h1><p>4,850 EGP</p></html>"}  # not the price we had
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         if url not in pages:
             raise httpx.ConnectError("robots")
         return [], pages[url]
@@ -2056,7 +2054,7 @@ def test_results_must_offer_the_shoppers_size(monkeypatch):
              "https://b.com/p/puma-smash-3": "<html><h1>Puma Smash</h1><p>1,650 EGP</p><p>sizes 40 41</p></html>",
              "https://c.com/p/puma-smash-3": "<html><h1>Puma Smash</h1><p>1,900 EGP</p></html>"}
 
-    async def fake_fetch(client, sem, url):
+    async def fake_fetch(client, sem, url, **kw):
         return agent._cheapest_variant(extract_products(pages[url], "x", url)), pages[url]
     asked = []
 
@@ -2078,7 +2076,7 @@ def test_results_must_offer_the_shoppers_size(monkeypatch):
              Product("C", "Puma Smash", 1900, "https://c.com/p/puma-smash-3")]
     shown, _, gone = asyncio.run(agent.checked_only(picks, "مقاس 46"))
     assert len(asked) == 3 and gone == 1  # A's page data alone isn't enough: read too
-    assert [(p.store, p.option_ok) for p in agent._ordered(shown, "مقاس 46")] == [("A", True), ("C", None)]
+    assert [(p.store, p.option_ok) for p in agent._ordered(shown, "مقاس 46")] == [("A", True), ("C", None)]  # cheapest first
     assert shown[0].option == "مقاس 46"
 
 

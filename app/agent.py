@@ -29,9 +29,10 @@ from . import catalog, db, fetchers, llm, market, noon_index, recipes, trust, we
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
-from .query import (AR_UNITS, AR_WORDS, BRAND_ALIASES, BRANDS, copy_or_tester, english_words, is_accessory, is_beauty,
+from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
-                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory)
+                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory, why_not,
+                    without_budget)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -41,6 +42,8 @@ from .utils import drop_blocks, first_block, normalize, strip_tags
 
 log = logging.getLogger("uvicorn.error")
 MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = more tokens per search
+PER_MODEL_FIRST = 3  # for a need: each model's cheapest offers reach the judge before more colors of one model
+PER_MODEL_SHOWN = 2  # ... and are shown before a third color/store of the same model
 PER_STORE_FIRST = 8  # candidates from one store before other stores get their turn (more stores reach the judge)
 JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all marked "check it"
 MAX_PAGES = 20          # store pages opened per search
@@ -118,7 +121,9 @@ Set budget_cleared true only when the shopper drops their budget ("مش مهم �
 
 The chat is a conversation. A new message usually CHANGES THE CURRENT REQUEST instead of starting over:
 "سامسونج بس" / "عايزه أرخص" / "بلاش الأحمر" / "مقاس XL" / "تحت 5000" -> keep everything from the current request
-that still applies and apply the change. Start fresh only if the shopper clearly asks for a different product.
+that still applies and apply the change. "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
+all one model -> "recommend" again with suggested_products that are OTHER models than the ones on screen (different
+brands where the budget allows), never the same list again. Start fresh only if the shopper clearly asks for a different product.
 Never change the product type the shopper named: if you don't recognize a model name (e.g. "anker r50i nc"),
 search the shopper's own words as they are instead of guessing a category.
 Every word the shopper wrote matters: never drop one from the request. A word that looks out of place often names
@@ -722,6 +727,7 @@ MAX_LLM_READS = 8  # all LLM page reads per search, incl. pages the reader servi
 PER_STORE_READS = 2  # LLM reads per store, so more stores get read (a third listing page of one store mostly repeats)
 LLM_READ_PARALLEL = 3  # pages read at once; each goes to a different model first, so per-minute limits hold
 PAGE_TIMEOUT = 7         # one store page: slower than this = a slow site, the reader service tries it instead
+KNOWN_PAGE_TIMEOUT = 9   # a well-known store's page (Amazon's are ~2 MB, Jumia answers our crawler in 3-10 s)
 PAGES_DEADLINE = 9       # all store pages: stop waiting for stragglers after this
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
 READER_DEADLINE = 12     # the reader service (Tavily Extract / Jina) for pages we couldn't open
@@ -1231,7 +1237,7 @@ _ROBOT_CHECK = re.compile(r"validateCaptcha|api-services-support@amazon\.com|Typ
 
 def _host(url: str) -> dict:
     return _HOSTS.setdefault(trust.domain(url), {"timeouts": 0, "slow_until": 0.0, "bot_until": 0.0,
-                                                 "unread": 0, "skip_until": 0.0})
+                                                 "unread": 0, "skip_until": 0.0, "opened": False})
 
 
 def _host_sem(url: str) -> asyncio.Semaphore:
@@ -1254,8 +1260,12 @@ def _is_robot_check(html: str) -> bool:
 
 
 def site_skipped(url: str) -> bool:
-    """Neither we nor the reader service opened this site's pages in the last searches: don't spend a slot on it."""
-    return _host(url)["skip_until"] > time.time()
+    """Neither we nor the reader service opened this site's pages in the last searches: don't spend a slot on it.
+    A well-known store that did open for us before (Jumia: slow some evenings, fine again later) keeps its slots:
+    losing a big store's offers costs a shopper far more than one slow page (live 2026-11-28: Jumia skipped in 5 of 8
+    searches)."""
+    h = _host(url)
+    return h["skip_until"] > time.time() and not (h.get("opened") and trust.is_known(url))
 
 
 def _note_unreadable(domains: set[str], worked: set[str]) -> None:
@@ -1271,17 +1281,21 @@ def _note_unreadable(domains: set[str], worked: set[str]) -> None:
                      UNREADABLE_SECONDS // 3600)
 
 
-async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str) -> tuple[list[Product], str]:
+async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str,
+                      timeout: float = 0, even_slow: bool = False) -> tuple[list[Product], str]:
+    """`timeout`: this page's own time (else PAGE_TIMEOUT, more for a well-known store's big pages). `even_slow`: asked
+    even while its site counts as slow (a big store's own search page: no reader copy can stand in for it)."""
     host = _host(url)
-    if host["slow_until"] > time.time():
+    if host["slow_until"] > time.time() and not even_slow:
         raise HostSlow()
+    timeout = timeout or (KNOWN_PAGE_TIMEOUT if trust.is_known(url) else PAGE_TIMEOUT)
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
     if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
         raise RobotsDisallowed(fetchers.robots_reason(url))
     async with sem, _host_sem(url):
         # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
         try:
-            r = await asyncio.wait_for(_get_page(client, url, host), timeout=PAGE_TIMEOUT)
+            r = await asyncio.wait_for(_get_page(client, url, host, timeout), timeout=timeout)
         except (asyncio.TimeoutError, httpx.TimeoutException):
             host["timeouts"] += 1
             if host["timeouts"] >= HOST_SLOW_AFTER:
@@ -1291,6 +1305,7 @@ async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: st
             raise
     host["timeouts"] = 0
     r.raise_for_status()
+    host["opened"], host["slow_until"] = True, 0.0  # it answered in time: no longer a slow site
     # reading a page is CPU work: in a worker thread, so the server keeps answering (Render's health check gives
     # 5 s; 20 pages parsed on the event loop of a free instance's slow CPU went past that, live 2026-11-28)
     return await asyncio.to_thread(_parse_page, url, r)
@@ -1306,6 +1321,7 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     except OSError:
         pass
     products = _cheapest_variant(extract_products(html, trust.store_name(url), str(r.url)))[:MAX_PER_PAGE]
+    _name_weak_titles(products, html)
     for p in products:
         p.store = trust.store_name(p.url or url)
         p.trusted = trust.is_known(p.url or url)
@@ -1315,14 +1331,39 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     return products, html
 
 
-async def _get_page(client: httpx.AsyncClient, url: str, host: dict) -> httpx.Response:
+_SIZE_ONLY_WORDS = {"ml", "مل", "ملي", "مللي", "g", "gm", "gram", "جم", "جرام", "kg", "كيلو", "gb", "tb", "جيجا", "تيرا",
+                    "inch", "بوصة", "انش", "l", "لتر", "liter", "litre", "pcs", "قطعة", "x"}
+
+
+def _weak_title(title: str) -> bool:
+    """A name that is only a size or option ("100 مل", "256GB / Black" has a word, "50 ml" hasn't): a product
+    page's data names its options this way, and a shopper can't tell from it what the offer is."""
+    words = re.findall(r"[^\W\d_]+", (title or "").lower())
+    return not [w for w in words if w not in _SIZE_ONLY_WORDS]
+
+
+def _name_weak_titles(products: list[Product], html: str) -> None:
+    """Offers named only by their option get the page's own product name in front of it (live 2026-11-28: a Dior
+    Sauvage offer shown as "100 مل")."""
+    if not any(_weak_title(p.title) for p in products):
+        return
+    name = extract_mod.page_title(html)
+    if not name or _weak_title(name):
+        return
+    for p in products:
+        if _weak_title(p.title):
+            p.title = name if p.title.strip().lower() in name.lower() else f"{name} - {p.title.strip()}"[:200]
+
+
+async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: float = 0) -> httpx.Response:
     """Our usual request; some stores (Jumia) refuse browser-looking requests but welcome a crawler that says who it
     is (their robots.txt asks for that): then once more under our own crawler name, and that name first next time."""
     bot_first = host["bot_until"] > time.time()
+    timeout = timeout or PAGE_TIMEOUT
     r = await client.get(url, headers=catalog.BOT_HEADERS if bot_first else HEADERS, follow_redirects=True,
-                         timeout=PAGE_TIMEOUT)
+                         timeout=timeout)
     if r.status_code == 403 and not bot_first:
-        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
         if r.status_code < 400:
             host["bot_until"] = time.time() + BOT_FIRST_SECONDS
     return r
@@ -1407,14 +1448,16 @@ async def _store_search(queries: list[str]) -> tuple[list[Product], dict[str, st
         sem = asyncio.Semaphore(4)
 
         async def fetch(u: str):
+            # a big store's own search page lists every product it sells with no LLM call: asked even when its product
+            # pages were slow lately (live 2026-11-28: "amazon.eg search: HostSlow" in 5 of 8 searches), with its time
             try:
-                return await _fetch_page(client, sem, u)
+                return await _fetch_page(client, sem, u, timeout=STORE_SEARCH_DEADLINE - 1, even_slow=True)
             except httpx.HTTPStatusError as e:
                 if e.response.status_code not in (429, 503):
                     raise
                 # a big store answers "busy" now and then (Amazon, live 2026-11-25): once more, a moment later
                 await asyncio.sleep(STORE_RETRY_WAIT)
-                return await _fetch_page(client, sem, u)
+                return await _fetch_page(client, sem, u, timeout=STORE_SEARCH_DEADLINE - 1, even_slow=True)
         pages = await _within(STORE_SEARCH_DEADLINE, [fetch(u) for u in urls])
     out, errors, seen = [], {}, set()
     for url, res in zip(urls, pages):
@@ -1737,7 +1780,6 @@ def _states_budget(raw: str) -> bool:
     return bool(BUDGET_WORDS.search(raw))
 
 
-AROUND_LOW, AROUND_HIGH = 0.7, 1.15  # "في حدود 500": what a shopper still calls "around" that amount
 
 
 def _amount(x) -> float | None:
@@ -1850,11 +1892,64 @@ def _paid(p: Product) -> float:
     return p.coupon_price or p.price
 
 
-def _candidates(pool: list[Product]) -> list[Product]:
+_VARIANT_WORDS = {"pro", "plus", "max", "ultra", "lite", "mini", "fe", "5g", "neo", "prime", "+"}
+_SPEC_TOKEN = re.compile(r"^\d+(?:\.\d+)?(?:gb|tb|mah|mp|inch|hz|w|g|ram|rom|mm|cm|\")?$|^\d+(?:gb|tb)/\d+")
+
+
+def _model_key(title: str, plan: dict | None = None) -> str:
+    """Which model the offer is, whatever its color, store or storage: the planner's suggested product it is, or
+    the title up to its model number ("Samsung Samsung Galaxy A16 Dual SIM 128GB - Grey" -> "samsung galaxy a16")."""
+    for i, name in enumerate((plan or {}).get("suggested_products") or []):
+        if _is_product(title, name):
+            return f"#{i}"
+    words: list[str] = []
+    for w in re.findall(r"[a-z0-9+.\"]+", (title or "").lower()):
+        if words and w == words[-1]:
+            continue  # "Samsung Samsung Galaxy"
+        if any(c.isdigit() for c in w):
+            if _SPEC_TOKEN.match(w) and words and any(c.isdigit() for c in "".join(words)):
+                break  # "128gb" after the model number
+            if _SPEC_TOKEN.match(w) and not words:
+                continue
+            words.append(w)
+            break
+        words.append(w)
+        if len(words) >= 5:
+            break
+    key = " ".join(words)
+    rest = re.findall(r"[a-z0-9+]+", (title or "").lower())
+    if words and words[-1] in rest:  # "a16 5g", "14 pro": the variant after the model number counts
+        nxt = rest[rest.index(words[-1]) + 1:rest.index(words[-1]) + 2]
+        if nxt and nxt[0] in _VARIANT_WORDS:
+            key += " " + nxt[0]
+    return key
+
+
+def _wants_variety(plan: dict | None) -> bool:
+    """The shopper described a need ("موبايل كاميرته حلوة"), not one product: they came to see their choices."""
+    plan = plan or {}
+    return bool(plan.get("need_based")) or len(plan.get("suggested_products") or []) >= 2
+
+
+def _varied(products: list[Product], plan: dict | None, per_model: int) -> list[Product]:
+    """For a need, the cheapest `per_model` offers of each model come first (cheapest first), and the other colors
+    and stores of a model only after every model had its turn: a list of ten colors of one phone (live 2026-11-28:
+    ten Galaxy A16 for "a good camera phone around 15,000") shows no choice at all."""
+    if not _wants_variety(plan):
+        return products
+    first, rest, per = [], [], {}
+    for p in sorted(products, key=_paid):
+        k = _model_key(p.title, plan)
+        per[k] = per.get(k, 0) + 1
+        (first if per[k] <= per_model else rest).append(p)
+    return first + rest
+
+
+def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
     """What the judge sees, cheapest first: each store's PER_STORE_FIRST cheapest and every discounted offer get
     in before the remaining places go to the cheapest of the rest. One store's long listing page then can't fill
     every place, and a product that only one store sells still gets all the places it needs."""
-    pool = sorted(pool, key=_paid)
+    pool = _varied(sorted(pool, key=_paid), plan, PER_MODEL_FIRST)  # for a need, every model gets its places
     first, per = [], {}
     for p in pool:
         if p.discount_pct or per.get(p.store, 0) < PER_STORE_FIRST:
@@ -1866,32 +1961,33 @@ def _candidates(pool: list[Product]) -> list[Product]:
     return sorted(first + rest, key=_paid)
 
 
-DEAL_WEIGHT = 0.92  # a discounted offer is shown before others up to ~8% cheaper than it
 
 
 def _show_order(picks: list[Product]) -> list[Product]:
-    """The cheapest offer first; after it, discounted offers move ahead of slightly cheaper ones, and a run of
-    one store's offers lets in another store's offer of about the same price (never a much dearer one)."""
-    picks = sorted(picks, key=_paid)
-    if len(picks) < 3:
-        return picks
-    rest = sorted(picks[1:], key=lambda p: _paid(p) * (DEAL_WEIGHT if p.discount_pct else 1))
-    out = [picks[0]]
-    while rest:
-        p = rest[0]
-        if len(out) >= 2 and out[-1].store == out[-2].store == p.store:
-            other = next((q for q in rest[1:4] if q.store != p.store and _paid(q) <= _paid(p) * 1.1), None)
-            p = other or p
-        rest.remove(p)
-        out.append(p)
-    return out
+    """Cheapest first, always: a shopper reads the list as sorted by price (live 2026-11-28: discounts moved ahead and
+    one store's run broken up looked like an unsorted list). A discount, a size to check... show as badges."""
+    return sorted(picks, key=_paid)
 
 
 def _ordered(picks: list[Product], options: str = "") -> list[Product]:
-    """Show order; when the shopper named a size/color..., offers whose page says it's in stock come first."""
-    if not options:
-        return _show_order(picks)
-    return _show_order([p for p in picks if p.option_ok]) + _show_order([p for p in picks if not p.option_ok])
+    """Show order: cheapest first, whatever the options. An offer whose page doesn't say the size/color the shopper
+    named is in stock keeps its "check" badge, and the answer says so, instead of moving down the list."""
+    return _show_order(picks)
+
+
+def _shown_varied(picks: list[Product], plan: dict | None) -> list[Product]:
+    """For a need, at most PER_MODEL_SHOWN offers of each model when there are other models to show (the cheapest
+    first): the shopper sees their real choice. With one model only, all its offers stay (one result is worse)."""
+    if not _wants_variety(plan) or len({_model_key(p.title, plan) for p in picks}) < 2:
+        return picks
+    per: dict[str, int] = {}
+    out = []
+    for p in picks:
+        k = _model_key(p.title, plan)
+        per[k] = per.get(k, 0) + 1
+        if per[k] <= PER_MODEL_SHOWN:
+            out.append(p)
+    return out
 
 
 def _discount(p: Product) -> int | None:
@@ -1979,7 +2075,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         pool = [p for p in pool if not any(p is q for q in shady)]
     for p in pool:
         p.discount_pct = _discount(p)
-    pool = _candidates(pool)
+    pool = _candidates(pool, plan)
 
     picks, summary, typical, follow_ups = [], "", None, []
     saved = await asyncio.to_thread(_verdicts, vkey) if vkey else {}  # the database: off the event loop
@@ -2120,7 +2216,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         shelf = shelf + _product_words(plan)
     if not has_words(codes + shelf) and llm.available():
         shelf = shelf + await _catalog_queries(want)
-    stocked = await asyncio.to_thread(_catalog_offers, shelf, codes)
+    stocked = await asyncio.to_thread(_catalog_offers, shelf, codes, plan)
     # the index's products with the attributes the shopper asked for: checked and shown in seconds, no LLM call
     indexed = await asyncio.to_thread(_index_offers, plan, minp, maxp)
     have = {p.url for p in stocked}
@@ -2235,10 +2331,11 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         seen_ids = {_vid(p) for p in shown_first}
         picks = shown_first + [p for p in picks if _vid(p) not in seen_ids]
     _flag_price_outliers(picks, typical)
-    picks = _ordered(picks, options)
+    picks = _shown_varied(_ordered(picks, options), plan)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
-    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes) or []
+    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
+                                plan.get("request") or raw) or []
     used = llm.usage()
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
@@ -2293,7 +2390,7 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
     if judged is not None:
         judged["sent"] = True  # the index-only preview (if still running) must not replace this
     if shown:
-        firsts = _ordered(list(shown), options)
+        firsts = _shown_varied(_ordered(list(shown), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""),
                   "summary": _honest_summary("", firsts),
@@ -2373,7 +2470,7 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
 
 VERIFY_PICKS = True    # open each result's own page before showing it (tests turn it off unless they check it)
 VERIFY_MAX = 25        # results checked per search (the cheapest first); the rest aren't shown
-VERIFY_DEADLINE = 8    # opening the result pages ourselves
+VERIFY_DEADLINE = 9    # opening the result pages ourselves (a well-known store gets KNOWN_PAGE_TIMEOUT)
 VERIFY_READER_DEADLINE = 6  # pages we couldn't open, through the reader service
 VERIFY_LLM_MAX = 16    # pages without clear product data whose main price the LLM reads, per search
 VERIFY_LLM_DEADLINE = 18  # those LLM reads
@@ -2430,7 +2527,7 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
 
 
 async def _verify_stock(picks: list[Product], options: str = "", patient: bool = False,
-                        quick: bool = False, use_llm: bool = True) -> tuple[list[Product], int]:
+                        quick: bool = False, use_llm: bool = True, take_moved: bool = False) -> tuple[list[Product], int]:
     """Before results are shown, open each one's own product page: drop it when the store now says sold out,
     take the page's current price when it changed, and mark it `verified` only when that page, opened just now,
     shows the price we'd show (or its own product data says exactly that price). Anything else - a page we
@@ -2506,7 +2603,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                         to_read.append((p, text))
             await asyncio.to_thread(check_copies)
     if not use_llm:  # (today's deals list) no LLM call at all: its free daily quota is kept for shoppers' searches
-        await asyncio.to_thread(_check_without_llm, to_read, sold, options)
+        await asyncio.to_thread(_check_without_llm, to_read, sold, options, take_moved)
         to_read = []
     else:  # a clear page needs no LLM read: only the pages that aren't clear go to the LLM
         to_read = await asyncio.to_thread(
@@ -2554,14 +2651,32 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     return [p for p in picks if id(p) not in sold], len(sold)
 
 
-def _check_without_llm(to_read: list[tuple[Product, str]], sold: set[int], options: str) -> None:
-    """Today's deals list: every page is checked with no LLM call (see _settled_without_llm). The price was read from
-    the store's own list page a few hours ago, so the page showing that exact number anywhere is enough."""
+def _check_without_llm(to_read: list[tuple[Product, str]], sold: set[int], options: str,
+                       take_moved: bool = False) -> None:
+    """Today's deals list and the product pages: every page is checked with no LLM call (see _settled_without_llm).
+    The price was read from the store's own list page a few hours ago, so the page showing that exact number anywhere
+    is enough. `take_moved`: (product pages) when the store's learned reader or buy box reads another price for the
+    page's own product, that price is shown instead (a deal is dropped instead: its discount was the old price's)."""
     for p, page in to_read:
-        _settled_without_llm(p, page, sold, options, near_title=False)
+        _settled_without_llm(p, page, sold, options, near_title=False, take_moved=take_moved)
 
 
-def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, near_title: bool = True) -> bool:
+MOVED_RANGE = (0.5, 2.0)  # a page's own new price this far from the listing's is likely another item: not taken
+
+
+def _take_moved(p: Product, price: float, old_price: float | None = None) -> bool:
+    """The page's own reader says a new price for this product: it's shown instead of the listing's old one."""
+    if not p.price or not MOVED_RANGE[0] <= price / p.price <= MOVED_RANGE[1]:
+        return False
+    log.info("agent: %s price now %g (was %g)", p.store, price, p.price)
+    p.price, p.coupon_price = float(price), None
+    p.old_price = old_price if old_price and old_price > price else None
+    p.discount_pct = _discount(p)
+    return True
+
+
+def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, near_title: bool = True,
+                         take_moved: bool = False) -> bool:
     """A page without product data for the offer, checked with no LLM call: the store's learned recipe
     (app/recipes.py) reads the main product's price and stock; without one, the page must show exactly the price we'd
     show. `near_title`: (a search, where a price can come from anywhere) that number must sit right where the page
@@ -2575,7 +2690,7 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
         if stock is False:
             sold.add(id(p))
             return True
-        if abs(price - p.price) < 1 and shows(_shown_numbers(page), price):
+        if shows(_shown_numbers(page), price) and (abs(price - p.price) < 1 or take_moved and _take_moved(p, price)):
             p.verified, p.in_stock = True, True
             if options:
                 p.option, p.option_ok = options, True
@@ -2586,7 +2701,7 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
         if got.in_stock is False:
             sold.add(id(p))
             return True
-        if abs(got.price - p.price) < 1:
+        if abs(got.price - p.price) < 1 or take_moved and _take_moved(p, got.price, got.old_price):
             p.verified, p.in_stock = True, True
             if options:
                 p.option, p.option_ok = options, True
@@ -2660,13 +2775,14 @@ def _shown_numbers(page: str) -> set[float]:
 
 
 async def checked_only(picks: list[Product], options: str = "", patient: bool = False,
-                       quick: bool = False, use_llm: bool = True) -> tuple[list[Product], list[dict], int]:
+                       quick: bool = False, use_llm: bool = True,
+                       take_moved: bool = False) -> tuple[list[Product], list[dict], int]:
     """What may be shown with a price: only offers whose own page, opened just now, shows that price (and, when the
     shopper named a size/color..., offers that option). Returns (those offers, the others (never shown to the
-    shopper), how many were sold out or without that option)."""
+    shopper), how many were sold out or without that option). `take_moved`: see _check_without_llm."""
     if not (picks and VERIFY_PICKS):
         return picks, [], 0
-    picks, gone = await _verify_stock(picks, options, patient, quick, use_llm)
+    picks, gone = await _verify_stock(picks, options, patient, quick, use_llm, take_moved)
     unchecked = [{"store": p.store, "title": p.title, "url": p.url} for p in picks if not p.verified]
     now = time.time()
     for p in picks:
@@ -2745,7 +2861,7 @@ async def _catalog_queries(request: str) -> list[str]:
     return [q for q in data.get("queries") or [] if isinstance(q, str) and q.strip()][:2]
 
 
-def _catalog_offers(queries: list[str], codes: list[str]) -> list[Product]:
+def _catalog_offers(queries: list[str], codes: list[str], plan: dict | None = None) -> list[Product]:
     """Our price list's products that fit the request's words, best fit first (see catalog.offers). The list is
     read from the stores' English pages: the model numbers and the Latin words of the searches find them."""
     words = _latin_words(codes + queries)
@@ -2756,7 +2872,7 @@ def _catalog_offers(queries: list[str], codes: list[str]) -> list[Product]:
     pool = _db_safe(catalog.offers, words[:6]) or []
     if not pool:
         return []
-    picked = _fallback_pick(pool, codes + queries)
+    picked = _varied(_fallback_pick(pool, codes + queries), plan, PER_MODEL_FIRST)
     return sorted(picked[:CATALOG_MAX], key=_paid)
 
 
@@ -2822,10 +2938,10 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
         out = fits
     elif fits:
         out = fits + [p for p in out if p not in fits]
-    # several stores, not the 12 cheapest of one
+    # several stores and, for a need, several models: not the 12 cheapest colors of one phone in one store
     by_store: dict[str, int] = {}
     picked = []
-    for p in out:
+    for p in _varied(out, plan, PER_MODEL_SHOWN):
         if by_store.get(p.store, 0) < PER_STORE_FIRST // 2:
             by_store[p.store] = by_store.get(p.store, 0) + 1
             picked.append(p)
@@ -2866,7 +2982,7 @@ def _shelf_firsts(stocked: list[Product], raw: str, plan: dict, minp=None, maxp=
         out = [p for p in out if _suggested(p.title, plan)]
     by_store: dict[str, int] = {}
     picked = []
-    for p in sorted(out, key=_paid):
+    for p in _varied(sorted(out, key=_paid), plan, PER_MODEL_SHOWN):
         if by_store.get(p.store, 0) < PER_STORE_FIRST // 2:
             by_store[p.store] = by_store.get(p.store, 0) + 1
             picked.append(p)
@@ -2876,15 +2992,20 @@ def _shelf_firsts(stocked: list[Product], raw: str, plan: dict, minp=None, maxp=
 def _suggested(title: str, plan: dict) -> bool:
     """The title is one of the products the planner suggested for the shopper's need: most of that product's words
     (70%, and every model number in it) are in the title."""
+    return any(_is_product(title, name) for name in plan.get("suggested_products") or [])
+
+
+def _is_product(title: str, name: str) -> bool:
+    """The title is that product: most of its name's words (70%, and every model number in it) are in the title.
+    The spec the planner wrote in brackets ("Samsung Galaxy A36 5G (50MP camera AMOLED)") is why it fits, not part
+    of the name that titles have."""
     have = _squash_size(title)
-    for name in plan.get("suggested_products") or []:
-        words = [_squash_size(w) for w in re.split(r"[\s,/()+-]+", str(name).lower()) if _squash_size(w)]
-        if not words:
-            continue
-        codes = [w for w in words if re.search(r"\d", w)]
-        if all(c in have for c in codes) and sum(w in have for w in words) >= max(1, round(len(words) * 0.7)):
-            return True
-    return False
+    name = re.sub(r"\([^)]*\)?|\[[^\]]*\]?", " ", str(name or "")).lower()
+    words = [_squash_size(w) for w in re.split(r"[\s,/()+-]+", name) if _squash_size(w)]
+    if not words:
+        return False
+    codes = [w for w in words if re.search(r"\d", w)]
+    return all(c in have for c in codes) and sum(w in have for w in words) >= max(1, round(len(words) * 0.7))
 
 
 async def _index_first(found: list[Product], options: str, raw: str, plan: dict, judged: dict) -> list[Product]:
@@ -2896,7 +3017,7 @@ async def _index_first(found: list[Product], options: str, raw: str, plan: dict,
     TIMES["index_first"] = round(time.monotonic() - t, 1)
     log.info("agent: %d of %d index offers checked in %.1fs", len(shown), len(found), time.monotonic() - t)
     if shown and not judged.get("sent"):
-        firsts = _ordered(list(shown), options)
+        firsts = _shown_varied(_ordered(list(shown), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
                   "note": "دي أول عروض لقيناها في فهرس الأسعار بتاعنا واتأكدنا من سعرها دلوقتي، ولسه بدور في باقي المتاجر..."})
@@ -2995,7 +3116,7 @@ async def run_rules(raw: str, note: str) -> dict:
     (search engines understand them), with a shorter judge; if no model judges either, the word rules pick. Without
     one: the built-in store searches with simple word rules."""
     if websearch.available():
-        q = plain_request([raw])
+        q = plain_request([_without_budget(raw)])  # a budget ("في حدود 15 ألف") is not a word to search for
         # every model is resting for a while: the web search's pages couldn't be judged either (live 2026-11-25:
         # 50-80 s, then nothing). Answer in seconds from our own price list instead, each price checked on its page
         wait = None
@@ -3006,8 +3127,10 @@ async def run_rules(raw: str, note: str) -> dict:
         quick = await _outage_answer(raw, q, wait, note)
         if quick["results"]:
             return quick
+        lo, hi, _ = budget_in(raw)
         out = await run(q, plan={"action": "search", "request": q, "queries": [q], "web_queries": [q],
-                                 "simple": True, "judge_budget": 20}, budget_text=raw)
+                                 "simple": True, "judge_budget": 20, "min_price": lo, "max_price": hi},
+                        budget_text=raw)
         out["understood"] = note
         out["mode"] = "rules"
         return out
@@ -3062,13 +3185,9 @@ def _has_word(hay: str, word: str) -> bool:
     return word in hay
 
 
-_BUDGET_WORDS = re.compile(r"(?:تحت|اقل من|أقل من|فوق|اكتر من|أكثر من|لحد|في حدود|حوالي|under|below|over|above|around)"
-                           r"\s*\d[\d,.]*\s*(?:الف|ألف|k)?\s*(?:جنيه|جنية|ج|egp|le)?")
-
-
 def _without_budget(text: str) -> str:
-    """The request without its budget ("تحت 2000 جنيه"): a price is not a product word to search or match."""
-    return _BUDGET_WORDS.sub(" ", text or "")
+    """The request without its budget ("في حدود 15 ألف"): a price is not a product word to search or match."""
+    return without_budget(text)
 
 
 def _shelf_offers(raw: str, request: str) -> list[Product]:
@@ -3076,7 +3195,7 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
     from the indexing step) have most of the shopper's words, cheapest first. A model number they wrote must be
     there. Each is still checked on its own page before it's shown."""
     from .query import STOPWORDS, AR_VOCAB
-    parsed = parse_query(raw)
+    lo, hi, _ = budget_in(raw)
     # each word of the request, with its English word when we know one ("سماعات" -> "earbuds")
     text = phrased(_without_budget(request))  # "سماعة جي بي ال": the brand is one word, "jbl"
     groups: list[set[str]] = []
@@ -3085,6 +3204,8 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
         if not w or w in STOPWORDS or w in _SEARCH_NOISE or w in FILLER or (len(w) < 3 and not any(c.isdigit() for c in w)):
             continue
         if w.isdigit() and len(w) >= 4:  # "2000" with no unit is mostly a price, not a product word
+            continue
+        if describes(w):  # "كاميرته حلوة": what it should be like, which no title says and no rule can check
             continue
         alts = {_stem(w)} | ({AR_VOCAB[w]} if w in AR_VOCAB else set()) | ({AR_WORDS[w]} if w in AR_WORDS else set())
         # the other ways titles write it: a brand's spellings ("l'oreal"), a kind's words ("برفان" -> "eau de parfum")
@@ -3111,7 +3232,7 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
         price = r.get("price")
         if not isinstance(price, (int, float)) or price <= 0:
             continue
-        if (parsed.max_price and price > parsed.max_price) or (parsed.min_price and price < parsed.min_price):
+        if (hi and price > hi) or (lo and price < lo):
             continue
         try:
             accessory = bool(json.loads(r.get("attrs") or "{}").get("accessory"))
@@ -3147,28 +3268,8 @@ def _matches_request(p: Product, eng: str) -> bool:
 
 
 def _why_not(p: Product, eng: str) -> str | None:
-    """Why the offer isn't what the request (english_words output) asks for, or None when it is."""
-    if not all(names_brand(p.title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
-        return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
-    if not same_kind(p.title, kinds_in(eng)):
-        return "kind"  # a "Sharp fridge" request never shows Sharp TVs
-    if lacks_wanted(p.title, eng):
-        return "lacks"  # "بارد ساخن" never shows a "Cooling Only" air conditioner
-    if misses_feature(p.title, eng):
-        return "feature"  # "لابتوب للالعاب" never shows a Celeron office laptop
-    if other_variant(p.title, eng):
-        return "model"  # "ريلمي 12 برو" never shows the 12 Pro+, the plain 12 or a C85 Pro
-    if not wants_accessory(eng) and (is_accessory(p.title) or made_for(p.title, eng)):
-        return "accessory"  # "سماعة" never shows a cleaning kit, "ايفون 15" never a stand "compatible with iPhone 15"
-    if bad := copy_or_tester(p.title, eng):
-        return bad  # "برفان لانكوم" never shows a perfume "inspired by" Lancome, or a tester
-    if other_gender(p.title, eng):
-        return "gender"  # "برفان حريمي" never shows a perfume for men
-    if other_edition(p.title, eng):
-        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir
-    if not all(shows_size(p.title, n, u) for n, u in wanted_sizes(eng)):
-        return "size"
-    return None
+    """Why the offer isn't what the request (english_words output) asks for, or None when it is (query.why_not)."""
+    return why_not(p.title, eng)
 
 
 async def _nothing() -> tuple[list, dict]:
@@ -3211,6 +3312,32 @@ def _fitting(products: list[Product], eng: str) -> list[Product]:
     return sorted(out, key=_paid)
 
 
+# what a word says the product should be like, not what it is: no store title has it ("حلوة", "كويس") and no
+# rule can check it ("كاميرته", "بطاريتها": a part of the product the shopper wants good)
+_DESCRIBING = {_fold(w) for w in (
+    "حلو", "حلوة", "حلوين", "كويس", "كويسة", "كويسين", "ممتاز", "ممتازة", "جامد", "جامدة", "قوي", "قوية", "جميل",
+    "جميلة", "شيك", "كبير", "كبيرة", "صغير", "صغيرة", "خفيف", "خفيفة", "عالي", "عالية", "عالى",
+    "مناسب", "مناسبة", "معقول", "معقولة", "اقتصادي", "اقتصادية", "رخيص", "رخيصة", "مضمون", "مضمونة", "افضل", "أفضل",
+    "احسن", "أحسن", "اقوى", "أقوى", "اجمد", "أجمد", "جدا", "جداً", "اوي", "قوى", "خالص", "nice", "good", "great",
+    "strong", "big")}
+
+
+def describes(word: str) -> bool:
+    """The word says how the product should be ("حلوة", "كويس") or names a part of it the shopper wants good
+    ("كاميرته", "بطاريتها", "شاشتها"): words no title has, so the no-model match doesn't need them."""
+    w = _fold(word)
+    return w in _DESCRIBING or bool(re.fullmatch(r"[\u0600-\u06ff]{3,}(?:ته|تها|تهم)", w))
+
+
+def _budget_text(lo: float | None, hi: float | None) -> str:
+    """The budget in the shopper's words, for the answer: "من 10,500 لـ 17,250 ج.م"."""
+    if lo and hi:
+        return f"من {lo:,.0f} لـ {hi:,.0f} ج.م"
+    if hi:
+        return f"لحد {hi:,.0f} ج.م"
+    return f"من {lo:,.0f} ج.م وطالع" if lo else ""
+
+
 def _wait_text(wait: float | None) -> str:
     if wait is None or wait > 3 * 3600:
         return "بعد شوية"
@@ -3225,32 +3352,42 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     none, an honest message and today's deals."""
     t0 = time.monotonic()
     _progress("الموديلات الذكية مشغولة دلوقتي، فبدورلك في فهرس الأسعار بتاعنا وبتأكد من كل سعر من صفحة المتجر...")
+    lo, hi, said = budget_in(raw)  # the budget as the shopper wrote it ("في حدود 15 ألف": about 10,500-17,250)
+    if not said:
+        lo, hi, said = budget_in(request)
     eng = english_words(_without_budget(request))
-    parsed = parse_query(request)
+    fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
     shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, raw, request),
                                                   _store_search([eng]) if eng else _nothing())
     have = {p.url for p in shelf}
-    fitting = [p for p in _fitting(found, eng) if p.url not in have
-               and not (parsed.max_price and _paid(p) > parsed.max_price)
-               and not (parsed.min_price and _paid(p) < parsed.min_price)]
+    fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
     pool = shelf + fitting[:OUTAGE_MAX]
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
     shown, unchecked, gone = await checked_only(picks, quick=True) if picks else ([], [], 0)
+    # the price on its page just now, not the one in our list, must be in the budget
+    over = [p for p in shown if not fits(p)]
+    shown = [p for p in shown if fits(p)]
     # how many offers each step kept, for the live check: where a request with no model ends with too few
     funnel = {"understood": eng, "price_list": len(shelf), "store_search": len(found), "store_fitting": len(fitting),
-              "matched": len(picks), "checked": len(shown), "sold_out": gone,
+              "matched": len(picks), "checked": len(shown), "sold_out": gone, "budget": [lo, hi],
+              "out_of_budget": len(over),
               "left_out": [f"{why[p.url]}: {p.title[:60]}" for p in pool if why[p.url]][:6]}
     for p in shown:
         p.unconfirmed = True
     later = _wait_text(wait)
+    budget = _budget_text(lo, hi)
+    wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))]
     if shown:
-        summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض من فهرس الأسعار بتاعنا اتأكدنا من سعرها من صفحة المتجر "
-                   f"دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه. جرب تاني {later} لبحث أدق في كل المتاجر.")
+        summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض {budget + ' ' if budget else ''}من فهرس الأسعار بتاعنا "
+                   f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")
+        if wishes:  # "كاميرته حلوة": no rule can compare that, only a model
+            summary += f" مقدرتش أقارن \"{' '.join(wishes)}\" من غير الموديلات الذكية."
+        summary += f" جرب تاني {later} لبحث أدق في كل المتاجر."
     else:
-        summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش أدور بدقة. جرب تاني {later}، "
-                   "ولحد ساعتها شوف عروض النهارده اللي اتأكدنا من أسعارها.")
+        summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش ألاقي عروض {budget + ' ' if budget else ''}اتأكدنا من "
+                   f"سعرها. جرب تاني {later}، ولحد ساعتها شوف عروض النهارده اللي اتأكدنا من أسعارها.")
     TIMES.clear()
     TIMES["outage"] = round(time.monotonic() - t0, 1)
     log.info("agent: every model resting (free in %s s): %d of %d offers from our price list checked in %.1fs",
@@ -3258,7 +3395,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     return {
         "mode": "rules", "source": "catalog", "outage": True, "deals_link": True, "timings": dict(TIMES),
         "understood": note, "request": raw, "suggested_products": [], "queries": [request], "requirements": [],
-        "max_price": None, "min_price": None, "summary": summary, "candidates_checked": len(picks),
+        "max_price": hi, "min_price": lo, "summary": summary, "candidates_checked": len(picks),
         "sold_out_dropped": gone, "results": [p.to_dict() for p in _ordered(shown, "")], "unchecked": unchecked,
         "store_errors": errors or {}, "no_llm_funnel": funnel,
     }

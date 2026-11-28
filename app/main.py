@@ -1500,7 +1500,7 @@ async def products_page(request: Request):
     got = await _db(pages.listed, default=[]) or []
     site = _site(request)
     key = (tuple((p["slug"], p.get("checked_at")) for p in got), site)
-    if _PRODUCTS_PAGE.get("key") != key:  # the pages change twice a day: made once per change, off the loop
+    if _PRODUCTS_PAGE.get("key") != key:  # the pages change every couple of hours: made once per change, off the loop
         _PRODUCTS_PAGE.update(key=key, html=await asyncio.to_thread(_products_html, got, site))
     return Response(_PRODUCTS_PAGE["html"], media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
@@ -1515,6 +1515,7 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     page = await _db(pages.get, slug)
     if not page:
         raise HTTPException(404, "مفيش صفحة للمنتج ده")
+    page = await pages.refresh(page)  # checked over an hour ago: its store pages are opened again first
     urls = [o["url"] for o in pages.fresh_offers(page)]
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
     return Response(await asyncio.to_thread(_product_html, page, _site(request), hist or {}), media_type="text/html; charset=utf-8",
@@ -1583,7 +1584,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
                 + ". أسعار اتأكدنا منها من صفحة كل متجر.")
     else:
         lead = "مفيش سعر اتأكدنا منه دلوقتي للمنتج ده."
-        body = (f'<p class="empty">بنراجع الأسعار من صفحات المتاجر مرتين في اليوم، ومش بنكتب سعر غير لما نشوفه في صفحة '
+        body = (f'<p class="empty">بنراجع الأسعار من صفحات المتاجر كل ساعتين، ومش بنكتب سعر غير لما نشوفه في صفحة '
                 f'المتجر. ارجع كمان شوية أو <a href="{e(search)}">دوّر عليه دلوقتي في كل المتاجر</a>.</p>')
         head = '<meta name="robots" content="noindex">'  # listed again once a check confirms an offer
         desc = f"سعر {name} في مصر في أمازون وجوميا ونون وغيرهم."

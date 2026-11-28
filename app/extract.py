@@ -471,6 +471,8 @@ def main_product(html: str) -> tuple[str, float] | None:
 _MD_IMAGE = re.compile(r"!\[[^\[\]\n]{0,500}+\]\([^)\s]{0,2000}+\)")
 _MD_LINK = re.compile(r"\[([^\[\]\n]{0,500}+)\]\([^)\s]{0,2000}+\)")
 _TEXT_TITLE = re.compile(r"^(?:Title:\s*|#{1,2}\s+)(.+)$", re.M)
+_SITE_FIRST = re.compile(r"^[a-z0-9-]+(?:\.[a-z0-9-]+)+\s*:\s*", re.I)
+_MD_CONTENT = re.compile(r"^Markdown Content:\s*$", re.M)
 _MONTHLY = re.compile(r"^\s*(?:/|per|a|كل|في)?\s*(?:month|mo\b|شهر|شهريا|شهرياً)", re.I)
 _DISCOUNT = re.compile(r"%|خصم|وفر|was\b|save|off\b|بدلا من|بدلاً من|instead of|before", re.I)
 _RELATED = re.compile(r"you may also like|related products|similar products|customers also|frequently bought|"
@@ -538,65 +540,99 @@ def _text_reads(text: str, title: str):
     Clear means the name appears in the text and, right after it (before any related items), one price is written
     with the currency, or two where the page marks a discount (the lower one is the price); monthly installments
     don't count. Anything else goes to the LLM."""
-    from .cards import _CURRENCY_AFTER, _CURRENCY_FIRST, _num
     text = _MD_LINK.sub(r"\1", _MD_IMAGE.sub(" ", text or ""))
     names = [title] + [m.group(1) for m in _TEXT_TITLE.finditer(text[:3000])]
     for name in names:
         name = " ".join(unescape(name or "").split())
         name = re.split(r"\s[|–—]\s", name)[0].strip()  # " | noon Egypt": the site's name, not the product's
+        # "Amazon.eg: Toshiba ... : Home & Kitchen": the site's name first, its section last
+        name = re.split(r"\s:\s", _SITE_FIRST.sub("", name))[0].strip()
         if len(name.split()) < 2 or len(name) > 300:
             continue
         low, probe = text.lower(), name.lower()[:60]
-        i = low.find(probe)
-        if i == -1:
+        # a reader's copy starts with a "Title:" line naming the page; the product's own name, with its price right
+        # after it, comes in the page's content below (Amazon: the menus fill the first lines after "Title:")
+        body = m.end() if (m := _MD_CONTENT.search(text[:5000])) else 0
+        starts = [j + len(probe) for j in _all_found(low, probe, body)]
+        if not starts:
             words = probe.split()[:4]
-            i = low.find(" ".join(words)) if len(words) >= 3 else -1
+            i = low.find(" ".join(words), body) if len(words) >= 3 else -1
+            if i == -1 and len(words) >= 3:
+                i = low.find(" ".join(words))
             if i != -1 and _swapped(_words(name), _words(text[i:].split("\n", 1)[0])):
                 i = -1  # the line found names a sibling model or size
-        start = i + len(probe) if i != -1 else _name_line_end(text, name)
-        if start == -1:
+            start = i + len(probe) if i != -1 else _name_line_end(text, name)
+            starts = [start] if start != -1 else []
+        if not starts:
             heads = [" ".join(m.group(1).split())[:50] for m in _TEXT_TITLE.finditer(text[:3000])][:2]
             yield None, "its name isn't in the text" + (f" (it names: {' / '.join(heads)})" if heads else "")
             continue
-        window = text[start:start + TEXT_WINDOW].translate(_ARABIC_NUMS)
-        if m := _RELATED.search(window):
-            window = window[:m.start()]
-        found = sorted(((m.start(), n) for pattern in (_CURRENCY_FIRST, _CURRENCY_AFTER) for m in pattern.finditer(window)
-                        if (n := _num(m.group(1))) and not _MONTHLY.match(window[m.end():m.end() + 15])
-                        and not window[m.end():m.end() + 3].lstrip().startswith("%")),  # "-54%" is a discount
-                       key=lambda x: x[0])
-        prices = []
-        for _, n in found:
-            # the same price written twice ("EGP 1,172.10" and "1,172") is one price
-            if not any(abs(n - p) < 1 for p in prices):
-                prices.append(n)
-        # a later number a tenth of the first one or less (a shipping fee, a count, a rating) isn't this product's
-        # price (the first one is always kept: a cheap product's price comes before a "free shipping over ..." line)
-        prices = prices[:1] + [n for n in prices[1:] if n * 10 > prices[0]]
-        # a saving ("Save EGP 500", or simply the old price minus the new one) and an installment (the price split
-        # into 3, 6, 12... months) are written beside the price but aren't prices
-        saved_at = {n for at, n in found if _SAVING_BEFORE.search(window[max(0, at - 25):at])
-                    or _SAVING_AFTER.match(window[at:at + 40].split("\n", 1)[0])}
-        # (the difference counts only when clearly smaller than both: 949 / 1,050 / 1,999 can't be told apart)
-        # (worked out from the numbers alone, never the first one written: that's where the product's price is)
-        first = prices[:1]
-        prices = [n for n in prices if n not in saved_at and (n in first or (
-                  not any(abs(a - b - n) <= 1 for a in prices for b in prices if a > b > 2 * n)
-                  and not any(a > n * 2 and any(abs(a / k - n) <= 0.5 for k in _MONTHS) for a in prices)))]
-        if len(prices) == 1:
-            price = prices[0]
-        elif len(prices) == 2 and _DISCOUNT.search(window[:found[-1][0] + 40]) and max(prices) <= min(prices) * 3:
-            price = min(prices)
-        else:
-            yield None, f"{len(prices)} prices after its name" + (f" ({', '.join(f'{x:g}' for x in prices[:4])})" if prices else "")
-            return
-        near = window[:600].lower()
-        stock = False if any(w in near for w in OOS_WORDS) else True if _TEXT_BUY.search(near) else None
-        if stock is None:
-            # a page listing its specs first writes its buy button further down, still before related items;
-            # there only one of the two marks counts (both: a related item's, not clear)
-            rest = window.lower()
-            sold, buy = any(w in rest for w in OOS_WORDS), bool(_TEXT_BUY.search(rest))
-            stock = None if sold == buy else buy
-        yield (name, price, stock), ""
+        first_why = ""
+        for start in starts:
+            got, why, n = _read_after_name(text, start, name)
+            if got:
+                yield got, ""
+                return
+            first_why = first_why or why
+            if n:  # prices there, but not one clear one: not settled by a later mention either
+                break
+        yield None, first_why
         return
+
+
+def _all_found(low: str, probe: str, body: int, most: int = 4) -> list[int]:
+    """Where the name is written in the copy: in its content first (after the reader's header), at most `most`
+    places; the header's own mention only when the content never names it."""
+    out, i = [], low.find(probe, body)
+    while i != -1 and len(out) < most:
+        out.append(i)
+        i = low.find(probe, i + len(probe))
+    if not out and (i := low.find(probe)) != -1:
+        out.append(i)
+    return out
+
+
+def _read_after_name(text: str, start: int, name: str) -> tuple[tuple[str, float, bool | None] | None, str, int]:
+    """The price written right after one mention of the product's name: (name, price, stock) or None, why not,
+    and how many prices were there."""
+    from .cards import _CURRENCY_AFTER, _CURRENCY_FIRST, _num
+    window = text[start:start + TEXT_WINDOW].translate(_ARABIC_NUMS)
+    if m := _RELATED.search(window):
+        window = window[:m.start()]
+    found = sorted(((m.start(), n) for pattern in (_CURRENCY_FIRST, _CURRENCY_AFTER) for m in pattern.finditer(window)
+                    if (n := _num(m.group(1))) and not _MONTHLY.match(window[m.end():m.end() + 15])
+                    and not window[m.end():m.end() + 3].lstrip().startswith("%")),  # "-54%" is a discount
+                   key=lambda x: x[0])
+    prices = []
+    for _, n in found:
+        # the same price written twice ("EGP 1,172.10" and "1,172") is one price
+        if not any(abs(n - p) < 1 for p in prices):
+            prices.append(n)
+    # a later number a tenth of the first one or less (a shipping fee, a count, a rating) isn't this product's
+    # price (the first one is always kept: a cheap product's price comes before a "free shipping over ..." line)
+    prices = prices[:1] + [n for n in prices[1:] if n * 10 > prices[0]]
+    # a saving ("Save EGP 500", or simply the old price minus the new one) and an installment (the price split
+    # into 3, 6, 12... months) are written beside the price but aren't prices
+    saved_at = {n for at, n in found if _SAVING_BEFORE.search(window[max(0, at - 25):at])
+                or _SAVING_AFTER.match(window[at:at + 40].split("\n", 1)[0])}
+    # (the difference counts only when clearly smaller than both: 949 / 1,050 / 1,999 can't be told apart)
+    # (worked out from the numbers alone, never the first one written: that's where the product's price is)
+    first = prices[:1]
+    prices = [n for n in prices if n not in saved_at and (n in first or (
+              not any(abs(a - b - n) <= 1 for a in prices for b in prices if a > b > 2 * n)
+              and not any(a > n * 2 and any(abs(a / k - n) <= 0.5 for k in _MONTHS) for a in prices)))]
+    if len(prices) == 1:
+        price = prices[0]
+    elif len(prices) == 2 and _DISCOUNT.search(window[:found[-1][0] + 40]) and max(prices) <= min(prices) * 3:
+        price = min(prices)
+    else:
+        return None, f"{len(prices)} prices after its name" + (f" ({', '.join(f'{x:g}' for x in prices[:4])})" if prices else ""), len(prices)
+    near = window[:600].lower()
+    stock = False if any(w in near for w in OOS_WORDS) else True if _TEXT_BUY.search(near) else None
+    if stock is None:
+        # a page listing its specs first writes its buy button further down, still before related items;
+        # there only one of the two marks counts (both: a related item's, not clear)
+        rest = window.lower()
+        sold, buy = any(w in rest for w in OOS_WORDS), bool(_TEXT_BUY.search(rest))
+        stock = None if sold == buy else buy
+    return (name, price, stock), "", 1

@@ -5,9 +5,14 @@ line and size, whichever store sells it. Its page lists the offers of every stor
 
 Prices follow the same rule as everywhere on the site: an offer is listed with a price only after its own store page
 was opened and showed that price (agent.checked_only), and the page says when that was. The pages are made after each
-price list run (POST /api/cron/pages from .github/workflows/scrape-prices.yml). An offer whose check is older than
-SHOW_HOURS is no longer shown; a page left with no checked offer stays reachable (its address doesn't break) but
-tells search engines not to list it until a new check, and it's left out of the sitemap.
+price list run and every two hours in between (POST /api/cron/pages from .github/workflows/scrape-prices.yml and
+price-pages.yml), and a page opened by a shopper whose check is over RECHECK_MINUTES old is checked again first
+(refresh). An offer whose check is older than SHOW_HOURS is no longer shown; a page left with no checked offer stays
+reachable (its address doesn't break) but tells search engines not to list it until a new check, and it's left out of
+the sitemap.
+
+A product's section is what the product is (the LLM's "kind"), not the store page it was read from: a monitor read
+from a store's computers pages isn't a laptop. Laptops with another processor or memory are other products.
 """
 import asyncio
 import json
@@ -21,8 +26,11 @@ from .models import Product
 
 log = logging.getLogger("uvicorn.error")
 
-SHOW_HOURS = 26          # an offer checked longer ago than this isn't shown (the list is made twice a day)
-MAX_PAGES = 50           # products checked per run (each offer is one store page, read with no LLM call)
+SHOW_HOURS = 6           # an offer checked longer ago than this isn't shown (the pages are checked every 2 hours)
+LIST_HOURS = 40          # price list rows this recent are the products' candidates (the list is read twice a day)
+RECHECK_MINUTES = 60     # a page opened by a shopper whose last check is older is checked again before it's shown
+RECHECK_SECONDS = 12     # ... at most this long (else the last check is shown, while still within SHOW_HOURS)
+MAX_PAGES = 150          # products checked per run (each offer is one store page, read with no LLM call)
 OFFERS_PER_PAGE = 6      # offers opened per product, cheapest first, at most PER_STORE per store
 PER_STORE = 2
 BATCH = 25               # pages opened together (agent.checked_only's batch, as in deals.build)
@@ -40,7 +48,49 @@ def _size(text: str) -> str:
     return re.sub(r"(\d)\s+(gb|tb|mb|kg|l|w|hp)\b", r"\1\2", t)
 
 
-def product_key(attrs: dict) -> tuple[str, str] | None:
+# what each section's products are (words of the LLM's English "kind"); a section not here takes any kind
+KINDS = {
+    "phones": ("phone", "smartphone", "mobile", "mobile phone", "cell phone"),
+    "tvs": ("tv", "television", "smart tv", "led tv", "oled tv", "qled tv"),
+    "washers": ("washing machine", "washer", "dryer", "washer dryer"),
+    "fridges": ("refrigerator", "fridge", "freezer"),
+    "acs": ("air conditioner", "conditioner", "ac", "split ac"),
+    "laptops": ("laptop", "notebook", "macbook", "chromebook", "ultrabook"),
+    "tablets": ("tablet", "ipad"),
+    "headphones": ("headphone", "headphones", "earbuds", "earbud", "earphones", "earphone", "headset"),
+    "smartwatches": ("smartwatch", "smart watch", "watch", "smart band", "fitness band"),
+}
+_KIND_RE = {c: re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")s?\b") for c, words in KINDS.items()}
+_CPU = re.compile(r"\b(?:core\s*)?(i[3579])\b|\b(ultra\s*[3579])\b|\b(ryzen\s*[3579])\b|\b(celeron|pentium)\b"
+                  r"|\b(snapdragon\s*x(?:\s*(?:elite|plus))?)\b", re.I)
+_APPLE_CHIP = re.compile(r"\b(m[1-5])(?:\s+(pro|max))?\b", re.I)  # only in a MacBook / iMac title
+_RAM = re.compile(r"\b(\d{1,3})\s*gb\s*(?:of\s*)?(?:ram|ddr\d*x?|lpddr\d*x?|memory)\b|\bram\s*:?\s*(\d{1,3})\s*gb\b", re.I)
+RAM_IN_KEY = {"laptops"}  # sections where the same line with more memory is another product at another price
+
+
+def section(category: str, attrs: dict) -> str | None:
+    """The section a price list row belongs in: its own store section when what it is fits there, else the section
+    that fits it ("monitor" read from laptops pages fits none: no product page), its own when the kind is unknown."""
+    kind = _norm((attrs or {}).get("kind"))
+    if not kind or category not in KINDS or _KIND_RE[category].search(kind):
+        return category
+    return next((c for c, rx in _KIND_RE.items() if rx.search(kind)), None)
+
+
+def _variant(title: str, attrs: dict, category: str) -> list[str]:
+    """What tells two products of one line apart that the size doesn't: the processor ('i5', 'ryzen 7', 'm3'), and in
+    RAM_IN_KEY sections the memory ('16gb ram')."""
+    text = " ".join([title or ""] + [str(x) for x in (attrs or {}).get("specs") or []] + [str((attrs or {}).get("model") or "")])
+    out = []
+    m = _CPU.search(text) or (_APPLE_CHIP.search(text) if re.search(r"\b(macbook|imac)\b", text, re.I) else None)
+    if m:
+        out.append(re.sub(r"\s+", " ", " ".join(g.lower() for g in m.groups() if g)))
+    if category in RAM_IN_KEY and (m := _RAM.search(text)):
+        out.append(f"{m.group(1) or m.group(2)}gb ram")
+    return out
+
+
+def product_key(attrs: dict, title: str = "", category: str = "") -> tuple[str, str] | None:
     """(address, name) of the product a store title is, from what the LLM read in it; None when the title doesn't say
     enough to tell one product from another (no brand or line), or it's an accessory."""
     if not isinstance(attrs, dict) or attrs.get("accessory"):
@@ -52,11 +102,15 @@ def product_key(attrs: dict) -> tuple[str, str] | None:
         line = line[len(brand):].strip()
     if not specific(line):
         return None
-    parts = [_norm(brand), _norm(line)] + ([_size(size)] if size else [])
+    extra = [v for v in _variant(title, attrs, category)
+             if not re.search(r"\b" + re.escape(v) + r"\b", _norm(line) + " " + _size(size))]
+    parts = [_norm(brand), _norm(line)] + extra + ([_size(size)] if size else [])
     slug = re.sub(r"[^a-z0-9]+", "-", " ".join(parts)).strip("-")
     if len(slug) < 3 or not re.search(r"[a-z]", slug):  # an Arabic-only name: no clean address for it
         return None
-    name = " ".join(x for x in (brand, line, size) if x)
+    shown = [f"Core {v}" if re.fullmatch(r"i\d", v) else v.upper() if re.fullmatch(r"m\d", v)
+             else v.title().replace("Gb Ram", "GB RAM") for v in extra]
+    name = " ".join(x for x in [brand, line] + shown + [size] if x)
     return slug[:90], name[:120]
 
 
@@ -88,13 +142,14 @@ def groups(rows: list[dict]) -> list[dict]:
             attrs = json.loads(r.get("attrs") or "{}")
         except ValueError:
             continue
-        key = product_key(attrs)
+        cat = section(r.get("category") or "", attrs)
+        key = product_key(attrs, r.get("title") or "", cat) if cat is not None else None
         if not key:
             continue
         g = by.setdefault(key[0], {"slug": key[0], "names": Counter(), "category": Counter(), "rows": [],
                                    "brand": attrs.get("brand")})
         g["names"][key[1]] += 1
-        g["category"][r.get("category") or ""] += 1
+        g["category"][cat] += 1
         g["rows"].append(r)
     out = []
     for g in by.values():
@@ -119,7 +174,7 @@ async def build(limit: int = MAX_PAGES) -> dict:
     """Opens the offers of the top products on their store pages and saves each product's page with the offers whose
     page showed a price just now."""
     mk = market.current().code
-    rows = await asyncio.to_thread(db.catalog_since, mk, time.time() - SHOW_HOURS * 3600)
+    rows = await asyncio.to_thread(db.catalog_since, mk, time.time() - LIST_HOURS * 3600)
     todo = groups(rows)[:limit]
     picks, owner = [], {}
     for g in todo:
@@ -129,15 +184,14 @@ async def build(limit: int = MAX_PAGES) -> dict:
                                  image=r["image"] or None, old_price=r.get("old_price"), trusted=True, trust_score=100))
     shown, gone = [], 0
     for i in range(0, len(picks), BATCH):  # a few at a time: each batch gets the agent's full time to check its pages
-        got = await agent.checked_only(picks[i:i + BATCH], patient=True, use_llm=False)
+        got = await agent.checked_only(picks[i:i + BATCH], patient=True, use_llm=False, take_moved=True)
         shown += got[0]
         gone += got[2]
     now = time.time()
     checked: dict[str, list[dict]] = {}
     for p in shown:
-        checked.setdefault(owner[p.url], []).append(
-            {"title": p.title, "store": p.store, "url": p.url, "price": p.price, "old_price": p.old_price,
-             "image": p.image or "", "checked_at": now})
+        checked.setdefault(owner[p.url], []).append(_offer(p, now))
+    tried, ok = Counter(p.store for p in picks), Counter(p.store for p in shown)
     made = 0
     for g in todo:
         offers = sorted(checked.get(g["slug"], []), key=lambda o: o["price"])
@@ -146,7 +200,49 @@ async def build(limit: int = MAX_PAGES) -> dict:
         made += bool(offers)
     log.info("product pages: %d of %d products with checked offers (%d offers, %d sold out)",
              made, len(todo), len(shown), gone)
-    return {"products": len(todo), "with_offers": made, "offers": len(shown), "sold_out": gone, "candidates": len(picks)}
+    return {"products": len(todo), "with_offers": made, "offers": len(shown), "sold_out": gone, "candidates": len(picks),
+            "by_store": {st: f"{ok[st]}/{n}" for st, n in tried.most_common()}}
+
+
+def _offer(p: Product, now: float) -> dict:
+    return {"title": p.title, "store": p.store, "url": p.url, "price": p.price, "old_price": p.old_price,
+            "image": p.image or "", "checked_at": now}
+
+
+_rechecking: set[str] = set()
+_recheck_sem = asyncio.Semaphore(2)  # a few at a time (search engines open many pages): the others show the last check
+
+
+async def refresh(page: dict) -> dict:
+    """A page a shopper (or a search engine) opened: when its last check is over RECHECK_MINUTES old, its offers are
+    opened on their store pages again (no LLM call) and the page shows what they say now: the new price, sold-out
+    offers gone. When that can't be done now, the last check is shown (while within SHOW_HOURS)."""
+    now = time.time()
+    offers = page.get("offers") or []
+    last = max((o.get("checked_at") or 0 for o in offers), default=0)
+    if not offers or now - last < RECHECK_MINUTES * 60 or page["slug"] in _rechecking or _recheck_sem.locked():
+        return page
+    _rechecking.add(page["slug"])
+    try:
+        async with _recheck_sem:
+            picks = [Product(store=o["store"], title=o["title"], price=o["price"], url=o["url"],
+                             image=o.get("image") or None, old_price=o.get("old_price"), trusted=True, trust_score=100)
+                     for o in offers]
+            try:
+                shown, _, _ = await asyncio.wait_for(
+                    agent.checked_only(picks, quick=True, use_llm=False, take_moved=True), RECHECK_SECONDS)
+            except Exception as e:  # (a timeout too) the store pages didn't answer in time: the last check
+                log.info("product page %s: check again failed: %s", page["slug"], e)
+                return page
+            now = time.time()
+            fresh = sorted((_offer(p, now) for p in shown if p.verified), key=lambda o: o["price"])
+            if not fresh:
+                return page  # nothing confirmed now (pages didn't open): the last check stays until it's too old
+            await asyncio.to_thread(db.save_product_page, page["slug"], market.current().code, page["name"],
+                                    page["category"], page.get("brand") or "", page.get("urls") or [], fresh, now)
+            return {**page, "offers": fresh, "checked_at": now}
+    finally:
+        _rechecking.discard(page["slug"])
 
 
 def fresh_offers(page: dict, now: float | None = None) -> list[dict]:
@@ -162,7 +258,19 @@ def get(slug: str) -> dict | None:
 def listed() -> list[dict]:
     """Every product page with an offer checked recently enough to show (the sitemap and the /p list)."""
     since = time.time() - SHOW_HOURS * 3600
-    return [p for p in db.product_pages(market.current().code, since) if fresh_offers(p) and specific(_named_line(p))]
+    return [p for p in db.product_pages(market.current().code, since)
+            if fresh_offers(p) and specific(_named_line(p)) and p["category"] in _sections_ok(p)]
+
+
+def _sections_ok(page: dict) -> set[str]:
+    """Pages saved before sections followed what the product is: a page named like a monitor isn't listed under
+    laptops (its next check moves or drops it)."""
+    cat = page.get("category") or ""
+    if cat not in KINDS:
+        return {cat}
+    names = " ".join([page.get("name") or ""] + [o.get("title") or "" for o in page.get("offers") or []][:3]).lower()
+    other = re.search(r"\b(monitor|projector|printer|keyboard|mouse|router|speaker|case|cover|charger)s?\b", names)
+    return set() if other and not _KIND_RE[cat].search(names) else {cat}
 
 
 def category_name(key: str) -> str:
