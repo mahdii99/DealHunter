@@ -13,6 +13,7 @@ after each price list run (.github/workflows/scrape-prices.yml) and stops being 
 import asyncio
 import json
 import logging
+import math
 import re
 import time
 
@@ -26,6 +27,9 @@ MAX_AGE_HOURS = 14          # an older list isn't shown (prices move)
 HISTORY_DAYS = 30
 MIN_DROP = 5                # % below the lowest price seen before today, to count as a real drop
 MIN_STORE_DISCOUNT = 15     # % off the store's own old price, for the store-discount part
+BIG_SAVING = 1000           # EGP: a phone or TV 1,000 pounds cheaper is a deal to a shopper even at 8% off
+BIG_SAVING_PCT = 8
+UNPROVEN_MAX = 50           # % off a store's "before" price that our own history must back (100,000 -> 29,999)
 CHECK = 800                 # candidates opened per run (each one is a store page, read with no LLM call: ~1 s each)
 BATCH = 25                  # opened together (agent.checked_only checks at most VERIFY_MAX pages per call)
 PER_STORE_BATCH = 4         # pages of one store in a batch (2 open at a time per site): each one gets its full time
@@ -55,7 +59,7 @@ def candidates(now: float | None = None) -> list[dict]:
         trail = [[round(p["seen_at"]), p["price"]] for p in points]  # for the card's small chart
         if drop >= MIN_DROP and drop <= 70:
             out.append({**r, "kind": "drop", "was": low, "pct": drop, "hist": trail})
-        elif MIN_STORE_DISCOUNT <= off <= 70 and not (judged and judged["kind"] == "fake"):
+        elif off and _store_deal(r["price"], r["old_price"], judged):
             # a "before" price this page never asked in 30 days is no deal (stores inflate it)
             out.append({**r, "kind": "store", "was": r["old_price"], "pct": off, "hist": trail,
                         "real": bool(judged and judged["kind"] == "real")})
@@ -80,6 +84,18 @@ def candidates(now: float | None = None) -> list[dict]:
         per_store[d["store"]] = per_store.get(d["store"], 0) + 1
         picked.append(d)
     return sorted(picked, key=best)
+
+
+def _store_deal(price: float, old: float, judged: dict | None) -> bool:
+    """A store's own discount worth listing: 15% off, or 8% off when that is 1,000 pounds or more (big-ticket things
+    rarely go 15% off, and 1,500 pounds off a phone draws shoppers). Never one our history calls fake, and a very big
+    one (over 50%: "100,000 -> 29,999") only when our own history saw the page ask about that "before" price."""
+    off = round((old - price) / old * 100)
+    if judged and judged["kind"] == "fake":
+        return False
+    if not (off >= MIN_STORE_DISCOUNT or (off >= BIG_SAVING_PCT and old - price >= BIG_SAVING)) or off > 70:
+        return False
+    return off <= UNPROVEN_MAX or bool(judged and judged["high"] >= old * 0.9)
 
 
 def fair_share(found: list[dict]) -> list[dict]:
@@ -108,13 +124,34 @@ def _accessories_apart(rows: list[dict]) -> list[dict]:
         if not conf.get("broad") and not conf.get("mixed"):  # one kind of product at one kind of price
             by_cat.setdefault(r["category"], []).append(r["price"])
     mid = {c: sorted(v)[len(v) // 2] for c, v in by_cat.items() if len(v) >= 10}
-    return [{**r, "category": ACCESSORY} if r["category"] in mid and r["price"] < mid[r["category"]] * ACCESSORY_SHARE
-            else r for r in rows]
+    out = []
+    for r in rows:
+        if r["category"] in mid and r["price"] < mid[r["category"]] * ACCESSORY_SHARE:
+            r = {**r, "category": ACCESSORY}
+        elif catalog.CATEGORIES.get(r["category"], {}).get("broad"):
+            # a water heater read from a store's "home" offers is shown with the water heaters: a shopper who picks
+            # "سخانات" expects every heater deal there. Only when the title names one kind of product, and not at a
+            # price far under that kind's usual one (a TV remote names "TV" too)
+            kinds = query.kinds_in(r.get("title") or "")
+            home = KIND_CATEGORY.get(next(iter(kinds))) if len(kinds) == 1 else None
+            if home and home in mid and r["price"] >= mid[home] * ACCESSORY_SHARE:
+                r = {**r, "category": home}
+        out.append(r)
+    return out
+
+
+# the kinds of products (query.KIND_WORDS) that have their own category on the deals page
+KIND_CATEGORY = {"tv": "tvs", "refrigerator": "fridges", "washing machine": "washers", "air conditioner": "acs",
+                 "microwave": "microwaves", "water heater": "heaters", "cooker": "cookers", "vacuum": "vacuums",
+                 "air fryer": "airfryers", "tablet": "tablets", "phone": "phones", "laptop": "laptops",
+                 "earbuds": "headphones", "watch": "smartwatches", "perfume": "perfumes"}
 
 
 async def build() -> dict:
     """Opens the best candidates on their store pages and keeps those still at (or under) that price."""
-    found = fair_share(await asyncio.to_thread(candidates))[:CHECK]  # the database: off the event loop
+    # the candidates in the page's order (every category in turn, phones first): ordered by % alone, the 800 checks
+    # went to fashion and beauty and not one phone was checked (live 2026-11-28 night: 0 phones, 86 fashion)
+    found = shopper_order(await asyncio.to_thread(candidates))[:CHECK]  # the database: off the event loop
     # no picture given: the product page opened for the check gives its own (a list page's can be broken or old)
     picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in found]
@@ -152,12 +189,12 @@ async def build() -> dict:
             continue
         was = d["was"]
         about = _attrs(d)
-        deals.append({"title": p.title, "store": p.store, "url": p.url, "image": _secure(p.image or d["image"]),
+        deals.append({"title": tidy_title(p.title), "store": p.store, "url": p.url, "image": _secure(p.image or d["image"]),
                       "price": p.price, "was": was, "pct": round((was - p.price) / was * 100), "kind": d["kind"],
                       "category": d["category"], "checked_at": p.checked_at, "hist": d.get("hist") or [],
                       "real": d["kind"] == "drop" or bool(d.get("real")),
                       "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
-    deals.sort(key=lambda d: (d["kind"] != "drop", -d["pct"]))
+    deals = shopper_order(one_per_product(deals))
     payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
                "unchecked": len(unchecked), "by_store": _by_store(found, deals, unchecked)}
     await asyncio.to_thread(db.save_search, db.cache_key(KEY, market.current().code), market.current().code, payload)
@@ -184,9 +221,126 @@ def _secure(image: str | None) -> str | None:
 
 
 def current() -> dict:
-    """The latest checked list, if it's recent enough to show."""
+    """The latest checked list, if it's recent enough to show (in the shopper's order: a list made before that
+    order existed is put in it too)."""
     got = db.cached_search(db.cache_key(KEY, market.current().code), MAX_AGE_HOURS * 3600)
-    return got or {"checked_at": None, "deals": []}
+    if not got:
+        return {"checked_at": None, "deals": []}
+    rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in got.get("deals") or [] if _believable(d)]
+    return {**got, "deals": shopper_order(one_per_product(rows))}
+
+
+def _believable(d: dict) -> bool:
+    """A listed deal still passes today's rule (a list made before it is filtered too): a store's "before" price
+    over 50% above today's must be one our history saw the page ask."""
+    if d.get("kind") != "store" or (d.get("pct") or 0) <= UNPROVEN_MAX:
+        return True
+    seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+    return bool(seen) and max(seen) >= (d.get("was") or 0) * 0.9
+
+
+# What a shopper sees first. Sorting by the biggest % put a 609-pound baby cardigan, a 22-pound pencil and batteries
+# at the top, and the phones far down (live 2026-11-28). Shoppers come for phones, TVs and appliances first (our
+# market report), and judge a deal by what it saves them too. So the page goes through the categories in their
+# order (catalog.CATEGORIES: phones, TVs, washers, fridges, ACs, laptops..., then beauty, then the broad sections),
+# one deal of each in turn, each category's best first; deals that save under MIN_SAVING pounds come after all those.
+MIN_SAVING = 100
+
+
+_CATEGORY_KIND = {c: k for k, c in KIND_CATEGORY.items()}
+
+
+def _value(d: dict) -> float:
+    """How good a deal is inside its category: the % off, weighed by the pounds it saves; our own history's proof
+    (a real drop) counts more than a store's word. In a category of one kind, a product that names another kind
+    (a subwoofer or a TV remote among the TVs, a washer bag among the washers) comes after its real products."""
+    save = max(0.0, (d.get("was") or 0) - (d.get("price") or 0))
+    proof = 1.25 if d.get("kind") == "drop" or d.get("real") else 1.0
+    value = (d.get("pct") or 0) * math.log10(save + 10) * proof
+    own = _CATEGORY_KIND.get(d.get("category") or "")
+    if own:
+        named = query.kinds_in(d.get("title") or "")
+        if own in named:
+            value *= 1.5
+        elif named:
+            value *= 0.3
+    return value
+
+
+def shopper_order(rows: list[dict]) -> list[dict]:
+    order = {c: i for i, c in enumerate(catalog.CATEGORIES)}
+    out = []
+    for worth in (True, False):
+        by_cat: dict[str, list[dict]] = {}
+        for d in rows:
+            if ((d.get("was") or 0) - (d.get("price") or 0) >= MIN_SAVING) == worth:
+                by_cat.setdefault(d.get("category") or "", []).append(d)
+        # each category's best first, its stores in turn (Amazon's many drops don't hide a smaller store's)
+        queues = [fair_share(sorted(by_cat[c], key=_value, reverse=True))
+                  for c in sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))]
+        while queues:
+            out += [q.pop(0) for q in queues]
+            queues = [q for q in queues if q]
+    return out
+
+
+_COLORS = {"black", "white", "silver", "gold", "golden", "blue", "red", "green", "grey", "gray", "pink", "purple",
+           "violet", "rose", "orange", "yellow", "brown", "beige", "navy", "teal", "mint", "cream", "lavender",
+           "titanium", "graphite", "midnight", "starlight", "twilight", "sleek", "dark", "light", "lt", "sky",
+           "ocean", "space", "jet", "pearl", "coral", "olive", "burgundy", "aqua", "lime", "ice", "glacier",
+           "اسود", "ابيض", "فضي", "ذهبي", "ازرق", "احمر", "اخضر", "رمادي", "وردي", "بنفسجي", "بني", "بيج"}
+_SIZE = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|inch|in|l|liter|litre|kg|g|ml|w|kw|hp|mah|ft|cm|mm)$")
+
+
+def _words(title: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9\u0600-\u06ff]+", query._folded(title).replace("'", ""))) - _COLORS
+
+
+def one_per_product(rows: list[dict]) -> list[dict]:
+    """One card per product of a store: the same phone in gold and in black at one price ("Infinix Smart 10 ...
+    TWILIGHT Gold" / "... Sleek Black"), or the same product read from two of the store's sections, is one deal.
+    Same store, same price, titles the same but for colour words and a few letters of a colour code; a size or
+    storage word that differs (128GB / 256GB, 50 / 80 liter) keeps both."""
+    kept: list[dict] = []
+    groups: dict[tuple, list[set[str]]] = {}
+    for d in rows:
+        words = _words(d.get("title") or "")
+        key = (d.get("store"), round(float(d.get("price") or 0)))
+        twin = False
+        for other in groups.get(key, []):
+            differ = words ^ other
+            if any(w.isdigit() or _SIZE.fullmatch(w) for w in differ):
+                continue
+            if not differ or len(words & other) / max(1, len(words | other)) >= 0.8:
+                twin = True
+                break
+        if twin:
+            continue
+        groups.setdefault(key, []).append(words)
+        kept.append(d)
+    return kept
+
+
+def tidy_title(title: str) -> str:
+    """A store page's name with the brand written twice ("Eveready Eveready Black C Batteries"), or once whole and
+    once cut ("L'Oreal Paris eal Paris Infaillible ..."): the brand once. Spaces before commas closed up."""
+    words = " ".join((title or "").split()).split(" ")
+    for n in (3, 2, 1):  # "X Y X Y rest" -> "X Y rest"
+        if len(words) > 2 * n and [w.lower() for w in words[:n]] == [w.lower() for w in words[n:2 * n]]:
+            words = words[:n] + words[2 * n:]
+            break
+    for n in (3, 2, 1):  # "L'Oreal Paris eal Paris" -> "L'Oreal Paris"
+        head = words[:n]
+        for k in range(2, n + 1):
+            frag = words[n:n + k]
+            if (len(frag) == k and frag[1:] == head[n - k + 1:] and len(frag[0]) >= 2
+                    and head[n - k].lower() != frag[0].lower() and head[n - k].lower().endswith(frag[0].lower())):
+                words = head + words[n + k:]
+                break
+        else:
+            continue
+        break
+    return re.sub(r"\s+,", ",", " ".join(words)).strip()
 
 
 def category_name(key: str) -> str:

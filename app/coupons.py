@@ -5,6 +5,10 @@ for their partners to publish, and the network pays the partner when a shopper u
 here only when it comes from:
   - Admitad's coupon feed for our website (ADMITAD_CLIENT_ID / ADMITAD_CLIENT_SECRET / ADMITAD_WEBSITE_ID, all from
     the Admitad account; read after each price run by .github/workflows/scrape-prices.yml), or
+  - the store's own site: a code the store itself shows shoppers on its home page or its own "promo codes" page
+    ("Free shipping on your first order, use code FIRST"), read after each price run. Each run reads the pages again
+    and keeps only what they still show, so a code the store took down is gone by the next run, and one not seen
+    for STORE_CODE_HOURS is never shown, or
   - the owner, from /admin: a code a network gave us (ArabClicks / Boostiny send theirs by dashboard or email) or one
     the store itself publishes on its own site. The owner writes where it came from, and the page shows it.
 Codes copied from other coupon sites are never added: we can't know they work, and they aren't ours to give.
@@ -12,15 +16,17 @@ An expired code is never shown.
 """
 import asyncio
 import base64
+import html as htmllib
 import logging
 import os
+import re
 import time
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from . import affiliate, db, market
+from . import affiliate, db, fetchers, market
 
 log = logging.getLogger("uvicorn.error")
 
@@ -28,7 +34,10 @@ ADMITAD = "https://api.admitad.com"
 FEED_SOURCE = "admitad"
 NO_CODE = {"", "not required", "not needed", "no code", "none"}
 STORE_NAMES = {"amazon.eg": "أمازون", "noon.com": "نون", "jumia.com.eg": "جوميا", "btech.com": "بي تك",
-               "2b.com.eg": "2B", "shein.com": "شي إن", "namshi.com": "نمشي", "carrefouregypt.com": "كارفور"}
+               "2b.com.eg": "2B", "shein.com": "شي إن", "namshi.com": "نمشي", "carrefouregypt.com": "كارفور",
+               "kimostore.net": "كيمو ستور", "compumarts.com": "كمبيومارتس", "cairosales.com": "كايرو سيلز",
+               "dreamstores-eg.com": "دريم ستورز", "tradelinestores.com": "تريدلاين", "sourcebeauty.com": "سورس بيوتي",
+               "bloompharmacy.com": "بلوم فارمسي"}
 
 
 def store_name(domain: str) -> str:
@@ -108,17 +117,146 @@ async def read_admitad(client: httpx.AsyncClient | None = None) -> list[dict] | 
 
 
 async def refresh() -> dict:
-    """Reads the networks' feeds again (the cron job). The owner's own codes stay as they are."""
+    """Reads the networks' feeds and the stores' own pages again (the cron job). The owner's own codes stay as
+    they are."""
+    mk = market.current().code
+    sites = await read_store_sites()
+    for dom, codes in sites.items():  # what a store's pages no longer show is gone
+        await asyncio.to_thread(db.replace_feed_coupons, mk, SITE_SOURCE + dom, codes)
+    report: dict = {"store_sites": {d: len(c) for d, c in sites.items()}}
     got = await read_admitad()
     if got is None:
-        return {"admitad": "off" if not os.getenv("ADMITAD_WEBSITE_ID") else "failed"}
-    await asyncio.to_thread(db.replace_feed_coupons, market.current().code, FEED_SOURCE, got)
-    return {"admitad": len(got)}
+        return report | {"admitad": "off" if not os.getenv("ADMITAD_WEBSITE_ID") else "failed"}
+    await asyncio.to_thread(db.replace_feed_coupons, mk, FEED_SOURCE, got)
+    return report | {"admitad": len(got)}
+
+
+# The stores whose own pages we read for the codes they publish: the stores of our price list (app/catalog.py).
+STORE_HOMES = ["https://btech.com/en/", "https://kimostore.net/", "https://www.compumarts.com/",
+               "https://cairosales.com/en/", "https://dreamstores-eg.com/", "https://tradelinestores.com/",
+               "https://sourcebeauty.com/", "https://bloompharmacy.com/", "https://www.jumia.com.eg/",
+               "https://www.amazon.eg/"]
+SITE_SOURCE = "site:"       # + the store's domain
+STORE_CODE_HOURS = 30       # a code is shown this long after its page last showed it (runs are twice a day)
+_PROMO_LINK = re.compile(r"""<a\b[^>]*href=["']([^"'#]+)["'][^>]*>(.{0,200}?)</a>""", re.I | re.S)
+_PROMO_WORDS = re.compile(r"promo|coupon|voucher|discount code|كوبون|كوبونات|اكواد|أكواد|كود خصم|قسيم", re.I)
+# a code the page names: "Use Code: FIRST", "promo code SAVE10", "كود الخصم: BF25"
+_CODE_TEXT = re.compile(r"(?i:(?:promo|discount|coupon|voucher)\s*code|use\s*code|apply\s*code|code|كود(?:\s*الخصم)?|"
+                        r"كوبون|الكود)\s*[:：\-]?\s*[\"'“«]?([A-Z][A-Z0-9]{2,19}|[0-9]+[A-Z][A-Z0-9]{1,18})\b(?![a-z])")
+_COPY_BUTTON = re.compile(r"""data-(?:code|coupon|discount-code|clipboard-text)=["']([A-Za-z0-9_-]{3,20})["']""", re.I)
+_NOT_CODES = {"CODE", "HERE", "NOW", "SHOP", "COPY", "COPIED", "APPLY", "EGP", "USD", "OFF", "FREE", "THE", "AND",
+              "FOR", "NEW", "SALE", "VAT", "SKU", "PROMO", "COUPON", "VOUCHER", "LE", "QR", "OTP", "PIN", "SMS"}
+_BOUNDARY = re.compile(r"[.!?|•\n]|Copied to clipboard|تم النسخ")
+
+
+def _visible(page: str) -> str:
+    page = re.sub(r"<(script|style|noscript|template)\b[^>]*>.*?</\1>", " ", page, flags=re.S | re.I)
+    page = re.sub(r"<(br|p|div|li|h\d|section|button|a)\b[^>]*>", "\n", page, flags=re.I)
+    return htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
+
+
+_OFFER = re.compile(r"%|\boff\b|free|discount|save|saving|cashback|gift|egp|pounds?\b|خصم|شحن|مجان|وفر|هدية|جنيه|ج\.م",
+                    re.I)
+_NOT_PROMO = re.compile(r"(?i)(product|item|model|zip|postal|verification|country|area|sku|qr|otp|security|"
+                        r"reference|order)\s*$")
+
+
+def _offer_text(text: str, start: int, end: int) -> str:
+    """What the code gives, in the store's words: the sentence around it ("Free Shipping on your First Order").
+    Empty when those words don't say any discount, free shipping or gift (then it's no promo code)."""
+    said = ""
+    pieces = [p for p in _BOUNDARY.split(text[max(0, start - 240):start]) if p.strip()]
+    for piece in reversed(pieces[-3:]):
+        piece = " ".join(piece.split())
+        piece = re.sub(r"(?i)\s*\b(?:using|with|use|apply|enter)?\s*(?:a|the)?\s*(?:promo|discount|coupon)?\s*(?:code)?\s*[:：]?$",
+                       "", piece)
+        piece = re.sub(r"\s*(?:استخدم|باستخدام|بكود|كود|ب)?\s*$", "", piece).strip(" :-–,")
+        if len(piece) >= 8:
+            said = piece
+            break
+    if not _OFFER.search(said):  # "Use Code: FIRST" alone: the words after it may say what it does
+        said = " ".join(_BOUNDARY.split(text[end:end + 160])[0].split()).strip(" :-–,")
+    return said[:160] if _OFFER.search(said) else ""
+
+
+def codes_on_page(page: str, url: str, now: float | None = None) -> list[dict]:
+    """The promo codes a store's own page shows shoppers, with what each gives. A code must be written in capitals
+    or digits right after "code"/"كود" (or be the page's own copy-the-code button); a page that only says "use a
+    promo code at checkout" has none."""
+    now = now or time.time()
+    store = domain_of(url)
+    text = _visible(page)
+    found: dict[str, str] = {}
+    for m in _CODE_TEXT.finditer(text):
+        code = m.group(1)
+        if code.upper() in _NOT_CODES or code in found or _NOT_PROMO.search(text[max(0, m.start() - 20):m.start()]):
+            continue
+        if said := _offer_text(text, m.start(), m.end()):
+            found[code] = said
+    for m in _COPY_BUTTON.finditer(page):  # a "copy code" button: its code is in the page, its words around it
+        code = m.group(1).upper()
+        if code in found or code in _NOT_CODES or not re.search(r"[A-Z]", code):
+            continue
+        at = text.find(m.group(1))
+        if at >= 0 and (said := _offer_text(text, at, at + len(code))):
+            found[code] = said
+    return [{"store": store, "code": code, "title": said, "link": url, "expires_at": now + STORE_CODE_HOURS * 3600,
+             "ext_id": code} for code, said in found.items()]
+
+
+def promo_pages(page: str, url: str) -> list[str]:
+    """The store's own "promo codes" pages its home page links to (same site), at most two."""
+    host = domain_of(url)
+    out = []
+    for href, label in _PROMO_LINK.findall(page):
+        if not _PROMO_WORDS.search(_visible(label)) and not _PROMO_WORDS.search(href):
+            continue
+        link = urljoin(url, htmllib.unescape(href))
+        if domain_of(link) == host and link.startswith("https://") and link not in out and link.rstrip("/") != url.rstrip("/"):
+            out.append(link)
+    return out[:2]
+
+
+async def read_store_sites(client: httpx.AsyncClient | None = None) -> dict[str, list[dict]]:
+    """Each store's codes from its own home page and promo pages: {domain: codes}. A store whose page didn't open
+    isn't in it (its codes from the last run stay until they're STORE_CODE_HOURS old)."""
+    from .catalog import BOT_HEADERS
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=25)
+    out: dict[str, list[dict]] = {}
+
+    async def get(url: str) -> str | None:
+        try:
+            if not await fetchers.robots_allows(client, url):
+                return None
+            r = await client.get(url, headers=BOT_HEADERS, follow_redirects=True, timeout=25)
+            return r.text if r.status_code == 200 else None
+        except httpx.HTTPError:
+            return None
+
+    async def one(home: str):
+        page = await get(home)
+        if page is None:
+            return
+        got = await asyncio.to_thread(codes_on_page, page, home)
+        for extra in promo_pages(page, home):
+            if (more := await get(extra)) is not None:
+                got += [c for c in await asyncio.to_thread(codes_on_page, more, extra)
+                        if c["code"] not in {g["code"] for g in got}]
+        out[domain_of(home)] = got
+    try:
+        await asyncio.gather(*(one(h) for h in STORE_HOMES))
+    finally:
+        if own:
+            await client.aclose()
+    return out
 
 
 def source_label(source: str) -> str:
     if source == FEED_SOURCE:
         return "من شبكة Admitad الرسمية للمتجر"
+    if source.startswith(SITE_SOURCE):
+        return "من موقع المتجر نفسه (بنراجعه مرتين في اليوم)"
     where = source.partition(":")[2].strip()
     return f"من {where}" if where else "من المتجر"
 

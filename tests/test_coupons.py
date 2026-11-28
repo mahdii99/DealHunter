@@ -94,8 +94,11 @@ def test_admitad_feed_replaces_its_own_codes_and_skips_unusable_ones(monkeypatch
     assert codes["NOON15"]["link"] == "https://ad.admitad.com/g/1/" and "Admitad" in codes["NOON15"]["from"]
 
 
-def test_the_feed_is_off_without_keys():
-    assert asyncio.run(coupons.refresh()) == {"admitad": "off"}
+def test_the_feed_is_off_without_keys(monkeypatch):
+    async def no_sites(client=None):
+        return {}
+    monkeypatch.setattr(coupons, "read_store_sites", no_sites)
+    assert asyncio.run(coupons.refresh()) == {"store_sites": {}, "admitad": "off"}
 
 
 def test_deals_page_has_store_and_category_filters_and_a_verified_badge(monkeypatch):
@@ -109,3 +112,45 @@ def test_deals_page_has_store_and_category_filters_and_a_verified_badge(monkeypa
     assert 'id="store"' in page and 'value="amazon.eg"' in page and 'value="jumia.com.eg"' in page
     assert 'data-f="cat"' in page and "-25%" in page and "السعر متأكد منه" in page
     assert 'href="/coupons"' in page
+
+
+STORE_HOME = ('<div><h3>Free Shipping on your First Order using a promo code</h3><div>Copied to clipboard!</div>'
+              '<button data-code="FIRST">Use Code: FIRST</button></div><p>Use a promo code at checkout.</p>'
+              '<p>Black Friday: 10% off laptops with code BF10. Ends Sunday</p><p>خصم 15% على الموبايلات بكود: MOB15</p>'
+              '<p>Product code: AB12 colour</p><p>Enter the code sent to your phone</p>'
+              '<a href="/pages/promo-codes">Promo Codes</a><a href="https://other.com/coupons">x</a>')
+
+
+def test_codes_a_store_shows_on_its_own_page_are_read_with_what_they_give():
+    got = {c["code"]: c["title"] for c in coupons.codes_on_page(STORE_HOME, "https://kimostore.net/")}
+    assert got == {"FIRST": "Free Shipping on your First Order", "BF10": "Black Friday: 10% off laptops",
+                   "MOB15": "خصم 15% على الموبايلات"}
+    assert coupons.promo_pages(STORE_HOME, "https://kimostore.net/") == ["https://kimostore.net/pages/promo-codes"]
+    assert coupons.codes_on_page("<p>Use a promo code at checkout to save</p>", "https://kimostore.net/") == []
+
+
+def test_store_codes_are_replaced_each_run_and_shown_with_their_source(monkeypatch):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.url.host == "kimostore.net" and request.url.path == "/":
+            return httpx.Response(200, text=STORE_HOME)
+        if request.url.path == "/pages/promo-codes":
+            return httpx.Response(200, text="<p>Get EGP 200 off with code SAVE200</p>")
+        return httpx.Response(403)
+    from app import fetchers
+    monkeypatch.setattr(fetchers, "_ROBOTS", {})
+    monkeypatch.setattr(coupons, "STORE_HOMES", ["https://kimostore.net/", "https://www.jumia.com.eg/"])
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    got = asyncio.run(coupons.read_store_sites(client))
+    assert set(got) == {"kimostore.net"} and {c["code"] for c in got["kimostore.net"]} == {"FIRST", "BF10", "MOB15", "SAVE200"}
+
+    async def sites(client=None):
+        return {"kimostore.net": [c for c in got["kimostore.net"] if c["code"] == "FIRST"]}
+    monkeypatch.setattr(coupons, "read_store_sites", sites)
+    db.replace_feed_coupons("EG", "site:kimostore.net", got["kimostore.net"])
+    asyncio.run(coupons.refresh())  # the next run: the store took three codes down
+    shown = coupons.current()
+    assert [c["code"] for c in shown] == ["FIRST"] and "موقع المتجر نفسه" in shown[0]["from"]
+    assert shown[0]["store_name"] == "كيمو ستور"
+    assert "FIRST" in TestClient(main.app).get("/coupons").text
