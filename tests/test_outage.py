@@ -173,3 +173,24 @@ def test_every_model_resting_keeps_to_the_budget(monkeypatch):
     assert (out["min_price"], out["max_price"]) == (10500, 17250)
     assert "10,500" in out["summary"] and "كاميرته حلوة" in out["summary"]
     assert out["no_llm_funnel"]["out_of_budget"] == 1
+
+
+def test_a_need_shows_several_models_not_ten_colors_of_one():
+    """Live 2026-11-28: "موبايل كاميرته حلوة في حدود 15 ألف" showed ten Galaxy A16 (colors and stores) and nothing
+    else, though the planner suggested the A36 and the Redmi Note 14 too."""
+    plan = {"need_based": True, "suggested_products": ["Samsung Galaxy A36 5G (50MP camera AMOLED)",
+                                                       "Samsung Galaxy A16 (AMOLED display)",
+                                                       "Xiaomi Redmi Note 14 (AMOLED camera)"]}
+    P = lambda store, title, price: agent.Product(store, title, price, f"https://{store}.com/{price}/{len(title)}")
+    a16 = [P("jumia", f"Samsung Galaxy A16 Dual SIM 4G 128GB/4GB - {c}", 10599 + i, ) for i, c in
+           enumerate(["Light Green", "Grey", "Black", "Blue", "Gold", "Silver"])]
+    others = [P("btech", "Samsung Galaxy A36 5G 256GB 8GB", 16999), P("amazon", "Xiaomi Redmi Note 14 256GB", 12999)]
+    assert agent._suggested("Samsung Galaxy A36 5G 256GB 8GB", plan)  # the spec in brackets isn't in titles
+    shown = agent._shown_varied(agent._ordered(a16 + others), plan)
+    assert [p.price for p in shown] == [10599, 10600, 12999, 16999]  # cheapest first, two of each model
+    judged = agent._candidates(a16 * 3 + others, plan)
+    assert {p.price for p in others} <= {p.price for p in judged}
+    # one exact model asked for: every color and store stays
+    assert len(agent._shown_varied(a16, {"need_based": False})) == 6
+    # a need where only one model was found: all its offers stay (one result is worse)
+    assert len(agent._shown_varied(a16, plan)) == 6
