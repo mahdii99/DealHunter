@@ -1700,6 +1700,13 @@ var t;qi.addEventListener('input',function(){clearTimeout(t);t=setTimeout(render
 </script>"""
 
 
+WA_ICON = ('<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 '
+           '10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8'
+           '-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.3-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4'
+           '-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2c0 1.3.9 2.5 1.1 2.7.1.2 1.8 2.8 4.4 3.9 1.6.7 2.3.8 3.1.6.5-.1 1.5-.6 '
+           '1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.5-.3Z"/></svg>')
+
+
 # "تابع السعر" on a product page: the same follow as on a search result (POST /api/watches); a visitor signs in with
 # Google first, right here
 FOLLOW_JS = """<p class="fmsg" id="fmsg" role="status" hidden></p><div id="gbtn"></div><script>
@@ -1761,7 +1768,14 @@ def _deals_html(got: dict, site: str) -> str:
         good = bool(d.get("real") or d["kind"] == "drop")
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
-                f'data-o="{d["was"]:.0f}">📈 تاريخ السعر</button>')
+                f'data-o="{d["was"]:.0f}" data-s="{e(d["store"])}" data-img="{e(d.get("image") or "")}">'
+                f'📈 تاريخ السعر</button>')
+        # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
+        words = " ".join(d["title"].split()[:5])
+        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} بدل {_money(d["was"])} (-{d["pct"]}%) في {stores[dom]}\n'
+               f'{site}/deals?q={quote(words)}')
+        hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/?text={quote(msg)}" target="_blank" '
+                f'rel="noopener" aria-label="ابعته لحد على واتساب" title="ابعته على واتساب">{WA_ICON}</a></div>')
         cards.append(
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
@@ -1797,7 +1811,9 @@ def _deals_html(got: dict, site: str) -> str:
                  '<span class="count" aria-live="polite"><span id="count"></span> '
                  '<button type="button" class="reset" hidden>امسح</button></span></div></div>'
                  '<dialog id="hs" aria-labelledby="hst"><div class="hsh"><b id="hst">تاريخ السعر</b>'
-                 '<button type="button" class="x" aria-label="اقفل">✕</button></div><div id="hsb"></div></dialog>')
+                 '<button type="button" class="x" aria-label="اقفل">✕</button></div><div id="hsb"></div>'
+                 '<button type="button" class="follow" id="hfollow" hidden>🔔 <span>نبّهني لما السعر ينزل</span></button>'
+                 + FOLLOW_JS + '</dialog>')
     stamp = (f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
              'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>' if when else "")
     return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة بخصم حقيقي | Easy Found")
@@ -1908,7 +1924,10 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 .why.real{color:var(--ok);background:var(--soft);font-weight:600}
 @media (prefers-color-scheme:dark){.why.real{color:#34D399}}
 .hbtn{margin-top:6px;border:1px solid var(--border);background:none;color:var(--ink);border-radius:8px;padding:5px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
-.hbtn:hover{border-color:var(--accent)}
+.hbtn:hover{border-color:var(--accent)}.acts{display:flex;gap:6px;margin-top:6px}.acts .hbtn{flex:1;margin:0}
+.wa{flex:none;display:grid;place-items:center;width:34px;border:1px solid var(--border);border-radius:8px;color:#16A34A}
+.wa:hover{border-color:#16A34A}.wa svg{width:18px;height:18px}#hfollow{display:block;width:100%;margin-top:12px;padding:10px}
+#hfollow[hidden]{display:none}#hs .fmsg{margin-top:8px}#hs #gbtn{display:flex;justify-content:center}
 #hs{border:0;border-radius:18px;padding:16px;width:min(520px,calc(100% - 24px));background:var(--card);color:var(--text)}
 #hs::backdrop{background:rgba(0,0,0,.45)}
 @media (max-width:560px){#hs{margin:auto 0 0;width:100%;max-width:100%;border-radius:18px 18px 0 0}}
@@ -1986,7 +2005,10 @@ function day(t){var d=new Date(t*1000);return d.getDate()+'/'+(d.getMonth()+1);}
 dlg.querySelector('.x').addEventListener('click',function(){dlg.close();});
 dlg.addEventListener('click',function(e){if(e.target===dlg)dlg.close();});
 grid.addEventListener('click',function(e){var b=e.target.closest('.hbtn');if(!b)return;e.preventDefault();
-var card=b.closest('.deal'),name=card.querySelector('.t').textContent,price=+b.dataset.p;
+var card=b.closest('.deal'),name=card.querySelector('.t').textContent,price=+b.dataset.p,fb=document.getElementById('hfollow');
+fb.hidden=false;fb.classList.remove('on');fb.querySelector('span').textContent='نبّهني لما السعر ينزل';
+fb.dataset.url=b.dataset.u;fb.dataset.title=name;fb.dataset.store=b.dataset.s;fb.dataset.image=b.dataset.img;fb.dataset.price=price;
+var fm=document.getElementById('fmsg');if(fm){fm.hidden=true;}
 hb.innerHTML='<p class="hname" dir="auto"></p><p class="hnote">لحظة…</p>';hb.querySelector('.hname').textContent=name;
 if(dlg.showModal)dlg.showModal();else dlg.setAttribute('open','');
 fetch('/api/history?url='+encodeURIComponent(b.dataset.u)+'&price='+price+'&old='+b.dataset.o).then(function(r){return r.json();}).then(function(h){
