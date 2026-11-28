@@ -65,3 +65,11 @@ def test_history_api_ends_at_the_price_shown_now(monkeypatch):
     from fastapi.testclient import TestClient
     got = TestClient(main.app).get("/api/history", params={"url": "https://j.eg/none", "price": 4099}).json()
     assert got["points"] == [] and got["svg"].startswith("<svg")
+
+
+def test_each_deal_can_be_followed_and_shared_on_whatsapp():
+    html = main._deals_html({"checked_at": time.time(), "deals": [_deal("Samsung Galaxy A56 5G", price=9000, was=12000)]},
+                            "https://x.test")
+    assert 'id="hfollow"' in html and "/api/watches" in html and 'data-s="Jumia"' in html
+    assert 'class="wa" href="https://wa.me/?text=' in html
+    assert "https%3A//x.test/deals%3Fq%3DSamsung%2520Galaxy" in html  # the friend lands on our deals page
