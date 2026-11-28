@@ -149,3 +149,16 @@ def test_the_list_is_a_shelf_with_pictures_cheapest_store_and_a_link_to_compare(
     assert "23,100 ج.م" in html and "-11%" in html and "قارن 2 متاجر" in html
     assert "📺" in html  # no picture: the section's sign, not an empty box
     assert html.index("موبايلات") < html.index("شاشات") and 'id="pq"' in html
+
+
+def test_a_bare_series_is_not_a_product():
+    assert pages.product_key({"brand": "Samsung", "line": "Galaxy", "size": "128GB"}) is None
+    assert pages.product_key({"brand": "Xiaomi", "line": "Xiaomi REDMI", "size": "64GB"}) is None
+    assert pages.product_key({"brand": "Apple", "line": "MacBook Air", "size": "256GB"})
+    assert pages.product_key({"brand": "Honor", "line": "Play20A", "size": "128GB"})
+    # pages saved before this rule leave the list (and the sitemap) at once
+    _listed("samsung-galaxy-128gb", "Samsung Galaxy 128GB", 10599)
+    _listed("infinix-smart-64gb", "Infinix Smart 64GB", 6899)
+    _listed("honor-x7e-128gb-6gb", "Honor X7e 128GB 6GB", 11111)
+    _listed("lg-nano", "LG NANO 4K UHD AI Smart TV 50 inch", 19700, category="tvs")
+    assert {p["slug"] for p in pages.listed()} == {"honor-x7e-128gb-6gb", "lg-nano"}

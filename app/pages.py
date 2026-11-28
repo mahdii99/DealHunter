@@ -50,12 +50,34 @@ def product_key(attrs: dict) -> tuple[str, str] | None:
         return None
     if _norm(line).startswith(_norm(brand) + " "):  # "Samsung Galaxy A56" given as the line too
         line = line[len(brand):].strip()
+    if not specific(line):
+        return None
     parts = [_norm(brand), _norm(line)] + ([_size(size)] if size else [])
     slug = re.sub(r"[^a-z0-9]+", "-", " ".join(parts)).strip("-")
     if len(slug) < 3 or not re.search(r"[a-z]", slug):  # an Arabic-only name: no clean address for it
         return None
     name = " ".join(x for x in (brand, line, size) if x)
     return slug[:90], name[:120]
+
+
+def specific(line: str) -> bool:
+    """Does the product line name one model? 'Galaxy A56', 'HOT 60i', 'MacBook Air' do; a bare series word like
+    'Galaxy', 'Redmi', 'Smart' doesn't: under it every phone of the series (at very different prices) would be one
+    product, and its page would be called 'Samsung Galaxy 128GB'."""
+    words = _norm(line).split()
+    return len(words) > 1 or any(ch.isdigit() for ch in line)
+
+
+def _named_line(page: dict) -> str:
+    """A saved page's line: its name without the brand and the size words."""
+    words = [w for w in _size(page["name"]).replace("/", " ").split()
+             if not re.fullmatch(r"\d+(\.\d+)?(gb|tb|g|mb|kg|l|w|hp|inch|ml|rom|ram)?", w) and w not in _NOISE]
+    brand = _norm(page.get("brand") or "").split()
+    if brand and words[:len(brand)] == brand:
+        words = words[len(brand):]
+    elif words and not brand:
+        words = words[1:]  # pages saved before the brand was kept: the first word is the brand
+    return " ".join(words)
 
 
 def groups(rows: list[dict]) -> list[dict]:
@@ -140,7 +162,7 @@ def get(slug: str) -> dict | None:
 def listed() -> list[dict]:
     """Every product page with an offer checked recently enough to show (the sitemap and the /p list)."""
     since = time.time() - SHOW_HOURS * 3600
-    return [p for p in db.product_pages(market.current().code, since) if fresh_offers(p)]
+    return [p for p in db.product_pages(market.current().code, since) if fresh_offers(p) and specific(_named_line(p))]
 
 
 def category_name(key: str) -> str:

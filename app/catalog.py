@@ -404,8 +404,9 @@ UNDERSTAND_MAX = 450      # titles per run (30 light calls): the free quota is s
 UNDERSTAND_PROMPT = """These are product titles from online stores in Egypt. For each one, say what the product is, so
 shoppers find it whatever words they use (Arabic or English, the brand or just the kind of product).
 {items}
-Reply JSON: {{"items": [{{"i": <number>, "brand": "brand or null", "line": "product line/name without the brand, e.g.
-'Galaxy A56', or null", "model": "model / part number exactly as written, or null", "kind": "what it is in plain
+Reply JSON: {{"items": [{{"i": <number>, "brand": "brand or null", "line": "product line/name without the brand, with its model
+number, e.g. 'Galaxy A56', 'Redmi Note 14', never just the series ('Galaxy', 'Redmi'); null when the title doesn't say
+which model", "model": "model / part number exactly as written, or null", "kind": "what it is in plain
 English, e.g. 'washing machine', 'smartphone', 'phone case', 'perfume', 'lipstick'", "kind_ar": "the same in the
 Arabic Egyptian shoppers use, e.g. 'غسالة', 'موبايل', 'جراب موبايل', 'برفان', 'روج'", "size": "its main
 size/capacity/storage, e.g. '8 kg', '256GB', '55 inch', '100 ml', '50 g', or null", "specs": ["up to 5 short English
