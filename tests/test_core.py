@@ -2459,3 +2459,29 @@ def test_image_proxy_asks_again_when_the_store_is_busy_and_keeps_the_deals_pictu
     got = asyncio.run(main.warm_thumbs(["https://cdn.shop.com/a.jpg", "https://cdn.shop.com/a.jpg", None,
                                         "http://cdn.shop.com/b.jpg", "https://cdn.shop.com/down.jpg"]))
     assert got == 1 and "https://cdn.shop.com/a.jpg" in main._thumbs
+
+
+def test_pictures_are_warmed_a_few_at_a_time_and_a_huge_one_is_neither_decoded_nor_kept(monkeypatch):
+    # all ~600 deal pictures at once ran the 512 MB free server out of memory (Render, 2026-11-29)
+    import asyncio
+    from app import main
+    live = top = 0
+
+    async def fake_thumb(u):
+        nonlocal live, top
+        live += 1
+        top = max(top, live)
+        await asyncio.sleep(0.01)
+        live -= 1
+        return b"x", "image/webp"
+    monkeypatch.setattr(main, "_thumb", fake_thumb)
+    got = asyncio.run(main.warm_thumbs([f"https://cdn.shop.com/{i}.jpg" for i in range(40)]))
+    assert got == 40 and top <= main.WARM_AT_ONCE
+    from PIL import Image
+    import io
+    import pytest
+    pic = io.BytesIO()
+    Image.new("RGB", (60, 60)).save(pic, "PNG")
+    monkeypatch.setattr(main, "THUMB_MAX_PIXELS", 50 * 50)
+    with pytest.raises(ValueError):
+        main._thumbnail(pic.getvalue())

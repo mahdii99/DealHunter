@@ -1,3 +1,5 @@
+import ctypes
+import gc
 import re
 
 _AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
@@ -101,3 +103,14 @@ def first_block(html: str, tag: str, limit: int = 3000) -> "_Block | None":
             return _Block(html[end + 1:close])
         pos = end + 1
     return None
+
+
+def give_back_memory() -> None:
+    """After a big background job (today's deals, the product pages): what Python freed goes back to the system.
+    Without this the process keeps its biggest size for good, and the next job on the 512 MB free server starts from
+    there (Render: "Ran out of memory" during the price checks, 2026-11-28..12-01)."""
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):  # not glibc (macOS, Windows): nothing to do
+        pass

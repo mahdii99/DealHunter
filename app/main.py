@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -40,6 +41,7 @@ _load_env_file(ROOT / ".env")
 from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
+from .utils import give_back_memory  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
 
@@ -1062,10 +1064,16 @@ async def _public_host(host: str) -> bool:
     return bool(infos) and all(ipaddress.ip_address(i[4][0]).is_global for i in infos)
 
 
+THUMB_MAX_PIXELS = 25_000_000  # a 5000x5000 photo; a bigger one is sent as it is, never opened (~100 MB to decode)
+_decoding = threading.BoundedSemaphore(2)  # pictures decoded at the same time: each can take tens of MB
+
+
 def _thumbnail(data: bytes) -> tuple[bytes, str]:
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = 50_000_000  # bigger than this is a decompression bomb, not a product photo
-    with Image.open(io.BytesIO(data)) as im:
+    with _decoding, Image.open(io.BytesIO(data)) as im:
+        if im.width * im.height > THUMB_MAX_PIXELS:
+            raise ValueError("picture too big to shrink")
         im.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # JPEGs decode straight at a smaller size: much faster
         im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
         im.thumbnail((THUMB_PX, THUMB_PX))
@@ -1078,6 +1086,8 @@ IMG_TRIES = 2          # a store's image server that refuses or times out once i
 IMG_RETRY_WAIT = 1.0
 IMG_AT_ONCE = 6        # store pictures fetched at the same time: a page of cards mustn't fire 40 at one store
 THUMBS_KEPT = 1000     # ~15 KB each: the deals list (~300) and /p pictures stay in memory between runs
+THUMB_KEPT_BYTES = 300_000  # ...but a picture sent as it is (not shrunk) isn't kept
+WARM_AT_ONCE = 4       # pictures warmed at the same time after a deals run (each holds the store's file until shrunk)
 _img_sems: dict = {}
 
 
@@ -1127,6 +1137,8 @@ async def _thumb(u: str) -> tuple[bytes, str]:
     except Exception as e:  # SVG, a broken file, a format Pillow can't read: send it as it is
         log.info("img %s not shrunk: %s", u, type(e).__name__)
         body = r.content
+    if len(body) > THUMB_KEPT_BYTES:  # a picture we couldn't shrink is sent, not kept (1,000 of those don't fit)
+        return body, ctype
     _thumbs[u] = (body, ctype)
     while len(_thumbs) > THUMBS_KEPT:
         _thumbs.popitem(last=False)
@@ -1137,14 +1149,19 @@ async def warm_thumbs(urls: list[str]) -> int:
     """Fetches these pictures into memory now (after each deals run), so a shopper whose browser can't get one from
     the store gets our copy at once, without waiting on that store at that moment. Returns how many are kept."""
     todo = list(dict.fromkeys(u for u in urls if str(u or "").startswith("https://")))[:THUMBS_KEPT]
+    # a few at a time: all ~600 at once held every store file in memory while they waited to be shrunk, next to the
+    # product pages check (Render: out of memory, 2026-11-29)
+    sem = asyncio.Semaphore(WARM_AT_ONCE)
 
     async def one(u: str) -> bool:
-        try:
-            await _thumb(u)
-            return True
-        except Exception:
-            return False
+        async with sem:
+            try:
+                await _thumb(u)
+                return True
+            except Exception:
+                return False
     got = sum(await asyncio.gather(*(one(u) for u in todo)))
+    await asyncio.to_thread(give_back_memory)
     log.info("pictures: %d of %d kept for the deals page", got, len(todo))
     return got
 
@@ -1566,6 +1583,7 @@ async def build_deals(request: Request):
         got = await deals.build()
     finally:
         agent.llm.background_end(token)
+        await asyncio.to_thread(give_back_memory)
     # the pictures in memory meanwhile, for the cards whose store picture fails in a shopper's browser (_pic)
     _later(warm_thumbs([d.get("image") for d in got["deals"]]))
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
@@ -1583,6 +1601,7 @@ async def build_pages(request: Request, limit: int = Query(pages.MAX_PAGES, ge=1
         return await pages.build(limit)
     finally:
         agent.llm.background_end(token)
+        await asyncio.to_thread(give_back_memory)
 
 
 @app.post("/api/cron/coupons")
