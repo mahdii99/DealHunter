@@ -696,6 +696,55 @@ def test_search_free_service_first_cached_and_metered_only_as_fallback(monkeypat
     assert hits == ["api.keenable.ai", "api.keenable.ai", "api.tavily.com"]
 
 
+def test_monthly_quota_services_get_a_daily_share(monkeypatch):
+    """A monthly-quota service answers at most its even daily share (what's left / days left), so a busy day or a
+    run of empty free searches can't use up the month early; the free services aren't limited by it."""
+    from app import websearch
+    monkeypatch.setattr(websearch, "KEYLESS", True)
+    monkeypatch.setenv("TAVILY_API_KEY", "t")
+    monkeypatch.setenv("SEARCH_MONTHLY_LIMITS", "tavily=31")
+    websearch._REST.clear()
+    hits = []
+
+    def handler(request: httpx.Request):
+        hits.append(request.url.host)
+        if request.url.host == "api.keenable.ai":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(200, json={"results": [{"url": "https://btech.com/p/9", "title": "x"}]})
+
+    async def go():
+        websearch.reset_usage()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            out = [await websearch.search(c, f"nothing {i}") for i in range(4)]
+            out.append(await websearch.search(c, "nothing 3"))  # an empty answer is kept too: not asked again
+            return out, websearch.usage()
+    allow = websearch.daily_allowance("tavily")
+    assert 1 <= allow <= 31 and websearch.daily_allowance("keenable") is None
+    (res, used) = asyncio.run(go())
+    assert hits.count("api.tavily.com") == min(allow, 4) and hits.count("api.keenable.ai") == 4
+    assert sum(1 for r in res[:4] if r) == min(allow, 4) and res[4] == res[3]
+    assert used["keenable"] == 4 and used["cache"] == 1 and used.get("tavily", 0) == min(allow, 4)
+    row = next(r for r in websearch.quota_report() if r["name"] == "tavily")
+    assert row["today"] == min(allow, 4) and row["today_allowance"] == allow
+
+
+def test_tavily_page_reader_keeps_to_the_daily_share(monkeypatch):
+    from app import fetchers, websearch
+    monkeypatch.setenv("TAVILY_API_KEY", "t")
+    monkeypatch.setenv("SEARCH_MONTHLY_LIMITS", "tavily=1")
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"results": [{"url": "https://shop.eg/p", "raw_content": "x" * 50}]})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return [await fetchers._tavily_extract(c, ["https://shop.eg/p"]) for _ in range(2)]
+    first, second = asyncio.run(go())
+    assert first and second == {} and calls == ["/extract"]
+
+
 def test_langsearch_is_only_keenables_backup(monkeypatch):
     from app import websearch
     monkeypatch.setattr(websearch, "KEYLESS", True)
@@ -713,10 +762,14 @@ def test_search_probe_checks_free_services_and_cache(monkeypatch):
     real = httpx.AsyncClient
 
     def handler(request: httpx.Request):
+        if request.url.path == "/usage":  # Tavily's own count for the month report: not a search
+            return httpx.Response(200, json={"account": {"plan_usage": 40, "plan_limit": 1000}})
         hosts.append(request.url.host)
         return httpx.Response(200, json={"results": [{"url": "https://www.2b.com.eg/p/1", "title": "A55"}]})
     monkeypatch.setattr(websearch.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     out = asyncio.run(websearch.probe())
+    tav = next(r for r in out["month"] if r["name"] == "tavily")
+    assert tav["used"] == 40 and tav["limit"] == 1000 and tav["today_allowance"] >= 1
     assert out["services"] == [{"name": "keenable", "key": False, "status": 200, "results": 1, "sites": ["2b.com.eg"],
                                 "seconds": out["services"][0]["seconds"]}]
     assert out["cache"]["same"] and out["cache"]["results"] == 1

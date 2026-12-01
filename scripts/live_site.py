@@ -62,6 +62,7 @@ def report(text: str, got: dict) -> str:
              "  failed models: " + ("; ".join(f"{k}: " + ", ".join(f"{m} x{n}" for m, n in v["fails"].items())
                                           for k, v in (used.get("by_step") or {}).items() if v.get("fails")) or "-"),
              "  time per step: " + ", ".join(f"{k} {v}" for k, v in (d.get("timings") or {}).items()),
+             "  web searches: " + (", ".join(f"{k} {v}" for k, v in (d.get("web_searches") or {}).items()) or "-"),
              f"  store errors: {d.get('store_errors') or '-'}",
              "  store pages read: %s without the LLM, %s by the LLM" % (
                  (d.get("page_reads") or {}).get("without_llm", "?"), (d.get("page_reads") or {}).get("llm", "?")),
