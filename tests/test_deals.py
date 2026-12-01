@@ -13,6 +13,7 @@ def _own_database(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "STATE_FILE", tmp_path / "llm_state.json")
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setitem(deals._TRIED, "at", 0.0)
     yield
     db.close()
 
@@ -277,3 +278,93 @@ def test_history_is_read_a_chunk_at_a_time_and_only_picked_deals_get_a_chart(mon
     monkeypatch.setattr(db, "history_chunks", lambda urls, since: real(urls, since, size=1))
     assert deals.candidates() == whole
     assert [len(d["hist"]) for d in whole] == [2, 1]
+
+
+def _list(rows, hours_ago=0.0):
+    at = time.time() - hours_ago * 3600
+    db.save_search(db.cache_key(deals.KEY, "EG"), "EG",
+                   {"checked_at": at, "deals": [{**r, "checked_at": r.get("checked_at", at)} for r in rows]})
+    db._db.run("UPDATE searches SET saved_at = ? WHERE key = ?", (at, db.cache_key(deals.KEY, "EG")))
+
+
+def _shown_deal(i, price=8000, was=10000, **kw):
+    return {"title": f"Phone {i}", "store": "Jumia", "url": f"https://j.eg/s{i}", "image": None, "price": price,
+            "was": was, "pct": round((was - price) / was * 100), "kind": "store", "category": "phones", "hist": [], **kw}
+
+
+def test_a_run_that_confirms_nothing_keeps_the_shown_deals(monkeypatch):
+    _list([_shown_deal(i) for i in range(10)], hours_ago=3)
+    _seen("https://j.eg/a", "Galaxy A56", 8000, old=10000)
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        return [], [{"url": p.url} for p in picks], 0  # the stores didn't answer (or the server restarted)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = asyncio.run(deals.build())
+    assert got["deals"] == [] and got["kept_shown"] == 10
+    assert len(deals.current()["deals"]) == 10
+
+
+def test_a_thin_run_keeps_the_shown_list_and_a_whole_one_replaces_it(monkeypatch):
+    _list([_shown_deal(i) for i in range(20)], hours_ago=3)
+    for i in range(3):
+        _seen(f"https://j.eg/n{i}", f"New {i}", 8000, old=10000)
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    asyncio.run(deals.build())  # 3 against 20 shown: a failed run, not the market
+    assert len(deals.current()["deals"]) == 20
+    for i in range(3, 8):
+        _seen(f"https://j.eg/n{i}", f"New {i}", 8000, old=10000)
+    asyncio.run(deals.build())  # 8 against 20: a real list
+    assert sorted(d["title"] for d in deals.current()["deals"]) == [f"New {i}" for i in range(8)]
+
+
+def test_an_old_list_is_still_shown_and_its_pages_are_checked_again(monkeypatch):
+    _list([_shown_deal(1), _shown_deal(2), _shown_deal(3), _shown_deal(4, price=9000)], hours_ago=16)  # the next run was skipped
+    assert len(deals.current()["deals"]) == 4  # 16 hours old: still shown, each card says when it was checked
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        out, waiting = [], []
+        for p in picks:
+            if p.title == "Phone 1":
+                p.price = 7500  # cheaper now
+            elif p.title == "Phone 2":
+                p.price = 9900  # dearer: not this deal any more
+            elif p.title == "Phone 3":
+                continue        # sold out
+            if p.title == "Phone 4":
+                waiting.append({"url": p.url})  # its page didn't answer: the last check stands
+                continue
+            p.verified = True
+            out.append(p)
+        return out, waiting, 1
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = asyncio.run(deals.refresh())
+    assert got["saved"] and got["confirmed"] == 2 and got["dropped"] == 2
+    shown = {d["title"]: d for d in deals.current()["deals"]}
+    assert set(shown) == {"Phone 1", "Phone 4"}
+    assert shown["Phone 1"]["price"] == 7500 and shown["Phone 1"]["pct"] == 25
+    assert time.time() - shown["Phone 1"]["checked_at"] < 60 and time.time() - shown["Phone 4"]["checked_at"] > 15 * 3600
+    assert asyncio.run(deals.refresh())["skipped"] == "fresh"
+
+
+def test_a_refresh_that_confirms_nothing_changes_nothing_and_a_deal_too_old_goes(monkeypatch):
+    _list([_shown_deal(1), _shown_deal(2, checked_at=time.time() - 40 * 3600)], hours_ago=10)
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        return [], [{"url": p.url} for p in picks], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    assert asyncio.run(deals.refresh())["saved"] is False
+    assert asyncio.run(deals.refresh())["skipped"] == "tried lately"  # not again on the next visit
+    assert [d["title"] for d in deals.current()["deals"]] == ["Phone 1"]  # unconfirmed for 40 hours: not shown
+
+
+def test_the_refresh_cron_needs_the_secret(monkeypatch):
+    from app import main
+    monkeypatch.setenv("CRON_SECRET", "s3")
+    c = TestClient(main.app)
+    assert c.post("/api/cron/deals-refresh").status_code == 403
+    assert c.post("/api/cron/deals-refresh", headers={"X-Cron-Secret": "s3"}).json() == {"skipped": "no list"}

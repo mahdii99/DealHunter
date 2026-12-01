@@ -1571,6 +1571,31 @@ async def build_deals(request: Request):
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
 
 
+async def _refresh_deals(force: bool = False) -> dict:
+    token = agent.llm.background()  # waits for shoppers' searches
+    try:
+        return await deals.refresh(force)
+    finally:
+        agent.llm.background_end(token)
+
+
+@app.post("/api/cron/deals-refresh")
+async def refresh_deals(request: Request, force: bool = False):
+    """Opens the shown deals' pages again once the list is over deals.REFRESH_HOURS old, so the page keeps fresh,
+    checked deals even when a price list run is late or fails. Run by .github/workflows/price-pages.yml."""
+    secret = os.getenv("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
+        raise HTTPException(403, "forbidden")
+    return await _refresh_deals(force)
+
+
+def _deals_later(got: dict) -> None:
+    """A visit to an old list starts its re-check in the background (the visitor sees the list as it is meanwhile)."""
+    when = got.get("checked_at")
+    if when and time.time() - when > deals.REFRESH_HOURS * 3600 and not deals._BUSY.locked():
+        _later(_refresh_deals())
+
+
 @app.post("/api/cron/pages")
 async def build_pages(request: Request, limit: int = Query(pages.MAX_PAGES, ge=1, le=300)):
     """Makes the product pages (/p/<product>) from the price list, every offer opened on its store page first
@@ -1659,7 +1684,9 @@ async def coupons_page(request: Request):
 
 @app.get("/api/deals")
 async def deals_api():
-    return await _db(deals.current, default={"checked_at": None, "deals": []})
+    got = await _db(deals.current, default={"checked_at": None, "deals": []})
+    _deals_later(got)
+    return got
 
 
 _DEALS_PAGE: dict = {}
@@ -1669,6 +1696,7 @@ _DEALS_PAGE: dict = {}
 async def deals_page(request: Request):
     """Today's best deals, as a plain page search engines can read (people find it from Google)."""
     got = await _db(deals.current, default={"checked_at": None, "deals": []})
+    _deals_later(got)
     site = _site(request)
     key = (got.get("checked_at"), len(got.get("deals") or []), site)
     if _DEALS_PAGE.get("key") != key:  # the list changes twice a day: the page is made once per list, off the loop
