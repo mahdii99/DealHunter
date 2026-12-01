@@ -483,19 +483,29 @@ def histories(urls: list[str], since: float) -> dict[str, list[dict]]:
     """{url: history points since `since`, oldest first, plus the last one before it (the price that held then)},
     asked in chunks: one page of deals or a product page with several stores costs a few queries, not one each."""
     out: dict[str, list[dict]] = {}
+    for part in history_chunks(urls, since):
+        out.update(part)
+    return out
+
+
+def history_chunks(urls: list[str], since: float, size: int = 400):
+    """histories(), one chunk of urls at a time: today's deals reads every price list product's 30 days (thousands
+    of pages, ~60 points each), and holding all of them at once took the free server's whole memory (512 MB: it
+    restarted mid-run, live 2026-11-29 night). Each chunk is used and dropped before the next one is read."""
     urls = list(dict.fromkeys(u for u in urls if u))
-    for i in range(0, len(urls), 400):
-        part = urls[i:i + 400]
+    for i in range(0, len(urls), size):
+        part = urls[i:i + size]
         marks = ", ".join("?" * len(part))
         held = _db.run(f"SELECT p.url, p.price, p.in_stock, p.seen_at FROM prices p JOIN (SELECT url, MAX(seen_at) AS at "
                        f"FROM prices WHERE url IN ({marks}) AND seen_at < ? GROUP BY url) m "
                        "ON p.url = m.url AND p.seen_at = m.at", (*part, since))
         rows = _db.run(f"SELECT url, price, in_stock, seen_at FROM prices WHERE url IN ({marks}) AND seen_at >= ? "
                        "ORDER BY seen_at", (*part, since))
+        out: dict[str, list[dict]] = {}
         for url, price, stock, at in list(held) + list(rows):
             out.setdefault(url, []).append({"price": price, "in_stock": None if stock is None else bool(stock),
                                             "seen_at": at})
-    return out
+        yield out
 
 
 def known_product(url: str) -> dict | None:
