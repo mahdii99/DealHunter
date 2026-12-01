@@ -2428,3 +2428,34 @@ def test_suggestions_are_limited_to_what_the_agent_can_do():
             can_do=agent.CAN_DO)):
         assert "Offer ONLY what this site" in prompt and "cheaper offers of the same exact model" in prompt
     assert "أرخص من كده'" not in agent.JUDGE_PROMPT
+
+
+def test_image_proxy_asks_again_when_the_store_is_busy_and_keeps_the_deals_pictures(monkeypatch):
+    import io
+    from PIL import Image
+    from app import main
+    monkeypatch.setattr(main, "IMG_RETRY_WAIT", 0)
+
+    async def fake_resolve(host):
+        return [(0, 0, 0, "", ("93.184.216.34", 443))]
+    pic = io.BytesIO()
+    Image.new("RGB", (400, 400), "blue").save(pic, "JPEG")
+    calls = []
+
+    async def fake_get(url, headers=None):
+        calls.append(url)
+        busy = url.endswith("/busy.jpg") and calls.count(url) == 1 or url.endswith("/down.jpg")
+        return (httpx.Response(503, request=httpx.Request("GET", url)) if busy else
+                httpx.Response(200, content=pic.getvalue(), headers={"content-type": "image/jpeg"},
+                               request=httpx.Request("GET", url)))
+    monkeypatch.setattr(main, "_resolve", fake_resolve)
+    monkeypatch.setattr(main._img_client, "get", fake_get)
+    main._thumbs.clear()
+    c = TestClient(main.app)
+    assert c.get("/img", params={"u": "https://cdn.shop.com/busy.jpg"}).status_code == 200  # 503 once, then fine
+    assert c.get("/img", params={"u": "https://cdn.shop.com/down.jpg"}).status_code == 404
+    assert calls.count("https://cdn.shop.com/down.jpg") == main.IMG_TRIES
+    import asyncio
+    got = asyncio.run(main.warm_thumbs(["https://cdn.shop.com/a.jpg", "https://cdn.shop.com/a.jpg", None,
+                                        "http://cdn.shop.com/b.jpg", "https://cdn.shop.com/down.jpg"]))
+    assert got == 1 and "https://cdn.shop.com/a.jpg" in main._thumbs
