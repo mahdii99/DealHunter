@@ -131,6 +131,11 @@
 
   /* chat */
   #chat { display:flex; flex-direction:column; gap:18px; }
+  /* once a conversation starts the page is the chat: the message box sits at the bottom of the screen (chat-app style),
+     the question, the search steps and the results above it, never hidden behind the sticky header */
+  main.chatting { min-height:calc(100dvh - var(--head, 70px) - 28px); }
+  main.chatting #chat { flex:1 0 auto; }
+  #chat > * { scroll-margin-top:calc(var(--head, 70px) + 12px); }
   .u { align-self:flex-start; max-width:80%; padding:10px 16px; border-radius:18px 18px 18px 6px; background:var(--accent); color:var(--on-accent);
        font-weight:500; white-space:pre-wrap; overflow-wrap:anywhere; }
   [dir="ltr"] .u { border-radius:18px 18px 6px 18px; }
@@ -230,7 +235,7 @@
   .thanks { font-size:13px; color:var(--ink); }
 
   /* composer */
-  .composer { position:sticky; bottom:0; z-index:5; padding:12px 0 16px; background:var(--bg); display:grid; grid-template-columns:minmax(0, 1fr); gap:8px; }
+  .composer { position:sticky; bottom:0; z-index:5; padding:12px 0 calc(16px + env(safe-area-inset-bottom, 0px)); background:var(--bg); display:grid; grid-template-columns:minmax(0, 1fr); gap:8px; }
   .composer .box { display:flex; align-items:center; gap:8px; padding:6px; border-radius:16px; background:var(--card); border:1px solid var(--border2);
                    box-shadow:0 6px 24px var(--shadow); }
   .composer .box:focus-within { border-color:var(--accent); }
@@ -311,6 +316,7 @@
     /* iPhones zoom in on any box whose text is under 16px when it's tapped, and stay zoomed */
     input, select, textarea, .field, .range input { font-size:16px; }
     .layout { padding:16px 16px 0; }
+    main.chatting { min-height:calc(100dvh - var(--head, 61px) - 16px); }
     .hero { padding:28px 4px 8px; } .hero h1 { font-size:26px; }
     .wrap { padding:12px; } .wrap.best { padding:11px; }
     .item { gap:12px; }
@@ -631,6 +637,10 @@ let lang = store.get('dh-lang', 'ar') === 'en' ? 'en' : 'ar';
 const t = k => T[lang][k];
 const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 const f = $('#f'), q = $('#q'), b = $('#b'), chat = $('#chat'), hero = $('#hero');
+const chatting = on => { hero.hidden = on; hero.parentElement.classList.toggle('chatting', on); };
+// the header's real height, so the chat fills exactly the screen under it and scrolled-to messages aren't covered
+const headH = () => document.documentElement.style.setProperty('--head', document.querySelector('header').offsetHeight + 'px');
+headH(); addEventListener('resize', headH);
 let history = [], currentRequest = '';  // the chat so far + the standalone request of the last search
 let markets = [{code: 'EG', name_ar: 'مصر', name_en: 'Egypt', currency_ar: 'ج.م', currency: 'EGP', enabled: true}], marketCode = 'EG';
 const cur = () => markets.find(m => m.code === marketCode) || markets[0];
@@ -863,9 +873,9 @@ function said(d) {  // what the assistant "said", so the next message is underst
   const top = d.results.slice(0, 5).map((p, i) => `${i + 1}) ${p.title} - ${p.price} ${d.market || 'EGP'} (${p.store})`).join('; ');
   return [d.understood, d.summary, top && 'Shown: ' + top].filter(Boolean).join(' ');
 }
-function add(cls, html) {
+function add(cls, html, scroll = true) {
   const el = document.createElement('div'); el.className = cls; el.innerHTML = html; chat.appendChild(el);
-  el.scrollIntoView({behavior: 'smooth', block: 'start'}); return el;
+  if (scroll) el.scrollIntoView({behavior: 'smooth', block: 'start'}); return el;
 }
 // the conversation on screen survives a refresh: kept in this browser for a few hours, the last 6 turns.
 // A signed-in shopper's conversations are also saved on the server, so they can go back to them on any device.
@@ -885,7 +895,7 @@ function saveChat(localOnly) {
   }, 800);
 }
 function showTurns(c) {
-  turns = c.turns; history = c.history || []; currentRequest = c.currentRequest || ''; hero.hidden = true;
+  turns = c.turns; history = c.history || []; currentRequest = c.currentRequest || ''; chatting(true);
   shown.length = 0; chat.innerHTML = '';
   turns.forEach(x => {
     add('u', esc(x.u));
@@ -932,12 +942,12 @@ let running = null;
 async function send(text, opts = {}) {
   text = text.trim(); if (text.length < 2) return;
   if (running) return steer(text);
-  hero.hidden = true; q.value = '';
+  chatting(true); q.value = '';
   if (!opts.quiet) add('u', esc(text));  // quiet: its bubble is on screen already (written while the last search ran)
   if (!history.length) remember(text);
   if (!opts.inHistory) history.push({role: 'user', text});
   const a = add('a', `<div class="sum" hidden>${SPARK}<div><span class="typing"></span></div></div>` +
-                     `<div class="meta live"><span class="step">${t('understanding')}</span> <span class="secs"></span></div>`);
+                     `<div class="meta live"><span class="step">${t('understanding')}</span> <span class="secs"></span></div>`, !!opts.quiet);
   const step = a.querySelector('.step'), secs = a.querySelector('.secs'), t0 = Date.now();
   const live = a.querySelector('.sum'), liveText = live.querySelector('span');
   let finish;
@@ -1123,7 +1133,7 @@ async function moreStores(btn) {
 function newChat() {
   if (running) { running.aborted = true; running.ctrl.abort(); running = null; q.placeholder = t('placeholder'); }
   turns = []; chatId = newId(); saveChat(); setPrice(null, null);
-  history = []; currentRequest = ''; shown.length = 0; chat.innerHTML = ''; hero.hidden = false; closeAll(); q.focus();
+  history = []; currentRequest = ''; shown.length = 0; chat.innerHTML = ''; chatting(false); closeAll(); q.focus();
 }
 
 // ---------- price range: set before sending, kept for the whole chat until changed ----------
