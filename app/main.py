@@ -937,40 +937,84 @@ def _thumbnail(data: bytes) -> tuple[bytes, str]:
     return out.getvalue(), "image/webp"
 
 
-@app.get("/img")
-async def image(u: str = Query(..., max_length=1000)):
-    if u in _thumbs:
-        _thumbs.move_to_end(u)
-        body, ctype = _thumbs[u]
-        return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=604800"})
-    url = u
+IMG_TRIES = 2          # a store's image server that refuses or times out once is asked again a moment later
+IMG_RETRY_WAIT = 1.0
+IMG_AT_ONCE = 6        # store pictures fetched at the same time: a page of cards mustn't fire 40 at one store
+THUMBS_KEPT = 1000     # ~15 KB each: the deals list (~300) and /p pictures stay in memory between runs
+_img_sems: dict = {}
+
+
+def _img_sem() -> asyncio.Semaphore:  # one per event loop (the tests start several)
+    loop = asyncio.get_running_loop()
+    return _img_sems.get(loop) or _img_sems.setdefault(loop, asyncio.Semaphore(IMG_AT_ONCE))
+
+
+async def _get_image(url: str) -> httpx.Response:
     for _ in range(3):  # follow at most 2 redirects, each checked like the first address
         host = urlparse(url).hostname or ""
         if urlparse(url).scheme != "https" or not await _public_host(host):
             raise HTTPException(400, "image address not allowed")
         headers = {**HEADERS, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
                    "Referer": f"https://{host.split('.', 1)[-1]}/"}
-        try:
-            r = await _img_client.get(url, headers=headers)
-        except httpx.HTTPError as e:
-            log.warning("img %s failed: %s", url, type(e).__name__)
-            raise HTTPException(502, "image fetch failed")
+        for attempt in range(IMG_TRIES):
+            try:
+                async with _img_sem():
+                    r = await _img_client.get(url, headers=headers)
+            except httpx.HTTPError as e:
+                log.warning("img %s failed: %s", url, type(e).__name__)
+                if attempt + 1 == IMG_TRIES:
+                    raise HTTPException(502, "image fetch failed")
+            else:
+                if r.status_code not in (408, 425, 429) and r.status_code < 500 or attempt + 1 == IMG_TRIES:
+                    break
+            await asyncio.sleep(IMG_RETRY_WAIT)
         if r.is_redirect and r.headers.get("location"):
             url = str(r.url.join(r.headers["location"]))
             continue
-        break
+        return r
+    return r
+
+
+async def _thumb(u: str) -> tuple[bytes, str]:
+    """The picture at `u` as a small thumbnail, from memory when we have it. HTTPException when it can't be had."""
+    if u in _thumbs:
+        _thumbs.move_to_end(u)
+        return _thumbs[u]
+    r = await _get_image(u)
     ctype = r.headers.get("content-type", "")
     if r.status_code != 200 or not ctype.startswith("image/") or len(r.content) > MAX_IMAGE_BYTES:
-        log.warning("img %s -> %s %s", url, r.status_code, ctype)
+        log.warning("img %s -> %s %s", r.url, r.status_code, ctype)
         raise HTTPException(404, "image not found")
     try:
         body, ctype = await asyncio.to_thread(_thumbnail, r.content)
     except Exception as e:  # SVG, a broken file, a format Pillow can't read: send it as it is
-        log.info("img %s not shrunk: %s", url, type(e).__name__)
+        log.info("img %s not shrunk: %s", u, type(e).__name__)
         body = r.content
     _thumbs[u] = (body, ctype)
-    while len(_thumbs) > 400:
+    while len(_thumbs) > THUMBS_KEPT:
         _thumbs.popitem(last=False)
+    return body, ctype
+
+
+async def warm_thumbs(urls: list[str]) -> int:
+    """Fetches these pictures into memory now (after each deals run), so a shopper whose browser can't get one from
+    the store gets our copy at once, without waiting on that store at that moment. Returns how many are kept."""
+    todo = list(dict.fromkeys(u for u in urls if str(u or "").startswith("https://")))[:THUMBS_KEPT]
+
+    async def one(u: str) -> bool:
+        try:
+            await _thumb(u)
+            return True
+        except Exception:
+            return False
+    got = sum(await asyncio.gather(*(one(u) for u in todo)))
+    log.info("pictures: %d of %d kept for the deals page", got, len(todo))
+    return got
+
+
+@app.get("/img")
+async def image(u: str = Query(..., max_length=1000)):
+    body, ctype = await _thumb(u)
     return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -1385,6 +1429,8 @@ async def build_deals(request: Request):
         got = await deals.build()
     finally:
         agent.llm.background_end(token)
+    # the pictures in memory meanwhile, for the cards whose store picture fails in a shopper's browser (_pic)
+    _later(warm_thumbs([d.get("image") for d in got["deals"]]))
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
 
 
@@ -1534,10 +1580,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
     rows = []
     for i, o in enumerate(offers):
         sname = shop(o)
-        img = (f'<img src="{e(o["image"])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-               f'data-alt="/img?u={quote(o["image"], safe="")}" '
-               "onerror=\"if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else{this.remove()}\">"
-               if str(o.get("image") or "").startswith("https://") else "")
+        img = _pic(o.get("image"), "", _CATEGORY_ICON.get(page.get("category"), "🛒"))
         was = (f'<s title="السعر قبل الخصم زي ما المتجر كاتبه">{_money(o["old_price"])}</s>'
                if o.get("old_price") and o["old_price"] > o["price"] else "")
         points = (hist or {}).get(o["url"]) or []
@@ -1611,11 +1654,31 @@ _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges":
                   "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚"}
 
 
+def _pic(url: str | None, alt: str = "", icon: str = "🛍️") -> str:
+    """A product picture that never leaves its box empty. The store's own picture first (its image servers are fast,
+    and a page of 200 cards through our one small server got many 429/503s, live 2026-11-25); when it fails, our
+    copy (/img, kept in memory after each deals run), tried twice a moment apart (a store's image server or ours can
+    refuse a burst for a while: pictures went blank on random cards and came back later, live 2026-12-01); then the
+    product kind's icon. A picture that loads but is a blank pixel (a lazy-load placeholder) counts as failed."""
+    from html import escape as e
+    from urllib.parse import quote
+    if not str(url or "").startswith("https://"):
+        return f'<span class="ph" aria-hidden="true">{icon}</span>'
+    return (f'<img src="{e(url)}" alt="{e(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
+            f'data-alt="/img?u={quote(url, safe="")}" data-ph="{icon}" onerror="picFail(this)" onload="picOk(this)">')
+
+
+# picFail/picOk for _pic: in the head of every page, so they're there before any picture loads or fails
+PIC_JS = """<script>function picFail(i){var n=+(i.dataset.n||0),a=i.dataset.alt;i.dataset.n=n+1;
+if(a&&n<2){if(n)setTimeout(function(){i.src=a+'&r='+n},2500);else i.src=a;return}
+var b=i.parentNode;if(b)i.insertAdjacentHTML('afterend','<span class="ph" aria-hidden="true">'+(i.dataset.ph||'🛍️')+'</span>');i.remove()}
+function picOk(i){if(i.naturalWidth&&i.naturalWidth<16&&i.naturalHeight<16)picFail(i)}</script>"""
+
+
 def _products_html(rows: list[dict], site: str) -> str:
     """The product pages as a shop shelf: picture, cheapest checked price, in how many stores, by section, with a
     search box and section chips; each card opens the product's page (every store's price and its history)."""
     from html import escape as e
-    from urllib.parse import quote
     by: dict[str, list[tuple]] = {}
     for p in pages.distinct(rows):
         offers = sorted(pages.fresh_offers(p), key=lambda o: o["price"])
@@ -1624,10 +1687,7 @@ def _products_html(rows: list[dict], site: str) -> str:
         bdom = coupons.domain_of(best["url"])
         bname = coupons.store_name(bdom) if bdom in coupons.STORE_NAMES else best["store"]
         pic = next((o["image"] for o in offers if str(o.get("image") or "").startswith("https://")), "")
-        img = (f'<img src="{e(pic)}" alt="{e(p["name"])}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-               f'data-alt="/img?u={quote(pic, safe="")}" '
-               "onerror=\"if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else{this.remove()}\">"
-               if pic else f'<span aria-hidden="true">{_CATEGORY_ICON.get(p["category"], "🛒")}</span>')
+        img = _pic(pic, p["name"], _CATEGORY_ICON.get(p["category"], "🛒"))
         was = best.get("old_price") or 0
         pct = round((was - best["price"]) / was * 100) if was > best["price"] else 0
         badge = f'<b class="pct">-{pct}%</b>' if 5 <= pct <= 90 else ""
@@ -1771,12 +1831,7 @@ def _deals_html(got: dict, site: str) -> str:
                "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else "خصم المتجر نفسه")
         save = max(0, d["was"] - d["price"])
         checked = (f'<span class="chk" data-ago="{d["checked_at"]:.0f}"></span>' if d.get("checked_at") else "")
-        # the store's own picture first (its image servers are fast, and a page of 200 cards through our one small
-        # server got many 429/503s: blank cards, live 2026-11-25); our copy only if the store's fails, then nothing
-        img = (f'<img src="{e(d["image"])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-               f'data-alt="/img?u={quote(d["image"], safe="")}" '
-               "onerror=\"if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else{this.remove()}\">"
-               if str(d.get("image") or "").startswith("https://") else "")
+        img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"))
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
         fresh = _dropped_today(d)
@@ -1873,7 +1928,7 @@ def _shell(page: str, site: str, head: str = "") -> str:
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if k == page else ""}>{t}</a>'
                    for k, t in (("deals", "🔥 العروض"), ("p", "📱 الأسعار"), ("coupons", "🏷️ أكواد الخصم")))
     return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
-            .replace("{TABS}", tabs).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
+            .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
 
 DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">
@@ -1886,7 +1941,7 @@ DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><m
 <meta property="og:description" content="{DESC}"><meta property="og:image" content="{SITE}/logo-512.png?v=2">
 <meta property="og:locale" content="ar_EG"><meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{TITLE}"><meta name="twitter:description" content="{DESC}">
-<meta name="twitter:image" content="{SITE}/logo-512.png?v=2">{HEAD}
+<meta name="twitter:image" content="{SITE}/logo-512.png?v=2">{PIC_JS}{HEAD}
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#F4F7F6;--card:#fff;--text:#13221F;--muted:#56665F;--border:#DCE4E1;--accent:#0F766E;--on:#fff;--deal:#B93A0A;--deal-bg:#C2410C;--soft:#DDF1EC;--ink:#0B5F58;--ok:#047857}
@@ -1902,7 +1957,7 @@ h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:4px}
 .deal{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:8px;color:inherit;min-width:0}
 .deal:hover{border-color:var(--accent)}.pic{position:relative;display:block;aspect-ratio:1;background:#fff;border-radius:10px;overflow:hidden;margin-bottom:6px}
-.pic img{width:100%;height:100%;object-fit:contain}.pct{position:absolute;top:6px;inset-inline-start:6px;background:var(--deal-bg);color:#fff;font-size:13px;padding:1px 8px;border-radius:8px}
+.pic img{width:100%;height:100%;object-fit:contain}.pic>.ph{display:grid;place-items:center;width:100%;height:100%;font-size:44px;background:var(--soft)}.pct{position:absolute;top:6px;inset-inline-start:6px;background:var(--deal-bg);color:#fff;font-size:13px;padding:1px 8px;border-radius:8px}
 .ok{position:absolute;bottom:6px;inset-inline-start:6px;background:var(--ok);color:#fff;font-size:11.5px;padding:1px 8px;border-radius:8px}
 .t{font-weight:600;font-size:14px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .p{font-size:17px;font-weight:700}.deal s{font-size:13px;color:var(--muted)}
