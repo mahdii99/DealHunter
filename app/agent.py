@@ -49,6 +49,7 @@ JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all ma
 MAX_PAGES = 20          # store pages opened per search
 MAX_PER_PAGE = 15       # products kept from one page (listing pages can have many)
 FAMOUS_RESULTS = 15     # search results for the well-known stores group (one search shared by 5-10 big stores)
+OTHER_RESULTS = 10      # every other shop: a few more than 8 (same cost), as the sites we can't open are dropped after
 WEB_DEBUG = DEBUG_DIR / "web"
 
 UNDERSTAND_PROMPT = """You are the salesperson of a price-comparison site for shoppers in Egypt: the kind of salesperson
@@ -1503,13 +1504,16 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         blocked = await _blocked_sites()  # sites we couldn't open in earlier searches: don't spend searches on them
         famous = [d for d in famous or trust.FAMOUS_SITES if d not in blocked]
         named = [d for d in named or [] if d not in blocked][:3]
+        # the sites we couldn't open lately aren't sent to the search service (they're dropped from its results
+        # below): that list changes all day, and as part of the search it made every repeat a new search, never one
+        # answered from our cache
         groups = {"famous": dict(include_domains=famous),
-                  "other": dict(exclude_domains=famous + trust.CLASSIFIEDS + sorted(blocked)[:100])}
+                  "other": dict(exclude_domains=famous + trust.CLASSIFIEDS)}
         if named:
             groups["named"] = dict(include_domains=named)
         # the well-known group shares one search between many big stores: more results (same cost), so each of
         # them shows up instead of the biggest one taking every slot
-        size = {"famous": FAMOUS_RESULTS, "other": 8, "named": 8}
+        size = {"famous": FAMOUS_RESULTS, "other": OTHER_RESULTS, "named": 8}
         jobs = [(g, websearch.search(client, q, max_results=size[g], **kw)) for q in web_queries for g, kw in groups.items()]
         found = await asyncio.gather(*(j for _, j in jobs), return_exceptions=True)
         TIMES["search"] = round(time.monotonic() - t, 1)
@@ -2197,6 +2201,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     more: dict | None = None  # what another search round in more stores needs, when the shopper may ask for one
     if plan is None:
         llm.reset_usage()  # (a chat turn resets it before planning, in main._chat_turn)
+        websearch.reset_usage()
     t0 = time.monotonic()
     if plan is None:
         if not llm.available():
@@ -2358,6 +2363,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "more_stores": bool(more),  # the page offers "search more stores" (main keeps `_more` for that, server side)
         "_more": more,
         "llm_usage": {"calls": used["calls"], "tokens": used["tokens"], "by_step": dict(used["by_step"])},
+        "web_searches": websearch.usage(),
         "llm_pages": llm_pages(),
         "page_reads": page_reads(),
         "first_results": len(shown_first),

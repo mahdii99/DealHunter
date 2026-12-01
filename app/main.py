@@ -342,6 +342,7 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
     log.info("=" * 70)
     log.info("MORE STORES: %s", req)
     agent.llm.reset_usage()
+    websearch.reset_usage()
     t = time.monotonic()
     d = await agent.more_stores(ctx)
     log.info("more stores DONE in %.1fs: %d new results", time.monotonic() - t, len(d["results"]))
@@ -354,7 +355,7 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
         saved["results"] = (saved.get("results") or []) + [r for r in d["results"] if r.get("url") not in have]
         saved.update(count=len(saved["results"]), more_stores=False)
         await _db(db.save_search, key, mk, saved)
-    public = {k: v for k, v in d.items() if k not in ("unchecked", "llm_usage", "timings")}
+    public = {k: v for k, v in d.items() if k not in ("unchecked", "llm_usage", "timings", "web_searches")}
     await _db(db.save_search, MORE_PREFIX + key, mk, {**ctx, "done": public})
     used = d.get("llm_usage") or {}
     if used.get("calls") and not DEMO:
@@ -525,6 +526,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     d["llm_usage"] = {"calls": used["calls"], "tokens": used["tokens"],
                       "by_step": {k: dict(v) for k, v in used["by_step"].items()}}
     d["page_reads"] = agent.page_reads()
+    d["web_searches"] = websearch.usage()  # this turn's web searches per service (the live check prints them)
     d["llm_pages"] = agent.llm_pages()  # (the live check shows which store pages still needed an LLM read)
     if user:
         await asyncio.to_thread(_personalize, d, user)
@@ -603,6 +605,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     log.info("CHAT: %s (current request: %s)", newest, turn.request or "-")
     plan, failed = None, None
     agent.llm.reset_usage()
+    websearch.reset_usage()
     # a first message with nothing else around it (no chat, no results, no price range) is planned once a day: the
     # next shopper writing the same words gets the same plan with no LLM call and no web search
     users = [m for m in messages if m["role"] == "user"]
