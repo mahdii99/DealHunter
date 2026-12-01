@@ -1010,7 +1010,7 @@ async def go(request: Request, u: str = Query(..., max_length=2000), rank: int |
                             headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
 
 
-GO_PAGE = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+GO_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8"><meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>هتخرج من Easy Found</title><body style="font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;
 padding:0 16px;line-height:1.7"><h1 style="font-size:20px">اللينك ده بيودّي على {HOST}</h1>
@@ -1876,7 +1876,7 @@ def _shell(page: str, site: str, head: str = "") -> str:
             .replace("{TABS}", tabs).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
 
-DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{TITLE}</title>
 <meta name="description" content="{DESC}">
