@@ -3172,7 +3172,7 @@ async def run_rules(raw: str, note: str) -> dict:
 
 # our own live check (scripts/live_site.py with the CRON_SECRET header and x-no-llm) answers as if every model rested
 NO_LLM: contextvars.ContextVar[bool] = contextvars.ContextVar("no_llm", default=False)
-OUTAGE_WAIT = 5  # seconds: a model free again within this is worth the normal search; later, the quick answer
+OUTAGE_WAIT = 15  # seconds: a model free again within this is worth the normal search (a call waits for it); later, the quick answer
 OUTAGE_MAX = 12  # offers of our price list checked on their pages when no model can help
 _AR_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"})
 
