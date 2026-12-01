@@ -556,19 +556,52 @@ def _variants_after(words: list[str], i: int) -> frozenset:
     return frozenset(got)
 
 
-def other_variant(title: str, eng: str) -> bool:
-    """The request names a model number ("12" in "realme 12 pro", not a size like "55 inch") and the title never
-    names that model: the number isn't in it (a "C85 Pro"), or every time it is it's another variant of it (Pro+ for
-    Pro, Pro for Pro Max, Pro for the plain one)."""
+_CODE = re.compile(r"[a-z]\d{1,3}[a-z]?")  # one letter and the model's number: "a15", "s24", "g54", "x9b", "r50"
+
+
+def _single_letter(w: str) -> bool:
+    return len(w) == 1 and "a" <= w <= "z"
+
+
+def _model_names(words: list[str]) -> list[tuple[str, int]]:
+    """Each model name the words carry, with where its variant words start: the word itself, and a code written
+    apart joined ("A 15" / "A-15": "a15")."""
+    out = []
+    for j, w in enumerate(words):
+        out.append((w, j))
+        if _single_letter(w) and j + 1 < len(words) and words[j + 1].isdigit() and len(words[j + 1]) <= 3:
+            out.append((w + words[j + 1], j + 1))
+    return out
+
+
+def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
+    """The request names a model number ("12" in "realme 12 pro", "a15" in "galaxy a15", not a size like "55 inch")
+    and the title never names that model: the number isn't in it (a "C85 Pro", an "A16" for an "A15"), or every time
+    it is it's another variant of it (Pro+ for Pro, Pro for Pro Max, Pro for the plain one). codes_only: only the
+    model codes with a letter ("a15"), never a number alone ("ثلاجة 16 قدم", "مقاس 46" are sizes no rule can tell)."""
     req = eng.lower().split()
     sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
     t = re.sub(r"\+", " plus ", _folded(title))
     t_words = [w for w in re.split(r"[^a-z0-9.]+", t) if w]
-    for i, w in enumerate(req):
-        if not w.isdigit() or (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4 or w in sizes:
+    names = _model_names(t_words)
+    for w, i in _model_names(req):
+        if w.isdigit():
+            if codes_only:
+                continue
+            if (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4 or w in sizes:
+                continue
+            if i > 0 and _single_letter(req[i - 1]):
+                continue  # "a 15": checked as "a15"
+        elif not _CODE.fullmatch(w) or w in ("5g", "4g"):
             continue
         want = _variants_after(req, i)
-        seen = [_variants_after(t_words, j) for j, x in enumerate(t_words) if x == w]
+        seen = [_variants_after(t_words, j) for x, j in names if x == w]
+        if not seen and not w.isdigit():
+            # an Arabic title writes the letter in Arabic ("جالاكسي ايه 15"): its number alone counts, unless a
+            # Latin letter before it makes it another model ("M 15")
+            num = re.sub(r"[a-z]", "", w)
+            seen = [_variants_after(t_words, j) for j, x in enumerate(t_words)
+                    if x == num and not (j and _single_letter(t_words[j - 1]))]
         if want not in seen:
             return True
     return False
@@ -659,9 +692,10 @@ def other_edition(title: str, eng: str) -> bool:
     return any(m.group(0)[:5] not in asked for m in re.finditer(rf"(?<![a-z])(?:{FLANKERS})(?![a-z])", _folded(title)))
 
 
-def why_not(title: str, eng: str) -> str | None:
+def why_not(title: str, eng: str, model: bool = True) -> str | None:
     """Why a product with this title isn't what the request (english_words output) asks for, or None when it is.
-    With no model to judge (the quick answer, noon's links), every offer passes these word checks first."""
+    With no model to judge (the quick answer, noon's links), every offer passes these word checks first. model=False
+    leaves the model number out: a close alternative (an "A16" for an "A15") passes, everything else is checked."""
     if not all(names_brand(title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
         return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
     if not same_kind(title, kinds_in(eng)):
@@ -670,7 +704,7 @@ def why_not(title: str, eng: str) -> str | None:
         return "lacks"  # "بارد ساخن" never shows a "Cooling Only" air conditioner
     if misses_feature(title, eng):
         return "feature"  # "لابتوب للالعاب" never shows a Celeron office laptop
-    if other_variant(title, eng):
+    if model and other_variant(title, eng):
         return "model"  # "ريلمي 12 برو" never shows the 12 Pro+, the plain 12 or a C85 Pro
     if not wants_accessory(eng) and (is_accessory(title) or made_for(title, eng)):
         return "accessory"  # "سماعة" never shows a cleaning kit, "ايفون 15" never a stand "compatible with iPhone 15"

@@ -194,3 +194,32 @@ def test_a_need_shows_several_models_not_ten_colors_of_one():
     assert len(agent._shown_varied(a16, {"need_based": False})) == 6
     # a need where only one model was found: all its offers stay (one result is worse)
     assert len(agent._shown_varied(a16, plan)) == 6
+
+
+def test_no_model_resting_offers_other_models_as_alternatives(monkeypatch):
+    """The model asked for isn't in our price list: the same brand's other models, marked as alternatives, and the
+    answer says first there's no confirmed match (never shown as the model asked for)."""
+    _stock()
+
+    async def free_later():
+        return 900.0
+
+    async def no_model(*a, **kw):
+        raise llm.LLMError(details="every model is resting")
+
+    async def nothing(*a, **kw):
+        return [], {}
+
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+        return picks, [], 0
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "free_in", free_later)
+    monkeypatch.setattr(llm, "ask_json", no_model)
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(agent, "_store_search", nothing)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(main, "DAILY_LIMIT", 0)
+    d = TestClient(main.app).post("/api/chat", json={"messages": [{"role": "user", "text": "موبايل سامسونج A35"}]}).json()
+    assert d["results"] and all(r["alternative"] and r["other_model"] for r in d["results"])
+    assert "Case" not in " ".join(r["title"] for r in d["results"])  # an accessory is no alternative
+    assert "مفيش تطابق مؤكد للموديل ده" in d["summary"]
