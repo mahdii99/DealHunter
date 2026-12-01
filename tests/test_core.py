@@ -1521,19 +1521,31 @@ def test_store_the_shopper_names_is_searched_on_its_own(monkeypatch):
 
 
 def test_search_box_ideas_follow_what_is_searched_and_trending(monkeypatch):
-    """The examples under the search box come from the site's recent searches + the web's trends (one LLM call,
-    kept for 12 hours); with no LLM or a bad answer the page keeps its built-in ones."""
+    """The examples under the search box come from the site's recent searches + the web's trends (one LLM call to
+    make them, one to proofread them, kept for 12 hours); with no LLM or a bad answer the page keeps its built-in ones."""
     from app import db, main, trending, websearch
     monkeypatch.setattr(main, "DEMO", False)
     monkeypatch.setattr(trending, "_memory", {})
+    monkeypatch.setattr(trending, "_tried", {})
     db.save_search(db.cache_key("سخان كهربا 50 لتر", "EG"), "EG", {"results": []})
     db.save_search(db.cache_key("ايفون 15", "EG"), "EG", {"results": []})
     prompts = []
 
     async def fake_ask(prompt, **kw):
         prompts.append(prompt)
-        return {"ar": ["عروض الجمعة البيضاء على الموبايلات", "سخان ٥٠ لتر رخيص", "x" * 80, "دفاية كهربا للشتا"],
-                "en": ["Black Friday phone deals", "Cheap 50L water heater", "x", "Electric heater for winter"]}
+        if len(prompts) == 1:
+            return {"ideas": [
+                {"ar": "عروض الموبايلات للجمعة البيضاء", "en": "Black Friday phones", "kind": "phones"},
+                {"ar": "سخان ٥٠ لتر رخيص", "en": "Cheap 50L water heater", "kind": "heaters"},
+                {"ar": "x" * 80, "en": "x", "kind": "phones"},
+                {"ar": "دورة تدريب مهارات مبيعات أونلاين", "en": "Online sales course", "kind": "courses"},
+                {"ar": "نواعم فيب مبيعًا في مصر", "en": "Vape", "kind": "grocery"},
+                {"ar": "دفاية كهربا للشتا", "en": "Electric heater for winter", "kind": "heaters"}]}
+        assert "نواعم فيب" in prompts[1] and "دورة تدريب" not in prompts[1]  # only real kinds are proofread
+        return {"ideas": [  # the proofreader fixed the wording and dropped the vape
+            {"ar": "موبايلات الجمعة البيضاء", "en": "Black Friday phones", "kind": "phones"},
+            {"ar": "سخان ٥٠ لتر رخيص", "en": "Cheap 50L water heater", "kind": "heaters"},
+            {"ar": "دفاية كهربا للشتا", "en": "Electric heater for winter", "kind": "heaters"}]}
 
     async def fake_search(client, query, max_results=8, **kw):
         return [{"url": "https://news.example/x", "title": "الأكثر مبيعا: دفايات", "snippet": "الشتا"}]
@@ -1545,21 +1557,40 @@ def test_search_box_ideas_follow_what_is_searched_and_trending(monkeypatch):
     assert db.recent_requests("EG") == ["ايفون 15", "سخان كهربا 50 لتر"]
     with TestClient(main.app) as c:
         d = c.get("/api/suggestions").json()
-        assert d["ar"] == ["عروض الجمعة البيضاء على الموبايلات", "سخان ٥٠ لتر رخيص", "دفاية كهربا للشتا"]
-        assert d["en"] == ["Black Friday phone deals", "Cheap 50L water heater", "Electric heater for winter"]
-        assert "ايفون 15" in prompts[0] and "الأكثر مبيعا: دفايات" in prompts[0]
-        assert c.get("/api/suggestions").json() == d and len(prompts) == 1  # kept, not made again
+        assert d["ar"] == ["موبايلات الجمعة البيضاء", "سخان ٥٠ لتر رخيص", "دفاية كهربا للشتا"]
+        assert d["en"] == ["Black Friday phones", "Cheap 50L water heater", "Electric heater for winter"]
+        assert "ايفون 15" in prompts[0] and "الأكثر مبيعا: دفايات" in prompts[0] and "heaters: سخانات" in prompts[0]
+        assert c.get("/api/suggestions").json() == d and len(prompts) == 2  # kept, not made again
     assert db.cache_key(db.TRENDING_KEY, "EG").removeprefix("EG:") not in db.recent_requests("EG")
     monkeypatch.setattr(trending, "_memory", {})  # after a restart: read back from the database
     monkeypatch.setattr(llm, "available", lambda: False)
-    assert asyncio.run(trending.suggestions())["ar"][0] == "عروض الجمعة البيضاء على الموبايلات"
+    assert asyncio.run(trending.suggestions())["ar"][0] == "موبايلات الجمعة البيضاء"
+
+
+def test_search_box_ideas_from_the_old_recipe_are_not_shown_and_failures_wait(monkeypatch):
+    from app import trending
+    monkeypatch.setattr(trending, "_memory", {"EG": {"ar": ["فيب نكهات مبيعًا في مصر", "a1", "a2"], "at": 9e12}})
+    monkeypatch.setattr(trending, "_tried", {})
+    calls = []
+
+    async def failing(prompt, **kw):
+        calls.append(prompt)
+        raise llm.LLMError(details="busy")
+
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", failing)
+    monkeypatch.setattr(trending.websearch, "available", lambda: False)
+    assert asyncio.run(trending.suggestions(wait=2)) == {}  # the page keeps its built-in examples
+    assert asyncio.run(trending.suggestions(wait=2)) == {} and len(calls) == 1  # not asked again on every visit
 
 
 def test_search_box_ideas_drop_english_when_it_does_not_line_up():
     from app import trending
-    assert trending._pairs(["هدية لأمي", "سماعة"], ["Gift for mom"]) == (["هدية لأمي", "سماعة"], [])
-    assert trending._pairs(["هدية لأمي", "سماعة"], ["Gift for mom", ""]) == (["هدية لأمي", "سماعة"], [])
-    assert trending._pairs("x", None) == ([], [])
+    ideas = trending._ideas({"ideas": [{"ar": "هدية لأمي", "en": "Gift for mom", "kind": "perfumes"},
+                                       {"ar": "سماعة", "en": "", "kind": "headphones"},
+                                       {"ar": "Gift", "en": "Gift", "kind": "perfumes"}]})
+    assert trending._pairs(ideas) == (["هدية لأمي", "سماعة"], [])
+    assert trending._ideas({"ideas": "x"}) == [] and trending._ideas(None) == []
 
 
 def test_search_engines_can_find_and_verify_the_site(monkeypatch):
