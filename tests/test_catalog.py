@@ -332,3 +332,33 @@ def test_a_store_without_page_numbers_is_read_from_a_few_pages_of_the_same_kind(
     got = asyncio.run(catalog.scrape(["btech.com"], ["flash"]))
     assert asked == ["https://btech.com/en/collection/black-friday-offers", "https://btech.com/en/collection/flash-sale-tvs"]
     assert got["btech.com flash"]["products"] == 1 and "no products read" in got["btech.com flash"]["error"]
+
+
+def test_the_web_offers_are_judged_while_the_first_offers_are_still_checked(monkeypatch):
+    """The judge of the web offers starts as soon as the first round's judge is done, side by side with the first
+    round's page checks (it used to wait for those checks too, so the shopper waited for one and then the other)."""
+    _stock()
+    prompts = []
+    _web_and_llm(monkeypatch, prompts, find=[Product("2B", "Samsung Galaxy A56 5G 256GB", 18900,
+                                                     "https://2b.com.eg/p/galaxy-a56")])
+    real_ask, real_check = llm.ask_json, agent.checked_only
+    judged_web = asyncio.Event()
+    seen = {}
+
+    async def ask(prompt, step="other", **kw):
+        out = await real_ask(prompt, step=step, **kw)
+        if "[2B]" in prompt:
+            judged_web.set()
+        return out
+
+    async def check(picks, options="", quick=False, **kw):
+        if quick:  # the first round's page checks: done only after the web offers were judged
+            seen["waited"] = await asyncio.wait_for(judged_web.wait(), 5)
+        return await real_check(picks, options, quick=quick, **kw)
+    monkeypatch.setattr(llm, "ask_json", ask)
+    monkeypatch.setattr(agent, "checked_only", check)
+    out = asyncio.run(agent.run("سامسونج A56", plan={"action": "search", "request": "سامسونج A56", "simple": True,
+                                                    "web_queries": ["Samsung Galaxy A56 price"]}))
+    assert seen["waited"] is True
+    assert len(prompts) == 2 and "already checked" in prompts[1]
+    assert len(out["results"]) == 8 and out["first_results"] == 7

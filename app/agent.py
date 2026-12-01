@@ -2378,18 +2378,30 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # (not only the ones on our price list's category pages)
     direct = asyncio.create_task(_store_search(queries + web_queries)) if websearch.available() else None
     found_direct: dict = {"products": [], "errors": {}}
+    # noon's links for this request (a database read): looked up while the stores are searched, not after
+    noon_task = asyncio.create_task(asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
+                                                      plan.get("request") or raw))
+    noon_for = (json.dumps(plan.get("product"), sort_keys=True, default=str), tuple(codes), plan.get("request") or raw)
+    handoff: asyncio.Future = asyncio.get_running_loop().create_future()  # the first round's judged offers
 
     async def first_round():
         """Our price list's offers and the big stores' own search results: judged and checked on their pages, and
         shown first while the other stores are searched on the web."""
         pool = list(stocked)
-        if direct:
-            got, found_direct["errors"] = await direct
-            found_direct["products"] = got
-            pool += [p for p in got if p.url not in have]
-        return await _first_results(pool, plan, raw, minp, maxp, codes, web_queries, options, vkey,
-                                    judged) if pool else None
+        try:
+            if direct:
+                got, found_direct["errors"] = await direct
+                found_direct["products"] = got
+                pool += [p for p in got if p.url not in have]
+            if not pool:
+                return None
+            return await _first_results(pool, plan, raw, minp, maxp, codes, web_queries, options, vkey,
+                                        judged, handoff=handoff)
+        finally:
+            _hand(handoff, None)
     first = asyncio.create_task(first_round()) if stocked or direct else None
+    if first is None:
+        _hand(handoff, None)
     famous = _famous_sites(plan)
     searched = web_queries
     try:
@@ -2409,28 +2421,39 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         else:
             source = "stores"
             products, errors = await _search_all(queries)
-        early = await first if first else None
+        # only the first round's judge is waited for (its offers aren't judged twice); its page checks go on side
+        # by side with the judge of the rest, so the shopper doesn't wait for one and then the other
+        pre = await handoff
+        if direct:  # (the first round has it already; this only waits when that round ended early)
+            await asyncio.wait([direct])
         products = found_direct["products"] + products
         errors = {**errors, **found_direct["errors"]}
-        if fast:
-            await fast
     except BaseException:
-        for task in (first, fast, direct):
-            if task:
-                task.cancel()
+        for task in (first, fast, direct, noon_task):
+            _drop(task)
         raise
     if steered := _take_steer(plan, searched=True):  # the shopper added to the request while we searched
         plan, raw = steered, steered.get("request") or raw  # (the judge reads the request as it is now)
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
-        early = None  # the first round's offers were picked for the old request: judged again with the rest
-    if early:  # the price list's offers were judged and checked already: only the rest goes to the judge now
-        early_ids = {_vid(p) for p in early["pool"]}
+        pre = None  # the first round's offers were picked for the old request: judged again with the rest
+        _drop(first)
+        first = None
+    if pre:  # the price list's offers were judged already: only the rest goes to the judge now
+        early_ids = {_vid(p) for p in pre["pool"]}
         products = [p for p in _dedupe(products) if _vid(p) not in early_ids]
     else:
         products = _dedupe(stocked + products)
+    try:
+        pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
+                                                                 vkey, known=pre["picks"] if pre else None)
+        early = await first if first and pre else None
+    except BaseException:
+        for task in (first, fast, noon_task):
+            _drop(task)
+        raise
+    if first and not pre:
+        _drop(first)  # (its judge failed: nothing more will come from it)
     shown_first = early["shown"] if early else []
-    pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
-                                                             vkey, known=shown_first)
     typical = typical or (early["typical"] if early else None)
     picks = list({id(p): p for p in picks}.values())
     gone, unchecked, pool_size = 0, [], len(pool) + (len(early["pool"]) if early else 0)
@@ -2511,8 +2534,14 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     picks = _shown_varied(_ordered(picks, options), plan)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
-    noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
-                                plan.get("request") or raw) or []
+    _drop(fast)  # the index's preview: the full answer replaces it now
+    if noon_for == (json.dumps(plan.get("product"), sort_keys=True, default=str), tuple(codes),
+                    plan.get("request") or raw):
+        noon = await noon_task or []
+    else:  # the shopper changed the request while we searched
+        _drop(noon_task)
+        noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
+                                       plan.get("request") or raw) or []
     used = llm.usage()
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
@@ -2544,23 +2573,35 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
 
 
 async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, maxp, codes: list[str],
-                         web_queries: list[str], options: str, vkey: str, judged: dict | None = None) -> dict | None:
+                         web_queries: list[str], options: str, vkey: str, judged: dict | None = None,
+                         handoff: asyncio.Future | None = None) -> dict | None:
     """The big stores' offers from our own price list: judged and checked on their own pages right away, and sent
     to the page as the first results (in ~10-20 s) while the web search for the other stores goes on. None when the
-    judge couldn't run (then they're judged with the rest)."""
+    judge couldn't run (then they're judged with the rest).
+    `handoff` gets {"pool", "picks"} as soon as the judge is done (None if it failed): the web offers' judge starts
+    then, side by side with this round's page checks, instead of waiting for them too."""
     t = time.monotonic()
+    pool, picks, typical = [], [], None
     try:
         info: dict = {}
         pool, picks, _, typical, _ = await _judge(stocked, plan, raw, minp, maxp, codes, web_queries, vkey, info=info,
                                                   budget=FIRST_JUDGE_BUDGET)
         if info.get("failed"):
+            _hand(handoff, None)
             return None
         # close alternatives are only offered when no store at all has the product: not before the web is searched
         picks = [p for p in {id(p): p for p in picks}.values() if not p.alternative]
+        _hand(handoff, {"pool": pool, "picks": picks})
         shown, unchecked, gone = await checked_only(picks, options, quick=True) if picks else ([], [], 0)
     except Exception as e:  # the full search still runs
         log.warning("agent: first results failed: %s: %s", type(e).__name__, e)
+        if handoff is not None and handoff.done() and handoff.result() is not None:
+            # judged already (the web offers' judge counts on that): its picks are checked with the full answer
+            return {"pool": pool, "shown": [], "later": picks, "gone": 0, "typical": typical}
+        _hand(handoff, None)
         return None
+    finally:
+        _hand(handoff, None)  # (cancelled before the judge answered)
     # pages the quick check had no time for are checked again with the full answer (not lost)
     later_urls = {u["url"] for u in unchecked}
     later = [p for p in picks if p.url in later_urls]
@@ -2575,6 +2616,21 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
                   "summary": _honest_summary("", firsts),
                   "note": "دي أول عروض من المتاجر الكبيرة واتأكدنا من سعرها، ولسه بدور في باقي المتاجر..."})
     return {"pool": pool, "shown": shown, "later": later, "gone": gone, "typical": typical}
+
+
+def _hand(future: asyncio.Future | None, value) -> None:
+    """Gives a waiting step its value once (later calls do nothing)."""
+    if future is not None and not future.done():
+        future.set_result(value)
+
+
+def _drop(task: asyncio.Task | None) -> None:
+    """A side task whose result is no longer needed: stopped, and its error (if any) read so it isn't logged as lost."""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
 
 
 MIN_RESULTS = 4  # fewer offers than this after the checks: one more search round in other stores
