@@ -135,6 +135,7 @@
        font-weight:500; white-space:pre-wrap; overflow-wrap:anywhere; }
   [dir="ltr"] .u { border-radius:18px 18px 6px 18px; }
   .a { display:flex; flex-direction:column; gap:12px; }
+  .a.stale .grid { opacity:.45; transition:opacity .2s; }  /* found before the shopper's addition: being re-checked */
   .und { font-weight:600; }
   .sugg, .req, .meta, .hint-line { font-size:13px; color:var(--muted); }
   .meta.live { display:flex; align-items:center; gap:8px; font-size:14px; }
@@ -561,7 +562,9 @@ const T = {
     links: 'روابط', footerNote: 'الموقع مجاني ومش تبع أي متجر.', affNote: 'بعض لينكات المتاجر فيها كود شراكة بتاعنا: لو اشتريت ممكن ناخد عمولة صغيرة من المتجر، والسعر عليك هو هو.',
     cheap: 'الأرخص', trust: 'الأعلى ثقة', deals: 'عليها خصم', sortLabel: 'ترتيب النتايج', noDeals: 'مفيش نتايج عليها خصم في الطلب ده.',
     open: 'افتح في المتجر', save: 'احفظ', savedOne: 'اتحفظ', share: 'شارك', copied: 'اتنسخ الرابط', report: 'النتيجة دي غلط؟',
-    thanks: 'شكرًا، هنراجعها ونصلحها.', understanding: 'بفهم طلبك...', error: 'حصلت مشكلة، جرب تاني.', retrying: 'ثانية واحدة، بحاول تاني...', sec: 'ث',
+    thanks: 'شكرًا، هنراجعها ونصلحها.', understanding: 'بفهم طلبك...', steering: 'بضيف كلامك للطلب...',
+    addMore: 'ضيف تفاصيل لطلبك وأنا بدور...', stopped: 'وقفت البحث ده عشان طلبك الجديد.',
+    steered: x => `ضفت "${x}" لطلبك وبراجع النتايج عليه، والنتيجة هتتحدث هنا لوحدها.`, error: 'حصلت مشكلة، جرب تاني.', retrying: 'ثانية واحدة، بحاول تاني...', sec: 'ث',
     fbTitle: 'صندوق الشكاوى والمقترحات', fbSub: 'رأيك بيفرق معانا، وبنرد على كل رسالة فيها وسيلة تواصل.', fbKind: 'نوع الرسالة',
     kComplaint: 'شكوى', kSuggestion: 'اقتراح', kResult: 'مشكلة في نتيجة', kQuestion: 'سؤال', fbMsg: 'رسالتك',
     fbMsgPh: 'احكيلنا حصل إيه، أو نفسك الموقع يعمل إيه...', fbContact: 'إيميلك أو رقمك', optional: '(اختياري، عشان نرد عليك)',
@@ -594,7 +597,9 @@ const T = {
     links: 'Links', footerNote: 'Free to use, not owned by any store.', affNote: 'Some store links carry our affiliate code: we may earn a small commission if you buy, at no extra cost to you.',
     cheap: 'Cheapest', trust: 'Most trusted', deals: 'On sale', sortLabel: 'Sort results', noDeals: 'No discounted results for this request.',
     open: 'Open in store', save: 'Save', savedOne: 'Saved', share: 'Share', copied: 'Link copied', report: 'Wrong result?',
-    thanks: 'Thanks, we’ll review and fix it.', understanding: 'Understanding your request...', error: 'Something went wrong, try again.', retrying: 'One moment, trying again...', sec: 's',
+    thanks: 'Thanks, we’ll review and fix it.', understanding: 'Understanding your request...', steering: 'Adding this to your request...',
+    addMore: 'Add details to your request while I search...', stopped: 'Stopped this search for your new request.',
+    steered: x => `Added "${x}" to your request; checking the results against it, they’ll update here by themselves.`, error: 'Something went wrong, try again.', retrying: 'One moment, trying again...', sec: 's',
     fbTitle: 'Complaints & suggestions', fbSub: 'Your opinion matters. We reply to every message that includes a way to reach you.', fbKind: 'Message type',
     kComplaint: 'Complaint', kSuggestion: 'Suggestion', kResult: 'Problem with a result', kQuestion: 'Question', fbMsg: 'Your message',
     fbMsgPh: 'Tell us what happened, or what you wish the site could do...', fbContact: 'Email or phone', optional: '(optional, so we can reply)',
@@ -896,7 +901,7 @@ async function drawChats() {  // the "your chats" list (signed-in shoppers only)
   $$('.chats-list').forEach(el => { el.innerHTML = html; });
 }
 async function openChat(id) {
-  if (b.disabled) return;
+  if (running) return;
   try {
     const c = await api('/api/chats/' + id);
     chatId = c.id; closeAll(); showTurns(c.data); saveChat(true);  // opening it doesn't make it newer
@@ -913,16 +918,31 @@ function lastResults() {  // the results on screen now, so a question about them
     unconfirmed: !!p.unconfirmed, option: p.option || null, option_ok: p.option_ok ?? null, lowest_seen: p.lowest_seen ?? null, previous_price: p.previous_price ?? null, note: p.note || null,
     real_discount: p.price_verdict ? p.price_verdict.kind : null})) : [];
 }
-async function send(text) {
-  text = text.trim(); if (text.length < 2 || b.disabled) return;
+// the search running now: what the shopper writes meanwhile is added to it (steer), like telling a salesperson
+// "11 or 13 kilo" while they look, instead of waiting or starting over
+let running = null;
+async function send(text, opts = {}) {
+  text = text.trim(); if (text.length < 2) return;
+  if (running) return steer(text);
   hero.hidden = true; q.value = '';
-  add('u', esc(text));
+  if (!opts.quiet) add('u', esc(text));  // quiet: its bubble is on screen already (written while the last search ran)
   if (!history.length) remember(text);
-  history.push({role: 'user', text});
+  if (!opts.inHistory) history.push({role: 'user', text});
   const a = add('a', `<div class="sum" hidden>${SPARK}<div><span class="typing"></span></div></div>` +
                      `<div class="meta live"><span class="step">${t('understanding')}</span> <span class="secs"></span></div>`);
   const step = a.querySelector('.step'), secs = a.querySelector('.secs'), t0 = Date.now();
   const live = a.querySelector('.sum'), liveText = live.querySelector('span');
+  let finish;
+  const run = running = {id: newId(), a, steered: [], reply: '', inHistory: false, aborted: false,
+                         ctrl: new AbortController(), done: new Promise(res => { finish = res; })};
+  run.say = (said, note) => {  // an addition the search took: the answer moves under it and says what changed
+    chat.appendChild(a); a.classList.add('stale');
+    if (a.querySelector('.meta.live')) { live.hidden = false; liveText.textContent = said; run.reply = said; }
+    a.querySelector('.hint-line.steered')?.remove();
+    a.insertAdjacentHTML('afterbegin', `<div class="hint-line steered">${esc(note)}</div>`);
+    a.scrollIntoView({behavior: 'smooth', block: 'start'});
+  };
+  q.placeholder = t('addMore');
   let earlyIdx = null;  // the first checked offers (big stores, from our price list) shown while the search goes on
   const showEarly = data => {
     const d = {...data, action: 'search'};
@@ -935,29 +955,30 @@ async function send(text) {
   const timer = setInterval(() => { secs.textContent = Math.round((Date.now() - t0) / 1000) + ' ' + t('sec'); }, 1000);
   // the answer on screen: at the end, or after ~25 s with the offers checked so far (pending: the search goes on in
   // the other stores, the shopper can read and type meanwhile, and the full answer replaces it when it comes)
-  let interimShown = false, histIdx = null, turnIdx = null, myTurns = null;
+  let interimShown = false, histIdx = null, turnIdx = null, myTurns = null, final = null;
   const showAnswer = (d, pending) => {
     if (myTurns && myTurns !== turns) return;  // the shopper opened another chat meanwhile
     if (d.action === 'search') currentRequest = d.request || currentRequest;
     const msg = {role: 'assistant', text: said(d).slice(0, 1500)};
-    if (histIdx === null) { histIdx = history.length; history.push(msg); } else history[histIdx] = msg;
+    if (histIdx === null) { histIdx = history.length; history.push(msg); run.inHistory = true; } else history[histIdx] = msg;
     const idx = earlyIdx ?? (interimShown ? Number(a.dataset.turn) : shown.length);
     a.dataset.turn = idx; shown[idx] = d;
-    const kept = {u: text, d: {...d, pending: false}};  // a refresh shows it as it is, not as still searching
+    const kept = {u: [text, ...run.steered].join('، '), d: {...d, pending: false}};  // a refresh shows it as it is, not as still searching
     if (turnIdx === null) { if (!turns.length) chatId = newId(); turnIdx = turns.length; turns.push(kept); myTurns = turns; }
     else turns[turnIdx] = kept;
     saveChat();
+    a.classList.remove('stale');
     a.innerHTML = render(d, idx);
-    if (pending && !interimShown) { interimShown = true; clearInterval(timer); b.disabled = false; q.focus(); }
+    if (pending && !interimShown) { interimShown = true; clearInterval(timer); q.focus(); }
   };
-  b.disabled = true;
   try {
     // progress arrives line by line (what the agent is doing now, and its reply while it's written),
     // the whole answer comes in the last line
     const body = JSON.stringify({messages: history.slice(-12), request: currentRequest, shown: lastResults(),
-                                 price_min: price.min, price_max: price.max, ...lastBudget()});
+                                 price_min: price.min, price_max: price.max, ...lastBudget(), run_id: run.id});
     const once = async () => {
-      const r = await fetch('/api/chat/stream', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
+      const r = await fetch('/api/chat/stream', {method: 'POST', headers: {'Content-Type': 'application/json'}, body,
+                                                 signal: run.ctrl.signal});
       if (!r.ok || !r.body) throw Object.assign(new Error(r.status), {status: r.status});
       const reader = r.body.getReader(), dec = new TextDecoder();
       let buf = '';
@@ -971,7 +992,7 @@ async function send(text) {
           if (!line) continue;
           const ev = JSON.parse(line);
           if (ev.type === 'status') step.textContent = ev.text;
-          else if (ev.type === 'reply') { live.hidden = false; liveText.textContent = ev.text; }
+          else if (ev.type === 'reply') { if (!run.steered.length) { live.hidden = false; liveText.textContent = ev.text; run.reply = ev.text; } }
           else if (ev.type === 'partial') { if (!interimShown) showEarly(ev.data); }
           else if (ev.type === 'done' && ev.data.pending) showAnswer(ev.data, true);  // the rest keeps coming
           else if (ev.type === 'done' || ev.type === 'update') return ev.data;
@@ -983,8 +1004,10 @@ async function send(text) {
     let d;
     try { d = await once(); }
     catch (e) {
+      if (run.aborted) throw e;
       if (interimShown) {  // the checked offers are on screen already: only the late ones are lost
-        a.querySelector('.hint-line.pending')?.remove(); return;
+        a.querySelector('.hint-line.pending')?.remove(); a.querySelector('.hint-line.steered')?.remove();
+        a.classList.remove('stale'); return;
       }
       // a dropped connection or a server hiccup: try once more by itself before showing an error
       // (not for answers the server meant, like the daily limit or a bad message)
@@ -994,14 +1017,61 @@ async function send(text) {
       d = await once();
     }
     showAnswer(d, false);
+    final = d;
   } catch (err) {
+    if (run.aborted) {  // the shopper asked for another product meanwhile: this search stopped for it
+      a.classList.remove('stale');
+      a.innerHTML = `<div class="hint-line">${t('stopped')}</div>`;
+      return;
+    }
     if (interimShown) return;
-    history.pop();
+    const at = history.map(m => m.role === 'user' && m.text).lastIndexOf(text);
+    if (!run.inHistory && !run.steered.length && at >= 0) history.splice(at, 1);
     if (earlyIdx !== null) {  // the first offers stay on screen (their prices were checked): only the rest failed
       a.querySelector('.meta.live')?.remove(); a.querySelector('.sum[hidden]')?.remove();
       a.insertAdjacentHTML('beforeend', `<div class="err">${t('error')}</div>`);
     } else a.innerHTML = `<div class="err">${t('error')}</div>`;
-  } finally { clearInterval(timer); if (!interimShown) { b.disabled = false; q.focus(); } }
+  } finally {
+    clearInterval(timer);
+    if (running === run) { running = null; q.placeholder = t('placeholder'); }
+    finish();
+    if (!run.aborted && !interimShown) q.focus();
+    // an addition the search took too late to use (it answered from a saved search, or asked a question first):
+    // it goes on as the next message, already planned on the server
+    const late = final && run.steered.filter(x => !(final.steered || []).includes(x)).pop();
+    if (late) send(late, {quiet: true, inHistory: true});
+  }
+}
+// the shopper wrote while their search runs: the server reads it with the chat and adds it to that search, or
+// answers it (a question), or it is another request: then the old search stops and this one starts
+async function steer(text) {
+  const run = running; q.value = '';
+  add('u', esc(text));
+  const note = add('a', `<div class="meta live"><span class="step">${t('steering')}</span></div>`);
+  const ctx = history.slice(-11);
+  if (!run.inHistory && run.reply) ctx.push({role: 'assistant', text: run.reply});  // e.g. the question it asked
+  history.push({role: 'user', text});
+  let r;
+  try {
+    r = await api('/api/chat/steer', {method: 'POST', body: JSON.stringify({
+      messages: [...ctx, {role: 'user', text}], request: currentRequest, shown: lastResults(),
+      price_min: price.min, price_max: price.max, ...lastBudget(), run_id: run.id})});
+  } catch (e) { r = {live: false}; }
+  if (r && r.applied && running === run) {
+    note.remove(); run.steered.push(text);
+    return run.say(r.reply || t('steered')(text), t('steered')(text));
+  }
+  if (r && r.answer) {  // a question about the offers, or one back to the shopper: answered, the search goes on
+    history.push({role: 'assistant', text: said(r.answer).slice(0, 1500)});
+    note.dataset.turn = shown.length; shown.push(r.answer); note.innerHTML = render(r.answer, shown.length - 1);
+    return;
+  }
+  note.remove();
+  if (r && r.reason === 'new' && running === run && !run.inHistory) {  // another product: no use finishing the old one
+    run.aborted = true; run.ctrl.abort();
+  }
+  await run.done;
+  send(text, {quiet: true, inHistory: true});
 }
 // "search more stores" under an answer with few offers: one more round in other stores (about a minute); the new
 // checked offers join that answer's list
@@ -1043,6 +1113,7 @@ async function moreStores(btn) {
   } catch (e) { btn.disabled = false; btn.textContent = t('moreStores'); toast(t('error')); }
 }
 function newChat() {
+  if (running) { running.aborted = true; running.ctrl.abort(); running = null; q.placeholder = t('placeholder'); }
   turns = []; chatId = newId(); saveChat(); setPrice(null, null);
   history = []; currentRequest = ''; shown.length = 0; chat.innerHTML = ''; hero.hidden = false; closeAll(); q.focus();
 }
