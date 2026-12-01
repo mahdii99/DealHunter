@@ -37,7 +37,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, coupons, db, deals, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 
@@ -644,8 +644,11 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]} if plan else \
         {"max_price": earlier[1], "min_price": earlier[0]}
     if plan and plan["action"] == "ask":  # like a salesperson: one question first, to recommend the right thing
+        # tap answers that lead to another product / brand / budget only when our index has offers for them
+        options = await _doable(plan.get("options") or [], plan.get("request") or turn.request or newest, budget,
+                                fill=True)
         log.info("=" * 70 + "\n")
-        return {"action": "ask", "question": plan["question"], "options": plan.get("options") or [],
+        return {"action": "ask", "question": plan["question"], "options": options,
                 "request": turn.request, "results": [], "demo": DEMO, **budget}
     if plan and plan["action"] == "recommend":
         # products that fit the need: found in the stores right away, so the shopper sees real offers (checked price,
@@ -661,7 +664,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     if plan and plan["action"] == "answer":  # a question about the shown results: answer it, no new search
         log.info("=" * 70 + "\n")
         return {"action": "answer", "answer": plan["answer"], "table": plan.get("table"),
-                "suggestions": plan["suggestions"], "request": turn.request or plan["request"],
+                "suggestions": await _doable(plan["suggestions"], turn.request or plan["request"], budget), "request": turn.request or plan["request"],
                 "results": [], "demo": DEMO, **budget}
     if failed and turn.request and newest.rstrip().endswith(("?", "؟")):
         # a question about the results needs the LLM; gluing it onto the old request would search for nonsense
@@ -706,7 +709,21 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         payload = await _search(request, plan=plan, budget_text=said)
     if plan and not payload.get("suggestions"):  # next steps the shopper can tap (the judge's, from the results, first)
         payload["suggestions"] = plan.get("suggestions") or []
+    if payload.get("suggestions"):
+        payload["suggestions"] = await _doable(payload["suggestions"], request, budget)
     return {**payload, "action": "search"}
+
+
+async def _doable(options: list[str], request: str, budget: dict, fill: bool = False) -> list[str]:
+    """Chips the shopper can tap and get results for (app/choices.py): a database read, off the event loop."""
+    if not options and not fill or DEMO:
+        return options
+    try:
+        return await asyncio.to_thread(choices.doable, options, request, budget.get("min_price"),
+                                       budget.get("max_price"), fill)
+    except Exception:  # a nice-to-have check: the chips as the planner wrote them
+        log.exception("chat: checking the chips failed")
+        return options
 
 
 class Report(BaseModel):

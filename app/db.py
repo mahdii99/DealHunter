@@ -612,14 +612,18 @@ _CATALOG_COLS = ("url", "store", "title", "price", "old_price", "image", "catego
                  "keywords")
 
 
-def catalog_like(words: list[str], market: str, since: float, limit: int = 300, found_since: float | None = None) -> list[dict]:
+def catalog_like(words: list[str], market: str, since: float, limit: int = 300, found_since: float | None = None,
+                 categories: tuple[str, ...] = ()) -> list[dict]:
     """Catalog products seen since `since` (offers a search found: since `found_since`) whose title or the words the
-    LLM gave it (keywords, English and Arabic) have any of these words (the caller ranks them)."""
+    LLM gave it (keywords, English and Arabic) have any of these words, or that a store lists in one of these
+    `categories` (a phone's title often doesn't say "phone"), the ones with most of the words first."""
     words = [w.lower() for w in words if w][:8]
+    categories = tuple(c for c in categories if c)[:8]
     if not words:
         return []
     text = "LOWER(title || ' ' || keywords)"
-    like = " OR ".join(f"{text} LIKE ?" for _ in words)
+    like = " OR ".join([f"{text} LIKE ?" for _ in words] + ([f"category IN ({', '.join('?' * len(categories))})"]
+                                                            if categories else []))
     # the products with the most of these words first (the words come rarest first, so the first ones weigh more):
     # with thousands of products, "samsung" alone matches TVs and fridges too, and a newest-first cut lost the phone
     score = " + ".join(f"(CASE WHEN {text} LIKE ? THEN {len(words) - i} ELSE 0 END)" for i in range(len(words)))
@@ -627,7 +631,7 @@ def catalog_like(words: list[str], market: str, since: float, limit: int = 300, 
     pats = [f"%{w}%" for w in words]
     rows = _db.run(f"SELECT {', '.join(_CATALOG_COLS)} FROM catalog "
                    f"WHERE market = ? AND {fresh} AND ({like}) ORDER BY ({score}) DESC, seen_at DESC LIMIT ?",
-                   (market, since, since if found_since is None else found_since, *pats, *pats, limit))
+                   (market, since, since if found_since is None else found_since, *pats, *categories, *pats, limit))
     return [dict(zip(_CATALOG_COLS, r)) for r in rows]
 
 
