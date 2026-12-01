@@ -181,11 +181,19 @@ _MODEL_CACHE: dict[str, tuple[float, list[str]]] = {}
 _COOLDOWN: dict[str, float] = {}  # model -> time until which we skip it (it was busy / timed out)
 _LAST_GOOD: list[str] = []        # the model that answered last time is tried first
 _SLOW_COUNT: dict[str, int] = {}  # model -> timeouts in a row
+_SLOW_AT: dict[str, float] = {}   # model -> when it last timed out (an old streak starts over)
+# Models resting only because they were slow or failed oddly (timeout, network error, cut off): they still CAN answer,
+# just not first. They go last in the queue, but they never make a request say "every model is busy" (live 2026-12-01:
+# shoppers got the busy answer while every model had most of its free quota left, because one search's slow or
+# hedged-away calls put model after model to rest for minutes). Only a provider's own "no" (429/503, used-up daily
+# quota, not allowed, retired) is a hard rest.
+_SOFT: set[str] = set()
 COOLDOWN_SECONDS = 180   # timed out (busy right now, or the prompt was big): try others for a few minutes
 GONE_SECONDS = 30 * 86400  # 410: the provider retired the model
 UNPAID_SECONDS = 1800   # 402 (no active plan on the key): ask again after this
 BUSY_SECONDS = 60        # 429 per-minute limit / 503 overloaded: usually fine again within a minute
-SLOW_MAX = 3600         # a model that keeps timing out rests longer each time (3, 6, 12... min), up to an hour
+SLOW_MAX = 900          # a model that keeps timing out rests longer each time (3, 6, 12 min), up to 15 min
+SLOW_FORGET = 3600      # a timeout this long after the last one starts a new streak
 HEDGE_MIN = 4           # a model that hasn't answered after this long (or 40% of its timeout): ask the next one too,
 HEDGE_SHARE = 0.4       # and take whichever answers first, so one slow model can't use up the whole budget
 MAX_PARALLEL = 3        # at most this many models asked at once for one call
@@ -200,6 +208,7 @@ def _load_state() -> None:
         return
     now = time.time()
     _COOLDOWN.update({m: t for m, t in data.get("cooldown", {}).items() if isinstance(t, (int, float)) and t > now})
+    _SOFT.update(m for m in data.get("soft", []) if isinstance(m, str) and m in _COOLDOWN)
     if isinstance(data.get("last_good"), str):
         _LAST_GOOD[:] = [data["last_good"]]
 
@@ -209,6 +218,7 @@ def _save_state() -> None:
     try:
         STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
         STATE_FILE.write_text(json.dumps({"cooldown": {m: t for m, t in _COOLDOWN.items() if t > now},
+                                          "soft": sorted(m for m in _SOFT if _COOLDOWN.get(m, 0) > now),
                                           "last_good": last_model() if _LAST_GOOD else None}), encoding="utf-8")
     except OSError:
         pass
@@ -558,6 +568,7 @@ def load_reported() -> None:
                                                                "out_until", "at")})
         if (until := row["out_until"] or 0) > now and not row["name"].endswith(":*"):
             _COOLDOWN[row["name"]] = max(_COOLDOWN.get(row["name"], 0), until)
+            _SOFT.discard(row["name"])
 
 
 def reported(provider: str, model: str) -> dict | None:
@@ -607,6 +618,7 @@ def _note_minute_left(model: str, r: httpx.Response) -> None:
     wait = _duration(r.headers.get("x-ratelimit-reset-tokens"))
     if left < MINUTE_TOKENS_LOW and wait and 0 < wait <= 120:
         _COOLDOWN[model] = max(_COOLDOWN.get(model, 0), time.time() + wait)
+        _SOFT.discard(model)
 
 
 def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> None:
@@ -628,12 +640,20 @@ def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> No
                             else _daily_quota_reset(utc_midnight=model.startswith("@cf/")) if daily or refused
                             else time.time() + min(BUSY_SECONDS, hint + 0.5) if hint is not None
                             else time.time() + (BUSY_SECONDS if busy else COOLDOWN_SECONDS))
+    if r is None:  # timed out or failed oddly: it can still answer, so it never counts as "busy" for the shopper
+        _SOFT.add(model)
+    else:
+        _SOFT.discard(model)
     if busy and not daily:
         _missed(model, "busy")
     if slow:
         _missed(model, "slow")
+        now = time.time()
+        if now - _SLOW_AT.get(model, 0) > SLOW_FORGET:
+            _SLOW_COUNT.pop(model, None)
+        _SLOW_AT[model] = now
         _SLOW_COUNT[model] = n = _SLOW_COUNT.get(model, 0) + 1
-        _COOLDOWN[model] = time.time() + min(SLOW_MAX, COOLDOWN_SECONDS * 2 ** (n - 1))
+        _COOLDOWN[model] = now + min(SLOW_MAX, COOLDOWN_SECONDS * 2 ** (n - 1))
     if daily:
         log.warning("LLM %s: daily free quota used up, skipping it until it resets", model)
         problems.note("llm_quota", f"{model}: daily free quota used up (429)")
@@ -718,7 +738,8 @@ def _pick(available: list[str], preferred: tuple[str, ...], custom: str | None, 
     picked = [m for m in order if m in available]
     if provider == "gemini":  # newest flash models first, skip special-purpose ones
         extra = sorted((m for m in available if "flash" in m and not any(
-            x in m for x in ("image", "tts", "audio", "live", "embedding", "thinking", "exp", "preview"))), reverse=True)
+            x in m for x in ("image", "tts", "audio", "live", "embedding", "thinking", "exp", "preview", "omni"))),
+            reverse=True)
     elif provider == "nvidia":  # models get retired often (410): fall back to the other big models it lists
         extra = sorted((m for m in available if _big_model(m)), key=_size, reverse=True)
     elif provider in ("mistral", "cloudflare", "cerebras"):  # big catalogs: only our known-good picks
@@ -733,6 +754,14 @@ def _pick(available: list[str], preferred: tuple[str, ...], custom: str | None, 
         extra = [m for m in available if not any(x in m for x in ("whisper", "guard", "tts", "prompt", "compound", "orpheus",
                                                                   "allam", "gemma", "distil", "safeguard"))]
     return [m for m in dict.fromkeys(picked + extra) if not _gone(m)][:limit]
+
+
+def hard_wait(model: str, now: float | None = None) -> float:
+    """Seconds until this model may be asked because its provider allows it again (0 = now). A model resting only
+    for being slow counts as free: it answers, just later than the others."""
+    if model in _SOFT:
+        return 0.0
+    return max(0.0, _COOLDOWN.get(model, 0) - (now or time.time()))
 
 
 def _gone(model: str) -> bool:
@@ -863,7 +892,7 @@ async def free_in() -> float | None:
     if not attempts:
         return None
     now = time.time()
-    return max(0.0, min(_COOLDOWN.get(a[1], 0) - now for a in attempts))
+    return min(hard_wait(a[1], now) for a in attempts)
 
 
 async def ask_json(prompt: str, timeout: float = 10, prefer: str | None = None, spread: int = 0,
@@ -936,7 +965,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             # every model is resting: only the ones free again within this call's time are worth waiting for. A model
             # retired (410) or out of its daily quota can't answer now; asking it again only adds another failure
             # (live 2026-11-25: one search asked a retired model 8 times while the shopper waited)
-            ready = [a for a in attempts if _COOLDOWN.get(a[1], 0) - now < (budget or TOTAL_BUDGET)]
+            # A model resting only for being slow is asked too (soonest free first): slow beats "busy"
+            ready = sorted((a for a in attempts if hard_wait(a[1], now) < (budget or TOTAL_BUDGET)),
+                           key=lambda a: (hard_wait(a[1], now), a[1] in _SOFT))
             if not ready:
                 _failed(step, "every model", "resting")
                 problems.note("llm_busy", f"step {step}: every model is resting")
@@ -981,11 +1012,11 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             # free soonest (if it is within our time) instead of giving up while there's time left.
             now = time.time()
             soon = [x for x in attempts if (x[1] not in tries or (x[1] in busy and tries[x[1]] < 2))
-                    and _COOLDOWN.get(x[1], 0) - now < left - 3]
+                    and hard_wait(x[1], now) < left - 3]
             if not soon:
                 return None
-            a = min(soon, key=lambda x: (_COOLDOWN.get(x[1], 0), not preferred(x)))
-            wait = _COOLDOWN.get(a[1], 0) - now
+            a = min(soon, key=lambda x: (hard_wait(x[1], now), x[1] in _SOFT, not preferred(x)))
+            wait = hard_wait(a[1], now)
             if wait > 0:
                 log.info("LLM: all models busy, waiting %.1fs for %s", wait, a[1])
                 await asyncio.sleep(wait)
@@ -1007,7 +1038,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 return provider, model, None, e, time.monotonic() - t, limit
 
         running: dict[asyncio.Task, tuple[str, float]] = {}
-        last_launch, exhausted = -1e9, False
+        last_launch, exhausted, answered = -1e9, False, False
         try:
             while True:
                 left = left_now()
@@ -1061,6 +1092,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         if _LAST_GOOD != [model] and not bulk:  # page reads don't decide who judges next
                             _LAST_GOOD[:] = [model]
                             _save_state()
+                        answered = True
                         return data
                     errors.append(f"{model}: {r.status_code}")
                     _failed(step, model, str(r.status_code))
@@ -1078,7 +1110,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 _failed(step, model, "out of time")
                 if time.monotonic() - since >= hedge:  # it was slow too: let the others go first next time
                     _missed(model, "slow")
-                    _rest(model)
+                    if not answered:  # (a model only beaten by a faster one is not put to rest: it wasn't failing)
+                        _rest(model)
             if running:
                 await asyncio.gather(*running, return_exceptions=True)  # let them stop before the client closes
     problems.note("llm_busy", f"step {step}: " + ", ".join(errors[-8:] or ["timeout"]))

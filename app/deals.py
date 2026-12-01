@@ -46,23 +46,22 @@ def candidates(now: float | None = None) -> list[dict]:
     if not rows:
         return []
     rows = _accessories_apart(rows)
-    hist = db.histories([r["url"] for r in rows], now - HISTORY_DAYS * 86400)
-    out = []
+    by_url: dict[str, list[dict]] = {}
     for r in rows:
-        points = hist.get(r["url"]) or []
-        before = [p["price"] for p in points if now - HISTORY_DAYS * 86400 <= p["seen_at"] < now - 20 * 3600]
-        low = min(before) if before else None
-        drop = round((low - r["price"]) / low * 100) if low and low > r["price"] else 0
-        off = (round((r["old_price"] - r["price"]) / r["old_price"] * 100)
-               if r.get("old_price") and r["old_price"] > r["price"] else 0)
-        judged = pricechart.verdict(points, r["price"], r.get("old_price"), now)
-        trail = [[round(p["seen_at"]), p["price"]] for p in points]  # for the card's small chart
-        if drop >= MIN_DROP and drop <= 70:
-            out.append({**r, "kind": "drop", "was": low, "pct": drop, "hist": trail})
-        elif off and _store_deal(r["price"], r["old_price"], judged):
-            # a "before" price this page never asked in 30 days is no deal (stores inflate it)
-            out.append({**r, "kind": "store", "was": r["old_price"], "pct": off, "hist": trail,
-                        "real": bool(judged and judged["kind"] == "real")})
+        by_url.setdefault(r["url"], []).append(r)
+    found: dict[int, dict] = {}
+    # the history a few hundred pages at a time, each chunk dropped once judged (all of it at once didn't fit the
+    # free server's memory: see db.history_chunks)
+    for hist in db.history_chunks(list(by_url), now - HISTORY_DAYS * 86400):
+        for url, points in hist.items():
+            for r in by_url.pop(url, []):
+                if (d := _candidate(r, points, now)) is not None:
+                    found[id(r)] = d
+    for left in by_url.values():  # never priced before: only the store's own discount can make it a deal
+        for r in left:
+            if (d := _candidate(r, [], now)) is not None:
+                found[id(r)] = d
+    out = [found[id(r)] for r in rows if id(r) in found]  # the price list's order (ties keep it)
     def best(d: dict) -> tuple:  # a real drop first, then the biggest cut
         return d["kind"] != "drop", -d["pct"], -(d["was"] - d["price"])
     out.sort(key=best)
@@ -83,7 +82,32 @@ def candidates(now: float | None = None) -> list[dict]:
         per_cat[d["category"]] = per_cat.get(d["category"], 0) + 1
         per_store[d["store"]] = per_store.get(d["store"], 0) + 1
         picked.append(d)
+    # the card's small chart, only for the picked ones (a trail for every product judged took ~70 MB)
+    for hist in db.history_chunks([d["url"] for d in picked], now - HISTORY_DAYS * 86400):
+        for d in picked:
+            if d["url"] in hist:
+                d["hist"] = [[round(p["seen_at"]), p["price"]] for p in hist[d["url"]]]
+    for d in picked:
+        d.setdefault("hist", [])
     return sorted(picked, key=best)
+
+
+def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
+    """One price list product as a deal candidate (with how its price moved), or None."""
+    before = [p["price"] for p in points if now - HISTORY_DAYS * 86400 <= p["seen_at"] < now - 20 * 3600]
+    low = min(before) if before else None
+    drop = round((low - r["price"]) / low * 100) if low and low > r["price"] else 0
+    off = (round((r["old_price"] - r["price"]) / r["old_price"] * 100)
+           if r.get("old_price") and r["old_price"] > r["price"] else 0)
+    if drop >= MIN_DROP and drop <= 70:
+        return {**r, "kind": "drop", "was": low, "pct": drop}
+    if off:
+        judged = pricechart.verdict(points, r["price"], r.get("old_price"), now)
+        if _store_deal(r["price"], r["old_price"], judged):
+            # a "before" price this page never asked in 30 days is no deal (stores inflate it)
+            return {**r, "kind": "store", "was": r["old_price"], "pct": off,
+                    "real": bool(judged and judged["kind"] == "real")}
+    return None
 
 
 def _store_deal(price: float, old: float, judged: dict | None) -> bool:

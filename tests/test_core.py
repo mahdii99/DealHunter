@@ -696,6 +696,55 @@ def test_search_free_service_first_cached_and_metered_only_as_fallback(monkeypat
     assert hits == ["api.keenable.ai", "api.keenable.ai", "api.tavily.com"]
 
 
+def test_monthly_quota_services_get_a_daily_share(monkeypatch):
+    """A monthly-quota service answers at most its even daily share (what's left / days left), so a busy day or a
+    run of empty free searches can't use up the month early; the free services aren't limited by it."""
+    from app import websearch
+    monkeypatch.setattr(websearch, "KEYLESS", True)
+    monkeypatch.setenv("TAVILY_API_KEY", "t")
+    monkeypatch.setenv("SEARCH_MONTHLY_LIMITS", "tavily=31")
+    websearch._REST.clear()
+    hits = []
+
+    def handler(request: httpx.Request):
+        hits.append(request.url.host)
+        if request.url.host == "api.keenable.ai":
+            return httpx.Response(200, json={"results": []})
+        return httpx.Response(200, json={"results": [{"url": "https://btech.com/p/9", "title": "x"}]})
+
+    async def go():
+        websearch.reset_usage()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            out = [await websearch.search(c, f"nothing {i}") for i in range(4)]
+            out.append(await websearch.search(c, "nothing 3"))  # an empty answer is kept too: not asked again
+            return out, websearch.usage()
+    allow = websearch.daily_allowance("tavily")
+    assert 1 <= allow <= 31 and websearch.daily_allowance("keenable") is None
+    (res, used) = asyncio.run(go())
+    assert hits.count("api.tavily.com") == min(allow, 4) and hits.count("api.keenable.ai") == 4
+    assert sum(1 for r in res[:4] if r) == min(allow, 4) and res[4] == res[3]
+    assert used["keenable"] == 4 and used["cache"] == 1 and used.get("tavily", 0) == min(allow, 4)
+    row = next(r for r in websearch.quota_report() if r["name"] == "tavily")
+    assert row["today"] == min(allow, 4) and row["today_allowance"] == allow
+
+
+def test_tavily_page_reader_keeps_to_the_daily_share(monkeypatch):
+    from app import fetchers, websearch
+    monkeypatch.setenv("TAVILY_API_KEY", "t")
+    monkeypatch.setenv("SEARCH_MONTHLY_LIMITS", "tavily=1")
+    calls = []
+
+    def handler(request: httpx.Request):
+        calls.append(request.url.path)
+        return httpx.Response(200, json={"results": [{"url": "https://shop.eg/p", "raw_content": "x" * 50}]})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return [await fetchers._tavily_extract(c, ["https://shop.eg/p"]) for _ in range(2)]
+    first, second = asyncio.run(go())
+    assert first and second == {} and calls == ["/extract"]
+
+
 def test_langsearch_is_only_keenables_backup(monkeypatch):
     from app import websearch
     monkeypatch.setattr(websearch, "KEYLESS", True)
@@ -713,10 +762,14 @@ def test_search_probe_checks_free_services_and_cache(monkeypatch):
     real = httpx.AsyncClient
 
     def handler(request: httpx.Request):
+        if request.url.path == "/usage":  # Tavily's own count for the month report: not a search
+            return httpx.Response(200, json={"account": {"plan_usage": 40, "plan_limit": 1000}})
         hosts.append(request.url.host)
         return httpx.Response(200, json={"results": [{"url": "https://www.2b.com.eg/p/1", "title": "A55"}]})
     monkeypatch.setattr(websearch.httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
     out = asyncio.run(websearch.probe())
+    tav = next(r for r in out["month"] if r["name"] == "tavily")
+    assert tav["used"] == 40 and tav["limit"] == 1000 and tav["today_allowance"] >= 1
     assert out["services"] == [{"name": "keenable", "key": False, "status": 200, "results": 1, "sites": ["2b.com.eg"],
                                 "seconds": out["services"][0]["seconds"]}]
     assert out["cache"]["same"] and out["cache"]["results"] == 1
@@ -1521,19 +1574,31 @@ def test_store_the_shopper_names_is_searched_on_its_own(monkeypatch):
 
 
 def test_search_box_ideas_follow_what_is_searched_and_trending(monkeypatch):
-    """The examples under the search box come from the site's recent searches + the web's trends (one LLM call,
-    kept for 12 hours); with no LLM or a bad answer the page keeps its built-in ones."""
+    """The examples under the search box come from the site's recent searches + the web's trends (one LLM call to
+    make them, one to proofread them, kept for 12 hours); with no LLM or a bad answer the page keeps its built-in ones."""
     from app import db, main, trending, websearch
     monkeypatch.setattr(main, "DEMO", False)
     monkeypatch.setattr(trending, "_memory", {})
+    monkeypatch.setattr(trending, "_tried", {})
     db.save_search(db.cache_key("سخان كهربا 50 لتر", "EG"), "EG", {"results": []})
     db.save_search(db.cache_key("ايفون 15", "EG"), "EG", {"results": []})
     prompts = []
 
     async def fake_ask(prompt, **kw):
         prompts.append(prompt)
-        return {"ar": ["عروض الجمعة البيضاء على الموبايلات", "سخان ٥٠ لتر رخيص", "x" * 80, "دفاية كهربا للشتا"],
-                "en": ["Black Friday phone deals", "Cheap 50L water heater", "x", "Electric heater for winter"]}
+        if len(prompts) == 1:
+            return {"ideas": [
+                {"ar": "عروض الموبايلات للجمعة البيضاء", "en": "Black Friday phones", "kind": "phones"},
+                {"ar": "سخان ٥٠ لتر رخيص", "en": "Cheap 50L water heater", "kind": "heaters"},
+                {"ar": "x" * 80, "en": "x", "kind": "phones"},
+                {"ar": "دورة تدريب مهارات مبيعات أونلاين", "en": "Online sales course", "kind": "courses"},
+                {"ar": "نواعم فيب مبيعًا في مصر", "en": "Vape", "kind": "grocery"},
+                {"ar": "دفاية كهربا للشتا", "en": "Electric heater for winter", "kind": "heaters"}]}
+        assert "نواعم فيب" in prompts[1] and "دورة تدريب" not in prompts[1]  # only real kinds are proofread
+        return {"ideas": [  # the proofreader fixed the wording and dropped the vape
+            {"ar": "موبايلات الجمعة البيضاء", "en": "Black Friday phones", "kind": "phones"},
+            {"ar": "سخان ٥٠ لتر رخيص", "en": "Cheap 50L water heater", "kind": "heaters"},
+            {"ar": "دفاية كهربا للشتا", "en": "Electric heater for winter", "kind": "heaters"}]}
 
     async def fake_search(client, query, max_results=8, **kw):
         return [{"url": "https://news.example/x", "title": "الأكثر مبيعا: دفايات", "snippet": "الشتا"}]
@@ -1545,21 +1610,40 @@ def test_search_box_ideas_follow_what_is_searched_and_trending(monkeypatch):
     assert db.recent_requests("EG") == ["ايفون 15", "سخان كهربا 50 لتر"]
     with TestClient(main.app) as c:
         d = c.get("/api/suggestions").json()
-        assert d["ar"] == ["عروض الجمعة البيضاء على الموبايلات", "سخان ٥٠ لتر رخيص", "دفاية كهربا للشتا"]
-        assert d["en"] == ["Black Friday phone deals", "Cheap 50L water heater", "Electric heater for winter"]
-        assert "ايفون 15" in prompts[0] and "الأكثر مبيعا: دفايات" in prompts[0]
-        assert c.get("/api/suggestions").json() == d and len(prompts) == 1  # kept, not made again
+        assert d["ar"] == ["موبايلات الجمعة البيضاء", "سخان ٥٠ لتر رخيص", "دفاية كهربا للشتا"]
+        assert d["en"] == ["Black Friday phones", "Cheap 50L water heater", "Electric heater for winter"]
+        assert "ايفون 15" in prompts[0] and "الأكثر مبيعا: دفايات" in prompts[0] and "heaters: سخانات" in prompts[0]
+        assert c.get("/api/suggestions").json() == d and len(prompts) == 2  # kept, not made again
     assert db.cache_key(db.TRENDING_KEY, "EG").removeprefix("EG:") not in db.recent_requests("EG")
     monkeypatch.setattr(trending, "_memory", {})  # after a restart: read back from the database
     monkeypatch.setattr(llm, "available", lambda: False)
-    assert asyncio.run(trending.suggestions())["ar"][0] == "عروض الجمعة البيضاء على الموبايلات"
+    assert asyncio.run(trending.suggestions())["ar"][0] == "موبايلات الجمعة البيضاء"
+
+
+def test_search_box_ideas_from_the_old_recipe_are_not_shown_and_failures_wait(monkeypatch):
+    from app import trending
+    monkeypatch.setattr(trending, "_memory", {"EG": {"ar": ["فيب نكهات مبيعًا في مصر", "a1", "a2"], "at": 9e12}})
+    monkeypatch.setattr(trending, "_tried", {})
+    calls = []
+
+    async def failing(prompt, **kw):
+        calls.append(prompt)
+        raise llm.LLMError(details="busy")
+
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", failing)
+    monkeypatch.setattr(trending.websearch, "available", lambda: False)
+    assert asyncio.run(trending.suggestions(wait=2)) == {}  # the page keeps its built-in examples
+    assert asyncio.run(trending.suggestions(wait=2)) == {} and len(calls) == 1  # not asked again on every visit
 
 
 def test_search_box_ideas_drop_english_when_it_does_not_line_up():
     from app import trending
-    assert trending._pairs(["هدية لأمي", "سماعة"], ["Gift for mom"]) == (["هدية لأمي", "سماعة"], [])
-    assert trending._pairs(["هدية لأمي", "سماعة"], ["Gift for mom", ""]) == (["هدية لأمي", "سماعة"], [])
-    assert trending._pairs("x", None) == ([], [])
+    ideas = trending._ideas({"ideas": [{"ar": "هدية لأمي", "en": "Gift for mom", "kind": "perfumes"},
+                                       {"ar": "سماعة", "en": "", "kind": "headphones"},
+                                       {"ar": "Gift", "en": "Gift", "kind": "perfumes"}]})
+    assert trending._pairs(ideas) == (["هدية لأمي", "سماعة"], [])
+    assert trending._ideas({"ideas": "x"}) == [] and trending._ideas(None) == []
 
 
 def test_search_engines_can_find_and_verify_the_site(monkeypatch):
@@ -2344,3 +2428,34 @@ def test_suggestions_are_limited_to_what_the_agent_can_do():
             can_do=agent.CAN_DO)):
         assert "Offer ONLY what this site" in prompt and "cheaper offers of the same exact model" in prompt
     assert "أرخص من كده'" not in agent.JUDGE_PROMPT
+
+
+def test_image_proxy_asks_again_when_the_store_is_busy_and_keeps_the_deals_pictures(monkeypatch):
+    import io
+    from PIL import Image
+    from app import main
+    monkeypatch.setattr(main, "IMG_RETRY_WAIT", 0)
+
+    async def fake_resolve(host):
+        return [(0, 0, 0, "", ("93.184.216.34", 443))]
+    pic = io.BytesIO()
+    Image.new("RGB", (400, 400), "blue").save(pic, "JPEG")
+    calls = []
+
+    async def fake_get(url, headers=None):
+        calls.append(url)
+        busy = url.endswith("/busy.jpg") and calls.count(url) == 1 or url.endswith("/down.jpg")
+        return (httpx.Response(503, request=httpx.Request("GET", url)) if busy else
+                httpx.Response(200, content=pic.getvalue(), headers={"content-type": "image/jpeg"},
+                               request=httpx.Request("GET", url)))
+    monkeypatch.setattr(main, "_resolve", fake_resolve)
+    monkeypatch.setattr(main._img_client, "get", fake_get)
+    main._thumbs.clear()
+    c = TestClient(main.app)
+    assert c.get("/img", params={"u": "https://cdn.shop.com/busy.jpg"}).status_code == 200  # 503 once, then fine
+    assert c.get("/img", params={"u": "https://cdn.shop.com/down.jpg"}).status_code == 404
+    assert calls.count("https://cdn.shop.com/down.jpg") == main.IMG_TRIES
+    import asyncio
+    got = asyncio.run(main.warm_thumbs(["https://cdn.shop.com/a.jpg", "https://cdn.shop.com/a.jpg", None,
+                                        "http://cdn.shop.com/b.jpg", "https://cdn.shop.com/down.jpg"]))
+    assert got == 1 and "https://cdn.shop.com/a.jpg" in main._thumbs

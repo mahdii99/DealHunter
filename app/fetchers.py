@@ -127,8 +127,10 @@ async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[st
     if not key or not urls:
         return {}
     from . import websearch
+    if not websearch.within_allowance("tavily"):  # today's share of its monthly quota is used: Jina's copy only
+        return {}
     for _ in range(0, len(urls), 5):  # 5 pages = 1 credit, counted with the searches on /admin
-        websearch._count("tavily")
+        websearch._count("tavily", "tavily_extract")
     r = await client.post("https://api.tavily.com/extract", timeout=15,
                           headers={"Authorization": f"Bearer {key}"},
                           json={"urls": urls, "extract_depth": "basic", "format": "markdown"})

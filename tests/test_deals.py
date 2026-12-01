@@ -264,3 +264,16 @@ def test_a_batch_mixes_stores_a_few_pages_each(monkeypatch):
     got = asyncio.run(deals.build())
     assert len(batches[0]) == deals.BATCH and max(batches[0].count(s) for s in set(batches[0])) <= deals.PER_STORE_BATCH
     assert len(got["deals"]) == 40
+
+
+def test_history_is_read_a_chunk_at_a_time_and_only_picked_deals_get_a_chart(monkeypatch):
+    # the whole price list's 30 days at once took the free server's memory (restarted mid-run): chunks give the same
+    _seen("https://j.eg/a", "Galaxy A56", 26000, days_ago=5)
+    _seen("https://j.eg/a", "Galaxy A56", 23000)
+    _seen("https://j.eg/c", "Honor X5c", 8250, old=11000)
+    _seen("https://j.eg/b", "Redmi 15", 9800)
+    whole = deals.candidates()
+    real = db.history_chunks
+    monkeypatch.setattr(db, "history_chunks", lambda urls, since: real(urls, since, size=1))
+    assert deals.candidates() == whole
+    assert [len(d["hist"]) for d in whole] == [2, 1]

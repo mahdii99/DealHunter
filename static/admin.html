@@ -1,7 +1,8 @@
 <!doctype html>
-<html lang="ar" dir="rtl">
+<html lang="ar" dir="rtl" translate="no">
 <head>
 <meta charset="utf-8">
+<meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>لوحة التحكم - Easy Found</title>
@@ -286,13 +287,16 @@ function drawLimits() {
       : r.resting_until ? `<span class="pill warn">مستريح لحد ${clock(r.resting_until)}</span>` : '<span class="pill search">شغال</span>'}</td>`]],
     'مفيش مفتاح موديلات متظبط.');
   const srch = data.search_limits || [];
-  $('#searchReset').textContent = srch.length ? 'Tavily وFirecrawl بنسألهم هما عن الرقم. Exa مابتقولش، فده عدّنا إحنا (وبيبان «خلص» أول ما ترفض).' : '';
+  $('#searchReset').textContent = srch.length ? 'Tavily وFirecrawl بنسألهم هما عن الرقم. Exa مابتقولش، فده عدّنا إحنا (وبيبان «خلص» أول ما ترفض). الخدمات اللي ليها حد شهري ليها نصيب يومي (الباقي ÷ الأيام الباقية) عشان الشهر مايخلصش بدري.' : '';
   $('#searchLimits').innerHTML = table(srch, [
     ['الخدمة', r => `<td class="t" dir="ltr" style="text-align:right">${esc(r.name)}${limitBar(r)}</td>`],
     ['اتصرف', r => `<td class="n">${r.limit ? `${num(r.used)} من ${num(r.limit)}` : num(r.used)}${source(r)}</td>`],
     ['فاضل', r => `<td class="n">${r.left == null ? '' : num(r.left)}</td>`],
+    ['النهارده', r => `<td class="n">${r.today_allowance == null ? num(r.today || 0) : `${num(r.today || 0)} من ${num(r.today_allowance)}`}</td>`],
     ['الحالة', r => `<td>${r.quota_out_until ? '<span class="pill bad">الحد خلص أو المفتاح اترفض</span>'
-      : r.busy_until ? `<span class="pill warn">مشغولة لحد ${clock(r.busy_until)}</span>` : '<span class="pill search">شغالة</span>'}</td>`]],
+      : r.busy_until ? `<span class="pill warn">مشغولة لحد ${clock(r.busy_until)}</span>`
+      : r.today_allowance != null && (r.today || 0) >= r.today_allowance ? '<span class="pill warn">خلّصت نصيب النهارده · ترجع بكره</span>'
+      : '<span class="pill search">شغالة</span>'}</td>`]],
     'مفيش مفتاح بحث متظبط.');
 }
 

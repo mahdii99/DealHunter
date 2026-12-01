@@ -12,6 +12,7 @@ is out of quota or fails, the next one answers.
   BRAVE_API_KEY      https://api.search.brave.com  (new accounts now need a card for the free credit)
 """
 import asyncio
+import contextvars
 import logging
 import os
 import re
@@ -60,6 +61,24 @@ _MONTH: dict[tuple[str, str], int] = {}     # (day, service) -> searches, this m
 _UNSAVED: dict[tuple[str, str], int] = {}
 _loaded_months: set[str] = set()
 _last_flush = [0.0]
+# Web searches of the current shopper search, per service ("cache" = answered from our cache): the live check prints
+# them, so a search that spends too many is seen. Searches running at the same time don't mix (one count each).
+_SEARCHES: contextvars.ContextVar[dict | None] = contextvars.ContextVar("web_searches", default=None)
+
+
+def reset_usage() -> None:
+    """A new count for this search (tasks it starts later share it)."""
+    _SEARCHES.set({})
+
+
+def usage() -> dict:
+    """{service or "cache" or "tavily_extract": calls} of the current search."""
+    return dict(_SEARCHES.get() or {})
+
+
+def _tally(what: str, n: int = 1) -> None:
+    if (book := _SEARCHES.get()) is not None:
+        book[what] = book.get(what, 0) + n
 
 
 def monthly_limits() -> dict[str, int]:
@@ -100,7 +119,8 @@ def _load_month_now(month: str) -> None:
         log.warning("search usage: could not load %s: %s", month, e)
 
 
-def _count(service: str) -> None:
+def _count(service: str, what: str = "") -> None:
+    _tally(what or service)
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     _load_month(day[:7])
     for book in (_MONTH, _UNSAVED):
@@ -232,6 +252,44 @@ def load_out() -> None:
             _REST[p] = max(_REST.get(p, 0), until)
 
 
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _month_used(p: str, month: str, before: str | None = None) -> int:
+    return sum(n for (d, s), n in _MONTH.items() if s == p and d.startswith(month) and (before is None or d < before))
+
+
+def daily_allowance(p: str) -> int | None:
+    """Searches a monthly-quota service may answer today: what's left of its month spread evenly over the days left,
+    so a busy day (or a loop of failing searches) can't use up the month in its first week and leave the site with
+    no fallback for the rest of it. None = no monthly quota (the free services). The service's own count wins over
+    ours where it reported one lately (it also sees the owner's own use of the same key)."""
+    if p in FREE_FIRST:
+        return None
+    lim = monthly_limits().get(p)
+    if not lim:
+        return None
+    today = _today()
+    _load_month(today[:7])
+    before = _month_used(p, today[:7], before=today)
+    if (hit := _LIVE.get(p)) and (got := hit[1]):
+        lim = got.get("limit") or lim
+        if got.get("used") is not None:  # theirs includes today's: take ours for today off it
+            before = max(0, got["used"] - _MONTH.get((today, p), 0))
+    now = datetime.now(timezone.utc)
+    nxt = (now.replace(day=1) + timedelta(days=32)).replace(day=1)
+    days_left = (nxt.date() - now.date()).days
+    left = max(0, lim - before)
+    return -(-left // days_left) if left else 0
+
+
+def within_allowance(p: str) -> bool:
+    """False once a monthly-quota service used today's share (searches + Tavily's page reads)."""
+    allow = daily_allowance(p)
+    return allow is None or _MONTH.get((_today(), p), 0) < allow
+
+
 def quota_report(live: dict[str, dict] | None = None) -> list[dict]:
     """Each configured search service this month, for the owner's /admin page: used of its free monthly searches,
     left, and whether it's skipped now (quota used up or key refused, or busy). live = what the services said
@@ -261,7 +319,8 @@ def quota_report(live: dict[str, dict] | None = None) -> list[dict]:
             left = 0
             used = lim if lim and source == "ours" else used
         out.append({"name": p, "used": used, "limit": lim, "left": left, "resets_at": resets, "source": source,
-                    "quota_out_until": out_until, "busy_until": _REST.get(p) if _REST.get(p, 0) > t else None})
+                    "quota_out_until": out_until, "busy_until": _REST.get(p) if _REST.get(p, 0) > t else None,
+                    "today": _MONTH.get((_today(), p), 0), "today_allowance": daily_allowance(p)})
     return out
 
 
@@ -428,7 +487,8 @@ def _remember(key: str, hits: list[dict]) -> None:
 def _order(names: list[str]) -> list[str]:
     """Free services first in FREE_FIRST order (Keenable's results for Egyptian stores are far better than
     LangSearch's, live 2026-11-27: LangSearch is only its backup), then the monthly-quota ones taking turns so
-    every free quota lasts. Resting ones last (asked only when nothing else is left)."""
+    every free quota lasts. A monthly-quota service that used today's share (daily_allowance) isn't asked again
+    today. Resting ones last (asked only when nothing else is left)."""
     _turn[0] += 1
     now = time.time()
 
@@ -437,7 +497,8 @@ def _order(names: list[str]) -> list[str]:
             return []
         k = _turn[0] % len(group)
         return group[k:] + group[:k]
-    order = [p for p in FREE_FIRST if p in names] + turns([p for p in names if p not in FREE_FIRST])
+    metered = [p for p in names if p not in FREE_FIRST and within_allowance(p)]  # today's share left only
+    order = [p for p in FREE_FIRST if p in names] + turns(metered)
     return [p for p in order if _REST.get(p, 0) <= now] or order
 
 
@@ -451,9 +512,13 @@ async def search(client: httpx.AsyncClient, query: str, max_results: int = 8,
         raise SearchError("مفيش مفتاح بحث (TAVILY_API_KEY / EXA_API_KEY / FIRECRAWL_API_KEY) في .env")
     key = _cache_key(query, max_results, include_domains, exclude_domains, only)
     if (hit := await asyncio.to_thread(_cached, key)) is not None:
+        _tally("cache")
         return hit
     errors, empty = [], None
-    for p in _order(names):
+    order = _order(names)
+    if not order:  # only monthly-quota services, each used today's share
+        raise SearchError("خدمات البحث خلّصت نصيب النهارده من حصتها الشهرية")
+    for p in order:
         try:
             r, parse = await _CALLS[p](client, os.getenv(KEYS[p], ""), query, max_results, include_domains,
                                        exclude_domains)
@@ -488,7 +553,8 @@ async def search(client: httpx.AsyncClient, query: str, max_results: int = 8,
         if quota:
             _mark_out(p, _REST[p])
             problems.note("search_error", f"{p} {r.status_code}: free quota used up or key refused")
-    if empty is not None:  # nobody failed loudly: the free services just had nothing
+    if empty is not None:  # nobody failed loudly: the free services just had nothing (kept, so it isn't asked again)
+        _remember(key, empty)
         return empty
     problems.note("search_error", "every search service failed: " + ", ".join(errors), request=query)
     raise SearchError("البحث فشل: " + ", ".join(errors))
@@ -530,4 +596,6 @@ async def probe(paid: bool = False, query: str = "") -> dict:
                             "same": again == first, "results": len(first)}
         except SearchError as e:
             out["cache"] = {"error": str(e)[:200]}
+    # this month per service (used, limit, left) and today's share of the monthly-quota ones
+    out["month"] = await asyncio.to_thread(quota_report, await provider_usage())
     return out

@@ -49,6 +49,7 @@ JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all ma
 MAX_PAGES = 20          # store pages opened per search
 MAX_PER_PAGE = 15       # products kept from one page (listing pages can have many)
 FAMOUS_RESULTS = 15     # search results for the well-known stores group (one search shared by 5-10 big stores)
+OTHER_RESULTS = 10      # every other shop: a few more than 8 (same cost), as the sites we can't open are dropped after
 WEB_DEBUG = DEBUG_DIR / "web"
 
 UNDERSTAND_PROMPT = """You are the salesperson of a price-comparison site for shoppers in Egypt: the kind of salesperson
@@ -78,7 +79,8 @@ Choose ONE action for the newest message:
   spec, part or model number (not "RTX 3060 or 3070?", "16 or 32GB RAM?", "ANC?"); ask "what will you do with it?",
   "do you carry it around a lot?", "who is it for?" and offer tap answers in everyday words (e.g. 'أتعلم وأجرب
   مشاريع صغيرة', 'أدرّب موديلات تقيلة', 'أشغّل ChatGPT-like على جهازي'). If a price range is set below, never ask about
-  budget. One short, friendly question with 2-4 tap answers. Don't repeat a question or ask the same thing in other
+  budget. One short, friendly question with 2-4 tap answers; don't list the tap answers inside the question text
+  itself (a tap answer we have no offers for is hidden, and the question must still read right without it). Don't repeat a question or ask the same thing in other
   words. If the shopper says they're not sure ("مش متأكد", "مش عارف", "اختارلي"), don't ask again: decide for them,
   say in one line what you chose and why, and recommend. After two questions in a row stop asking.
 - "recommend": the shopper described a need or asked what to buy ("أنهي موبايل أحسن في حدود 8000؟", "عايز ايربودز
@@ -145,7 +147,9 @@ Reply JSON (in this order):
   "market_query": "one short web search for today's prices in Egypt, or null (see above)",
   "reply": "what you say to the shopper now, as a salesperson: for ask the question itself; for recommend one short
             intro line; for answer 1-5 short sentences answering; for search one short line saying what you'll look
-            for (mention the change if a follow-up). NEVER write a price, price range or 'starts from' amount here
+            for (mention the change if a follow-up); if one detail would narrow it a lot (size, capacity...), you
+            may end with a short invitation to write it while you search (it is added to the running search), never
+            a question they must answer before you start. NEVER write a price, price range or 'starts from' amount here
             (not even from the Market check: those are other sites' snippets, not checked prices; the shopper sees
             only prices we check on the store page), and never say how many products you'll show or suggest;
             budget amounts belong only in the tap answers",
@@ -471,7 +475,7 @@ def _hits_text(hits: list[dict]) -> str:
 
 async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] | None = None,
                     price: tuple[float | None, float | None] = (None, None), hits: list[dict] | None = None,
-                    hits_for: str = "") -> dict:
+                    hits_for: str = "", market_check: bool = True) -> dict:
     """Understand the newest message in the context of the chat (and the results on screen), decide what a good
     salesperson does now (search / ask / recommend / answer), and plan the searches. Usually one LLM call; when the
     answer depends on today's prices it doesn't know (market_query), one web search and a second call that sees them.
@@ -490,7 +494,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
                               on_text=on_text if live else None,
                               temperature=0.5)  # a little variety: a salesperson, not a template
     query = plan.get("market_query")
-    if _named_product_search(plan):
+    if _named_product_search(plan) or not market_check:
         # a search for a product the shopper named: today's prices come from the search itself, checked on each
         # store's page, and the reply line never shows a price, so a second planner call with the market's
         # prices would change nothing the shopper sees (live 2026-11-26: "ريلمي 12 برو بلس 256" asked for one)
@@ -769,8 +773,93 @@ PARTIAL: contextvars.ContextVar = contextvars.ContextVar("partial", default=None
 
 
 def _partial(data: dict) -> None:
+    if (steer := STEER.get()) is not None and steer.waiting():
+        return  # the shopper added to the request: these offers were picked for the old one (the answer re-checks them)
     if (show := PARTIAL.get()) is not None:
         show(data)
+
+
+class Steer:
+    """What the shopper adds to a search while it runs ("11 و 13 كيلو" after "غسالة توشيبا فوق اوتوماتيك"): the
+    planner reads the addition with the chat (main: /api/chat/steer) and its new plan waits here; the running search
+    takes it at its next step (run: before searching, before judging, before answering), so the offers found so far
+    are judged again against it instead of starting a new search (no web search or page read is repeated)."""
+
+    def __init__(self, client: str | None = None):
+        self.client = client
+        self.request = ""          # the running search's request, the planner's "current request" for an addition
+        self.product: dict | None = None  # ... and its product (an addition naming another product is a new turn)
+        self.plan: dict | None = None
+        self.texts: list[str] = []  # the shopper's additions, oldest first
+        self.version = 0            # additions planned
+        self.applied = 0            # ... and taken by the search
+        self.planning = 0           # additions the planner is still reading
+        self.closed = False         # the search answered: an addition now is a new turn
+        self.changed = asyncio.Event()
+        self.notify = None          # (event) -> sent to the page
+
+    def waiting(self) -> bool:
+        return self.version > self.applied
+
+    def add(self, text: str, plan: dict) -> None:
+        self.texts.append(text)
+        self.plan = plan
+        self.version += 1
+        self.changed.set()
+
+    def take(self) -> dict | None:
+        if not self.waiting():
+            return None
+        self.applied = self.version
+        return self.plan
+
+
+STEER: contextvars.ContextVar = contextvars.ContextVar("steer", default=None)
+# the plan fields an addition changes; the search fields only while nothing was searched yet
+STEER_FIELDS = ("request", "understood", "requirements", "pick_options", "product", "avoid", "max_price", "min_price",
+                "budget_kind", "budget_ok", "budget_cleared", "model_codes", "need_based", "suggested_products",
+                "need_specs")
+STEER_SEARCH_FIELDS = ("web_queries", "queries", "stores", "shopper_stores")
+STEER_WAIT = 12  # seconds the answer waits for an addition the planner is still reading
+
+
+def _take_steer(plan: dict, searched: bool) -> dict | None:
+    """The running search's plan with the shopper's newest addition, or None when there is none."""
+    steer = STEER.get()
+    new = steer.take() if steer is not None else None
+    if not new:
+        return None
+    keys = STEER_FIELDS + (() if searched else STEER_SEARCH_FIELDS)
+    merged = {**plan, **{k: new[k] for k in keys if k in new}, "checked": True}  # (the product was checked already)
+    merged["steered"] = list(steer.texts)
+    steer.request = merged.get("request") or steer.request
+    steer.product = merged.get("product") or steer.product
+    log.info("agent: the shopper added %r: request now %r", steer.texts[-1], merged.get("request"))
+    _progress("ضفت كلامك للطلب، وبراجع العروض عليه...")
+    return merged
+
+
+async def _steer_soon() -> None:
+    """Before answering: an addition the planner is still reading gets a few seconds to arrive."""
+    steer = STEER.get()
+    if steer is None or not steer.planning:
+        return
+    steer.changed.clear()
+    try:
+        await asyncio.wait_for(steer.changed.wait(), STEER_WAIT)
+    except asyncio.TimeoutError:
+        pass
+
+
+def same_product(old: dict | None, new: dict | None) -> bool:
+    """An addition refines the running search (same kind of product, `product` of two plans) rather than asking for
+    another product."""
+    kind = lambda p: str(p.get("kind") or "").lower().strip() if isinstance(p, dict) else ""
+    a, b = kind(old), kind(new)
+    if not a or not b or a == b:
+        return True
+    wa, wb = set(re.findall(r"[a-z]+", a)), set(re.findall(r"[a-z]+", b))
+    return bool(wa & wb) and (wa <= wb or wb <= wa)
 
 
 _TIMES: contextvars.ContextVar = contextvars.ContextVar("times", default=None)
@@ -1503,13 +1592,16 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         blocked = await _blocked_sites()  # sites we couldn't open in earlier searches: don't spend searches on them
         famous = [d for d in famous or trust.FAMOUS_SITES if d not in blocked]
         named = [d for d in named or [] if d not in blocked][:3]
+        # the sites we couldn't open lately aren't sent to the search service (they're dropped from its results
+        # below): that list changes all day, and as part of the search it made every repeat a new search, never one
+        # answered from our cache
         groups = {"famous": dict(include_domains=famous),
-                  "other": dict(exclude_domains=famous + trust.CLASSIFIEDS + sorted(blocked)[:100])}
+                  "other": dict(exclude_domains=famous + trust.CLASSIFIEDS)}
         if named:
             groups["named"] = dict(include_domains=named)
         # the well-known group shares one search between many big stores: more results (same cost), so each of
         # them shows up instead of the biggest one taking every slot
-        size = {"famous": FAMOUS_RESULTS, "other": 8, "named": 8}
+        size = {"famous": FAMOUS_RESULTS, "other": OTHER_RESULTS, "named": 8}
         jobs = [(g, websearch.search(client, q, max_results=size[g], **kw)) for q in web_queries for g, kw in groups.items()]
         found = await asyncio.gather(*(j for _, j in jobs), return_exceptions=True)
         TIMES["search"] = round(time.monotonic() - t, 1)
@@ -2214,6 +2306,20 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     return pool, picks, summary, typical, follow_ups
 
 
+def _search_terms(plan: dict, raw: str, budget_text: str | None) -> tuple:
+    """What run() searches and judges with, from a plan the shopper changed while it ran:
+    (model codes, the request with its requirements, min price, max price, page options, verdict key)."""
+    codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
+    want = plan.get("request") or raw
+    if reqs := [r for r in plan.get("requirements") or [] if isinstance(r, str)]:
+        want += " (" + "; ".join(reqs[:6]) + ")"
+    maxp, minp = plan.get("max_price"), plan.get("min_price")
+    if not plan.get("budget_ok"):
+        minp, maxp = settle_budget(plan, budget_text or raw)
+    options = "، ".join(_strs(plan.get("pick_options"), 4, 60))
+    return codes, want, minp, maxp, options, verdict_key(plan, raw, options)
+
+
 async def run(raw: str, plan: dict | None = None, budget_text: str | None = None) -> dict:
     """Search for one request. `plan` comes from plan_turn() when the chat already planned it;
     `budget_text` is what the shopper actually wrote (all their messages), used to check a budget is real."""
@@ -2221,6 +2327,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     more: dict | None = None  # what another search round in more stores needs, when the shopper may ask for one
     if plan is None:
         llm.reset_usage()  # (a chat turn resets it before planning, in main._chat_turn)
+        websearch.reset_usage()
     t0 = time.monotonic()
     if plan is None:
         if not llm.available():
@@ -2232,6 +2339,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             log.warning("agent: planner failed: %s", e.details or e)
             return await run_rules(raw, note=BUSY_NOTE)
     seed: list[dict] = list(plan.get("check_hits") or [])  # the planner already saw them (plan_turn hits)
+    if (steer := STEER.get()) is not None:
+        steer.request, steer.product = plan.get("request") or raw, plan.get("product")
+    plan = _take_steer(plan, searched=False) or plan  # added before anything was searched: searched as one request
     if websearch.available() and llm.available() and not plan.get("simple") and not plan.get("checked"):
         plan, seed = await _check_plan(plan, plan.get("request") or raw)
     queries = [q for q in plan.get("queries", []) if isinstance(q, str) and q.strip()][:2] or [raw]
@@ -2309,6 +2419,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             if task:
                 task.cancel()
         raise
+    if steered := _take_steer(plan, searched=True):  # the shopper added to the request while we searched
+        plan, raw = steered, steered.get("request") or raw  # (the judge reads the request as it is now)
+        codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
+        early = None  # the first round's offers were picked for the old request: judged again with the rest
     if early:  # the price list's offers were judged and checked already: only the rest goes to the judge now
         early_ids = {_vid(p) for p in early["pool"]}
         products = [p for p in _dedupe(products) if _vid(p) not in early_ids]
@@ -2370,6 +2484,28 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif shown_first:
         seen_ids = {_vid(p) for p in shown_first}
         picks = shown_first + [p for p in picks if _vid(p) not in seen_ids]
+    await _steer_soon()
+    if steered := _take_steer(plan, searched=True):  # added while the offers were checked: judged again against it
+        plan, raw, before = steered, steered.get("request") or raw, options
+        codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
+        _, picks, summary, _, again = await _judge(picks, plan, raw, minp, maxp, codes, web_queries, vkey)
+        follow_ups = again or follow_ups
+        picks = list({id(p): p for p in picks}.values())
+        if options != before and picks and VERIFY_PICKS:  # a size/color now asked for: each page says if it's there
+            picks, more_unchecked, more_gone = await checked_only(picks, options)
+            unchecked += more_unchecked
+            gone += more_gone
+        _label_other_models(picks, raw)
+        summary = _honest_summary(summary, picks)
+        if source == "web" and llm.available() and 0 < len(picks) < MIN_RESULTS:
+            more = {"plan": {k: v for k, v in plan.items() if k not in ("check_hits", "reply", "answer")},
+                    "raw": raw, "want": want, "options": options, "minp": minp, "maxp": maxp, "codes": codes,
+                    "seen": sorted({_page_id(p.url) or p.url for p in pool})[:300],
+                    "found": [p.to_dict() for p in picks]}
+        else:
+            more = None
+    if (steer := STEER.get()) is not None:
+        steer.closed = True  # the answer is final now: a later addition is the shopper's next turn
     _label_other_models(picks, raw)
     _flag_price_outliers(picks, typical)
     picks = _shown_varied(_ordered(picks, options), plan)
@@ -2384,11 +2520,13 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "more_stores": bool(more),  # the page offers "search more stores" (main keeps `_more` for that, server side)
         "_more": more,
         "llm_usage": {"calls": used["calls"], "tokens": used["tokens"], "by_step": dict(used["by_step"])},
+        "web_searches": websearch.usage(),
         "llm_pages": llm_pages(),
         "page_reads": page_reads(),
         "first_results": len(shown_first),
         "understood": plan.get("understood", ""),
         "request": plan.get("request") or raw,
+        "steered": plan.get("steered") or [],  # what the shopper added while it searched (applied to this answer)
         "suggested_products": plan.get("suggested_products") or [],
         "queries": searched if source == "web" else queries,
         "from_catalog": len(stocked),
@@ -3215,7 +3353,7 @@ async def run_rules(raw: str, note: str) -> dict:
 
 # our own live check (scripts/live_site.py with the CRON_SECRET header and x-no-llm) answers as if every model rested
 NO_LLM: contextvars.ContextVar[bool] = contextvars.ContextVar("no_llm", default=False)
-OUTAGE_WAIT = 5  # seconds: a model free again within this is worth the normal search; later, the quick answer
+OUTAGE_WAIT = 15  # seconds: a model free again within this is worth the normal search (a call waits for it); later, the quick answer
 OUTAGE_MAX = 12  # offers of our price list checked on their pages when no model can help
 _AR_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"})
 

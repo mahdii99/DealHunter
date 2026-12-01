@@ -37,7 +37,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, coupons, db, deals, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 
@@ -252,6 +252,9 @@ async def _search(q: str, plan: dict | None = None, budget_text: str | None = No
         return {**await agent.recheck(hit), "cached": True}
     t = time.monotonic()
     payload = await agent.run(q, plan=plan, budget_text=budget_text)
+    if payload.get("steered"):  # the shopper added to it while it ran: saved as the request it became
+        q = payload.get("request") or q
+        key = db.cache_key(q, mk)
     more = payload.pop("_more", None)  # what "search more stores" needs: kept here, not sent to the page
     if more and not DEMO:
         await _db(db.save_search, MORE_PREFIX + key, mk, more)
@@ -342,6 +345,7 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
     log.info("=" * 70)
     log.info("MORE STORES: %s", req)
     agent.llm.reset_usage()
+    websearch.reset_usage()
     t = time.monotonic()
     d = await agent.more_stores(ctx)
     log.info("more stores DONE in %.1fs: %d new results", time.monotonic() - t, len(d["results"]))
@@ -354,7 +358,7 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
         saved["results"] = (saved.get("results") or []) + [r for r in d["results"] if r.get("url") not in have]
         saved.update(count=len(saved["results"]), more_stores=False)
         await _db(db.save_search, key, mk, saved)
-    public = {k: v for k, v in d.items() if k not in ("unchecked", "llm_usage", "timings")}
+    public = {k: v for k, v in d.items() if k not in ("unchecked", "llm_usage", "timings", "web_searches")}
     await _db(db.save_search, MORE_PREFIX + key, mk, {**ctx, "done": public})
     used = d.get("llm_usage") or {}
     if used.get("calls") and not DEMO:
@@ -401,6 +405,8 @@ class ChatTurn(BaseModel):
     # the budget the agent applied on the last turn (from the shopper's words), so it carries on to the next one
     budget_min: float | None = Field(None, ge=0, le=10_000_000)
     budget_max: float | None = Field(None, ge=0, le=10_000_000)
+    # the page's id for this search, so what the shopper adds while it runs reaches it (/api/chat/steer)
+    run_id: str = Field("", pattern="^[0-9a-f]{0,40}$")
 
 
 @app.post("/api/chat")
@@ -446,9 +452,17 @@ async def chat_stream(turn: ChatTurn, request: Request):
     # our live check of the no-model answer (scripts/live_site.py --no-llm): only with the CRON_SECRET header
     no_llm = _from_cron(request) and request.headers.get("x-no-llm") == "1"
 
+    steer = None
+    if turn.run_id:  # the shopper can add to this search while it runs (/api/chat/steer)
+        steer = agent.Steer(client)
+        steer.request = turn.request
+        steer.notify = queue.put_nowait
+        _STEERS[turn.run_id] = steer
+
     async def work():
         agent.new_search()
         agent.NO_LLM.set(no_llm)
+        agent.STEER.set(steer)
         token = agent.PROGRESS.set(lambda text: queue.put_nowait({"type": "status", "text": text}))
         said = agent.REPLY.set(lambda text: queue.put_nowait({"type": "reply", "text": text}))  # typed as it comes
         early = agent.PARTIAL.set(lambda data: queue.put_nowait({"type": "partial", "data": data}))  # first results
@@ -467,6 +481,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
             agent.PARTIAL.reset(early)
             agent.REPLY.reset(said)
             agent.PROGRESS.reset(token)
+            if steer:
+                steer.closed = True
+                if steer.waiting() and steer.texts:  # added but never taken (a saved answer, or a question first):
+                    _PLANNED[_planned_key(client, steer.texts[-1])] = (time.time(), steer.plan)  # the next turn
+                if _STEERS.get(turn.run_id) is steer:
+                    del _STEERS[turn.run_id]
 
     async def lines():
         task = asyncio.create_task(work())
@@ -491,6 +511,8 @@ async def chat_stream(turn: ChatTurn, request: Request):
                     continue
                 if event["type"] == "done" and answered:
                     event = {**event, "type": "update"}
+                if event["type"] == "steer":  # the offers checked so far were for the old request: not shown alone
+                    early = None
                 if event["type"] == "partial" and answered:  # more offers checked since: they replace the answer
                     early = event["data"]
                     yield line({"type": "done", "data": _interim(early)})
@@ -510,6 +532,98 @@ async def chat_stream(turn: ChatTurn, request: Request):
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
 
 
+# the searches running now that the shopper can still add to, by the page's run_id (one server: kept in memory)
+_STEERS: dict[str, agent.Steer] = {}
+MAX_STEERS = 3  # additions to one search (each is a planner call)
+# a plan made for an addition that turned out to be a new turn (another product, or the search had just ended): the
+# page sends it as its next message right away, which then needs no second planner call
+_PLANNED: dict[tuple[str, str], tuple[float, dict]] = {}
+PLANNED_TTL = 180
+
+
+def _planned_key(client: str | None, text: str) -> tuple[str, str]:
+    return client or "", " ".join(text.split()).lower()
+
+
+def _planned(client: str | None, text: str) -> dict | None:
+    hit = _PLANNED.pop(_planned_key(client, text), None)
+    return hit[1] if hit and time.time() - hit[0] < PLANNED_TTL else None
+
+
+@app.post("/api/chat/steer")
+async def chat_steer(turn: ChatTurn, request: Request):
+    """The shopper wrote while their search runs ("11 و 13" after "غسالة توشيبا فوق اوتوماتيك", answering the
+    question in its reply line): the planner reads it with the chat, like any message, and
+    - it adds to the same product (size, brand, budget, a requirement): the running search takes it (agent.Steer):
+      {"live": true, "applied": true, "reply": what we say}; the offers found so far are judged against it, nothing
+      is searched twice;
+    - it is a question or the planner asks one back: {"live": true, "applied": false, "answer": a chat answer} (the
+      search goes on);
+    - otherwise (another product, or the search just ended) {"live": false}: the page sends it as its next message,
+      and that turn reuses this plan."""
+    client = None if _from_cron(request) else client_id(request)
+    steer = _STEERS.get(turn.run_id) if turn.run_id else None
+    newest = next((m.text for m in reversed(turn.messages) if m.role == "user"), "").strip()
+    if (steer is None or steer.closed or steer.client != client or len(newest) < 2 or not agent.llm.available()
+            or len(steer.texts) + steer.planning >= MAX_STEERS or (client and _too_many("steer", client))):
+        return {"live": False}
+    user = await asyncio.to_thread(current_user, request)
+    token = market.use(user and user["market"])
+    agent.llm.reset_usage()
+    steer.planning += 1
+    try:
+        with agent.llm.live():
+            d = await _steer_plan(turn, steer, client, newest)
+    except agent.llm.LLMError as e:
+        log.info("steer: planner failed: %s", e.details or e)
+        d = {"live": False}
+    finally:
+        steer.planning -= 1
+        steer.changed.set()  # (the answer may be waiting for it: agent._steer_soon)
+        market.reset(token)
+    used = agent.llm.usage()
+    _later(_track_llm(request, {"llm_usage": used, "action": "steer", "request": steer.request}))
+    return d
+
+
+async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, newest: str) -> dict:
+    messages = [m.model_dump() for m in turn.messages]
+    shown = [r.model_dump() for r in turn.shown]
+    lo, hi = turn.price_min or None, turn.price_max or None
+    if lo and hi and lo > hi:
+        lo, hi = hi, lo
+    rng = agent.price_range_text(lo, hi)
+    log.info("STEER: %s (running: %s)", newest, steer.request or "-")
+    plan = await agent.plan_turn(messages, steer.request or turn.request, shown, (lo, hi), market_check=False)
+    said = " | ".join([m["text"] for m in messages if m["role"] == "user"] + ([rng] if rng else []))
+    agent.settle_budget(plan, said, [r["price"] for r in shown if r.get("price")],
+                        (turn.budget_min or None, turn.budget_max or None))
+    if rng:
+        plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
+    budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]}
+    if plan["action"] == "ask":
+        return {"live": True, "applied": False, "answer": {"action": "ask", "question": plan["question"],
+                "options": plan.get("options") or [], "request": steer.request, "results": [], **budget}}
+    if plan["action"] == "answer" and not agent.unchecked_prices(
+            " ".join([plan["answer"]] + [" ".join(map(str, r)) for r in (plan.get("table") or {}).get("rows", [])]), shown):
+        return {"live": True, "applied": False, "answer": {"action": "answer", "answer": plan["answer"],
+                "table": plan.get("table"), "suggestions": plan["suggestions"], "request": steer.request,
+                "results": [], **budget}}
+    if plan["action"] == "recommend":
+        plan["need_based"] = True
+        plan["suggested_products"] = plan.get("suggested_products") or [r["name"] for r in plan.get("recommendations") or []]
+    if plan["action"] in ("search", "recommend") and not steer.closed and agent.same_product(steer.product, plan.get("product")):
+        steer.add(newest, plan)
+        reply = plan.get("reply") or plan.get("understood") or ""
+        if steer.notify:
+            steer.notify({"type": "steer", "text": reply, "request": plan.get("request") or ""})
+        return {"live": True, "applied": True, "reply": reply, "request": plan.get("request") or ""}
+    if len(_PLANNED) > 1000:
+        _PLANNED.clear()
+    _PLANNED[_planned_key(client, newest)] = (time.time(), plan)
+    return {"live": False, "reason": "ended" if steer.closed else "new"}
+
+
 async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | None = None) -> dict:
     """client = who is asking (None = no daily limit, e.g. scripts); user = the signed-in shopper, if any:
     searches in their region (when the agent covers it), uses their limit and preferences."""
@@ -525,6 +639,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     d["llm_usage"] = {"calls": used["calls"], "tokens": used["tokens"],
                       "by_step": {k: dict(v) for k, v in used["by_step"].items()}}
     d["page_reads"] = agent.page_reads()
+    d["web_searches"] = websearch.usage()  # this turn's web searches per service (the live check prints them)
     d["llm_pages"] = agent.llm_pages()  # (the live check shows which store pages still needed an LLM read)
     if user:
         await asyncio.to_thread(_personalize, d, user)
@@ -603,6 +718,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     log.info("CHAT: %s (current request: %s)", newest, turn.request or "-")
     plan, failed = None, None
     agent.llm.reset_usage()
+    websearch.reset_usage()
     # a first message with nothing else around it (no chat, no results, no price range) is planned once a day: the
     # next shopper writing the same words gets the same plan with no LLM call and no web search
     users = [m for m in messages if m["role"] == "user"]
@@ -613,6 +729,10 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         failed = agent.llm.LLMError(details="no model (live check)")
     elif plan_key and not DEMO and (plan := await _db(db.cached_search, plan_key, PLAN_TTL)):
         log.info("chat: the same first message was planned today: reusing its plan")
+        if plan.get("reply") and (live := agent.REPLY.get()):
+            live(plan["reply"])
+    elif (plan := _planned(client, newest)) is not None:
+        log.info("chat: planned already while the last search ran: reusing its plan")
         if plan.get("reply") and (live := agent.REPLY.get()):
             live(plan["reply"])
     elif agent.llm.available() and ((wait := await agent.llm.free_in()) is None or wait > agent.OUTAGE_WAIT):
@@ -644,8 +764,11 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]} if plan else \
         {"max_price": earlier[1], "min_price": earlier[0]}
     if plan and plan["action"] == "ask":  # like a salesperson: one question first, to recommend the right thing
+        # tap answers that lead to another product / brand / budget only when our index has offers for them
+        options = await _doable(plan.get("options") or [], plan.get("request") or turn.request or newest, budget,
+                                fill=True)
         log.info("=" * 70 + "\n")
-        return {"action": "ask", "question": plan["question"], "options": plan.get("options") or [],
+        return {"action": "ask", "question": plan["question"], "options": options,
                 "request": turn.request, "results": [], "demo": DEMO, **budget}
     if plan and plan["action"] == "recommend":
         # products that fit the need: found in the stores right away, so the shopper sees real offers (checked price,
@@ -661,7 +784,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     if plan and plan["action"] == "answer":  # a question about the shown results: answer it, no new search
         log.info("=" * 70 + "\n")
         return {"action": "answer", "answer": plan["answer"], "table": plan.get("table"),
-                "suggestions": plan["suggestions"], "request": turn.request or plan["request"],
+                "suggestions": await _doable(plan["suggestions"], turn.request or plan["request"], budget), "request": turn.request or plan["request"],
                 "results": [], "demo": DEMO, **budget}
     if failed and turn.request and newest.rstrip().endswith(("?", "؟")):
         # a question about the results needs the LLM; gluing it onto the old request would search for nonsense
@@ -706,7 +829,21 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         payload = await _search(request, plan=plan, budget_text=said)
     if plan and not payload.get("suggestions"):  # next steps the shopper can tap (the judge's, from the results, first)
         payload["suggestions"] = plan.get("suggestions") or []
+    if payload.get("suggestions"):
+        payload["suggestions"] = await _doable(payload["suggestions"], request, budget)
     return {**payload, "action": "search"}
+
+
+async def _doable(options: list[str], request: str, budget: dict, fill: bool = False) -> list[str]:
+    """Chips the shopper can tap and get results for (app/choices.py): a database read, off the event loop."""
+    if not options and not fill or DEMO:
+        return options
+    try:
+        return await asyncio.to_thread(choices.doable, options, request, budget.get("min_price"),
+                                       budget.get("max_price"), fill)
+    except Exception:  # a nice-to-have check: the chips as the planner wrote them
+        log.exception("chat: checking the chips failed")
+        return options
 
 
 class Report(BaseModel):
@@ -720,7 +857,7 @@ class Report(BaseModel):
 
 # Reports and feedback messages per visitor per day: enough for any real shopper, and stops one script from filling
 # the database. Kept in memory (a restart forgets it, which is fine for this).
-SPAM_LIMITS = {"report": 60, "feedback": 20, "event": 600, "admin": 600}
+SPAM_LIMITS = {"steer": 100, "report": 60, "feedback": 20, "event": 600, "admin": 600}
 _sent: dict[tuple[str, str, str], int] = {}
 
 
@@ -937,40 +1074,84 @@ def _thumbnail(data: bytes) -> tuple[bytes, str]:
     return out.getvalue(), "image/webp"
 
 
-@app.get("/img")
-async def image(u: str = Query(..., max_length=1000)):
-    if u in _thumbs:
-        _thumbs.move_to_end(u)
-        body, ctype = _thumbs[u]
-        return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=604800"})
-    url = u
+IMG_TRIES = 2          # a store's image server that refuses or times out once is asked again a moment later
+IMG_RETRY_WAIT = 1.0
+IMG_AT_ONCE = 6        # store pictures fetched at the same time: a page of cards mustn't fire 40 at one store
+THUMBS_KEPT = 1000     # ~15 KB each: the deals list (~300) and /p pictures stay in memory between runs
+_img_sems: dict = {}
+
+
+def _img_sem() -> asyncio.Semaphore:  # one per event loop (the tests start several)
+    loop = asyncio.get_running_loop()
+    return _img_sems.get(loop) or _img_sems.setdefault(loop, asyncio.Semaphore(IMG_AT_ONCE))
+
+
+async def _get_image(url: str) -> httpx.Response:
     for _ in range(3):  # follow at most 2 redirects, each checked like the first address
         host = urlparse(url).hostname or ""
         if urlparse(url).scheme != "https" or not await _public_host(host):
             raise HTTPException(400, "image address not allowed")
         headers = {**HEADERS, "Accept": "image/avif,image/webp,image/*,*/*;q=0.8",
                    "Referer": f"https://{host.split('.', 1)[-1]}/"}
-        try:
-            r = await _img_client.get(url, headers=headers)
-        except httpx.HTTPError as e:
-            log.warning("img %s failed: %s", url, type(e).__name__)
-            raise HTTPException(502, "image fetch failed")
+        for attempt in range(IMG_TRIES):
+            try:
+                async with _img_sem():
+                    r = await _img_client.get(url, headers=headers)
+            except httpx.HTTPError as e:
+                log.warning("img %s failed: %s", url, type(e).__name__)
+                if attempt + 1 == IMG_TRIES:
+                    raise HTTPException(502, "image fetch failed")
+            else:
+                if r.status_code not in (408, 425, 429) and r.status_code < 500 or attempt + 1 == IMG_TRIES:
+                    break
+            await asyncio.sleep(IMG_RETRY_WAIT)
         if r.is_redirect and r.headers.get("location"):
             url = str(r.url.join(r.headers["location"]))
             continue
-        break
+        return r
+    return r
+
+
+async def _thumb(u: str) -> tuple[bytes, str]:
+    """The picture at `u` as a small thumbnail, from memory when we have it. HTTPException when it can't be had."""
+    if u in _thumbs:
+        _thumbs.move_to_end(u)
+        return _thumbs[u]
+    r = await _get_image(u)
     ctype = r.headers.get("content-type", "")
     if r.status_code != 200 or not ctype.startswith("image/") or len(r.content) > MAX_IMAGE_BYTES:
-        log.warning("img %s -> %s %s", url, r.status_code, ctype)
+        log.warning("img %s -> %s %s", r.url, r.status_code, ctype)
         raise HTTPException(404, "image not found")
     try:
         body, ctype = await asyncio.to_thread(_thumbnail, r.content)
     except Exception as e:  # SVG, a broken file, a format Pillow can't read: send it as it is
-        log.info("img %s not shrunk: %s", url, type(e).__name__)
+        log.info("img %s not shrunk: %s", u, type(e).__name__)
         body = r.content
     _thumbs[u] = (body, ctype)
-    while len(_thumbs) > 400:
+    while len(_thumbs) > THUMBS_KEPT:
         _thumbs.popitem(last=False)
+    return body, ctype
+
+
+async def warm_thumbs(urls: list[str]) -> int:
+    """Fetches these pictures into memory now (after each deals run), so a shopper whose browser can't get one from
+    the store gets our copy at once, without waiting on that store at that moment. Returns how many are kept."""
+    todo = list(dict.fromkeys(u for u in urls if str(u or "").startswith("https://")))[:THUMBS_KEPT]
+
+    async def one(u: str) -> bool:
+        try:
+            await _thumb(u)
+            return True
+        except Exception:
+            return False
+    got = sum(await asyncio.gather(*(one(u) for u in todo)))
+    log.info("pictures: %d of %d kept for the deals page", got, len(todo))
+    return got
+
+
+@app.get("/img")
+async def image(u: str = Query(..., max_length=1000)):
+    body, ctype = await _thumb(u)
     return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -1010,7 +1191,7 @@ async def go(request: Request, u: str = Query(..., max_length=2000), rank: int |
                             headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
 
 
-GO_PAGE = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+GO_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8"><meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>هتخرج من Easy Found</title><body style="font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;
 padding:0 16px;line-height:1.7"><h1 style="font-size:20px">اللينك ده بيودّي على {HOST}</h1>
@@ -1385,6 +1566,8 @@ async def build_deals(request: Request):
         got = await deals.build()
     finally:
         agent.llm.background_end(token)
+    # the pictures in memory meanwhile, for the cards whose store picture fails in a shopper's browser (_pic)
+    _later(warm_thumbs([d.get("image") for d in got["deals"]]))
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
 
 
@@ -1534,10 +1717,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
     rows = []
     for i, o in enumerate(offers):
         sname = shop(o)
-        img = (f'<img src="{e(o["image"])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-               f'data-alt="/img?u={quote(o["image"], safe="")}" '
-               "onerror=\"if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else{this.remove()}\">"
-               if str(o.get("image") or "").startswith("https://") else "")
+        img = _pic(o.get("image"), "", _CATEGORY_ICON.get(page.get("category"), "🛒"))
         was = (f'<s title="السعر قبل الخصم زي ما المتجر كاتبه">{_money(o["old_price"])}</s>'
                if o.get("old_price") and o["old_price"] > o["price"] else "")
         points = (hist or {}).get(o["url"]) or []
@@ -1611,11 +1791,31 @@ _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges":
                   "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚"}
 
 
+def _pic(url: str | None, alt: str = "", icon: str = "🛍️") -> str:
+    """A product picture that never leaves its box empty. The store's own picture first (its image servers are fast,
+    and a page of 200 cards through our one small server got many 429/503s, live 2026-11-25); when it fails, our
+    copy (/img, kept in memory after each deals run), tried twice a moment apart (a store's image server or ours can
+    refuse a burst for a while: pictures went blank on random cards and came back later, live 2026-12-01); then the
+    product kind's icon. A picture that loads but is a blank pixel (a lazy-load placeholder) counts as failed."""
+    from html import escape as e
+    from urllib.parse import quote
+    if not str(url or "").startswith("https://"):
+        return f'<span class="ph" aria-hidden="true">{icon}</span>'
+    return (f'<img src="{e(url)}" alt="{e(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
+            f'data-alt="/img?u={quote(url, safe="")}" data-ph="{icon}" onerror="picFail(this)" onload="picOk(this)">')
+
+
+# picFail/picOk for _pic: in the head of every page, so they're there before any picture loads or fails
+PIC_JS = """<script>function picFail(i){var n=+(i.dataset.n||0),a=i.dataset.alt;i.dataset.n=n+1;
+if(a&&n<2){if(n)setTimeout(function(){i.src=a+'&r='+n},2500);else i.src=a;return}
+var b=i.parentNode;if(b)i.insertAdjacentHTML('afterend','<span class="ph" aria-hidden="true">'+(i.dataset.ph||'🛍️')+'</span>');i.remove()}
+function picOk(i){if(i.naturalWidth&&i.naturalWidth<16&&i.naturalHeight<16)picFail(i)}</script>"""
+
+
 def _products_html(rows: list[dict], site: str) -> str:
     """The product pages as a shop shelf: picture, cheapest checked price, in how many stores, by section, with a
     search box and section chips; each card opens the product's page (every store's price and its history)."""
     from html import escape as e
-    from urllib.parse import quote
     by: dict[str, list[tuple]] = {}
     for p in pages.distinct(rows):
         offers = sorted(pages.fresh_offers(p), key=lambda o: o["price"])
@@ -1624,10 +1824,7 @@ def _products_html(rows: list[dict], site: str) -> str:
         bdom = coupons.domain_of(best["url"])
         bname = coupons.store_name(bdom) if bdom in coupons.STORE_NAMES else best["store"]
         pic = next((o["image"] for o in offers if str(o.get("image") or "").startswith("https://")), "")
-        img = (f'<img src="{e(pic)}" alt="{e(p["name"])}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-               f'data-alt="/img?u={quote(pic, safe="")}" '
-               "onerror=\"if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else{this.remove()}\">"
-               if pic else f'<span aria-hidden="true">{_CATEGORY_ICON.get(p["category"], "🛒")}</span>')
+        img = _pic(pic, p["name"], _CATEGORY_ICON.get(p["category"], "🛒"))
         was = best.get("old_price") or 0
         pct = round((was - best["price"]) / was * 100) if was > best["price"] else 0
         badge = f'<b class="pct">-{pct}%</b>' if 5 <= pct <= 90 else ""
@@ -1771,12 +1968,7 @@ def _deals_html(got: dict, site: str) -> str:
                "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else "خصم المتجر نفسه")
         save = max(0, d["was"] - d["price"])
         checked = (f'<span class="chk" data-ago="{d["checked_at"]:.0f}"></span>' if d.get("checked_at") else "")
-        # the store's own picture first (its image servers are fast, and a page of 200 cards through our one small
-        # server got many 429/503s: blank cards, live 2026-11-25); our copy only if the store's fails, then nothing
-        img = (f'<img src="{e(d["image"])}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-               f'data-alt="/img?u={quote(d["image"], safe="")}" '
-               "onerror=\"if(this.dataset.alt){this.src=this.dataset.alt;this.dataset.alt=''}else{this.remove()}\">"
-               if str(d.get("image") or "").startswith("https://") else "")
+        img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"))
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
         fresh = _dropped_today(d)
@@ -1873,10 +2065,10 @@ def _shell(page: str, site: str, head: str = "") -> str:
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if k == page else ""}>{t}</a>'
                    for k, t in (("deals", "🔥 العروض"), ("p", "📱 الأسعار"), ("coupons", "🏷️ أكواد الخصم")))
     return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
-            .replace("{TABS}", tabs).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
+            .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
 
-DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{TITLE}</title>
 <meta name="description" content="{DESC}">
@@ -1886,7 +2078,7 @@ DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl"><head><meta charset="ut
 <meta property="og:description" content="{DESC}"><meta property="og:image" content="{SITE}/logo-512.png?v=2">
 <meta property="og:locale" content="ar_EG"><meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{TITLE}"><meta name="twitter:description" content="{DESC}">
-<meta name="twitter:image" content="{SITE}/logo-512.png?v=2">{HEAD}
+<meta name="twitter:image" content="{SITE}/logo-512.png?v=2">{PIC_JS}{HEAD}
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
 :root{--bg:#F4F7F6;--card:#fff;--text:#13221F;--muted:#56665F;--border:#DCE4E1;--accent:#0F766E;--on:#fff;--deal:#B93A0A;--deal-bg:#C2410C;--soft:#DDF1EC;--ink:#0B5F58;--ok:#047857}
@@ -1902,7 +2094,7 @@ h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:4px}
 .deal{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:8px;color:inherit;min-width:0}
 .deal:hover{border-color:var(--accent)}.pic{position:relative;display:block;aspect-ratio:1;background:#fff;border-radius:10px;overflow:hidden;margin-bottom:6px}
-.pic img{width:100%;height:100%;object-fit:contain}.pct{position:absolute;top:6px;inset-inline-start:6px;background:var(--deal-bg);color:#fff;font-size:13px;padding:1px 8px;border-radius:8px}
+.pic img{width:100%;height:100%;object-fit:contain}.pic>.ph{display:grid;place-items:center;width:100%;height:100%;font-size:44px;background:var(--soft)}.pct{position:absolute;top:6px;inset-inline-start:6px;background:var(--deal-bg);color:#fff;font-size:13px;padding:1px 8px;border-radius:8px}
 .ok{position:absolute;bottom:6px;inset-inline-start:6px;background:var(--ok);color:#fff;font-size:11.5px;padding:1px 8px;border-radius:8px}
 .t{font-weight:600;font-size:14px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .p{font-size:17px;font-weight:700}.deal s{font-size:13px;color:var(--muted)}
