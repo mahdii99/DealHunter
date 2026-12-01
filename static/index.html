@@ -189,6 +189,7 @@
   .grid { display:flex; flex-direction:column; gap:12px; }
   .wrap { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; display:flex; flex-direction:column; gap:10px; }
   .wrap.best { border:2px solid var(--accent); padding:15px; }
+  .alt-head { font-size:13px; font-weight:600; color:var(--warn); margin-top:8px; padding-top:12px; border-top:1px dashed var(--border); }
   .item { display:flex; gap:16px; align-items:flex-start; text-decoration:none; color:inherit; }
   .thumb { width:112px; height:112px; flex-shrink:0; border-radius:12px; background:#fff; border:1px solid var(--border); overflow:hidden;
            display:flex; align-items:center; justify-content:center; color:var(--muted); }
@@ -737,7 +738,7 @@ function histLine(p) {  // what this store's price was before (our own price lis
 function card(p, i, rank, turn) {  // i = position in the agent's list (0 = cheapest), rank = position as shown
   const sv = isSaved(p.url);
   return `
-    <div class="wrap ${rank === 0 ? 'best' : ''}" data-t="${turn}" data-i="${i}">
+    <div class="wrap ${rank === 0 && !p.alternative ? 'best' : ''}${p.alternative ? ' alt' : ''}" data-t="${turn}" data-i="${i}">
       <a class="item" href="${link(p.url)}" target="_blank" rel="noopener nofollow sponsored">
         <span class="thumb ${p.image ? '' : 'noimg'}">${p.image ? `<img src="${thumb(p.image)}" data-orig="${esc(p.image)}" alt="${esc(p.title)}" width="104" height="104" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="imgFail(this)">` : PH}</span>
         <span class="info">
@@ -750,7 +751,8 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
           ${p.coupon_price ? `<span class="coupon">${L(`${fmt(p.coupon_price)} بعد كوبون ${fmt(p.price - p.coupon_price)} عند الدفع`, `${fmt(p.coupon_price)} after a ${fmt(p.price - p.coupon_price)} coupon at checkout`)}</span>` : ''}
           <span class="badges">
             <span class="badge store">${esc(p.store)}</span>
-            ${i === 0 ? `<span class="badge ok">${t('cheap')}</span>` : ''}
+            ${p.alternative ? `<span class="badge warn" title="${L('مش نفس الموديل اللي طلبته، معروض كبديل قريب', 'Not the model you asked for, shown as a close alternative')}">${L('بديل', 'Alternative')}</span>` : ''}
+            ${i === 0 && !p.alternative ? `<span class="badge ok">${t('cheap')}</span>` : ''}
             ${p.discount_pct && !(p.old_price > p.price) ? `<span class="badge deal">${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}</span>` : ''}
             ${p.best_deal ? `<span class="badge deal">${L('أحسن عرض', 'Best deal')}</span>` : ''}
             ${p.condition ? `<span class="badge warn">${esc((COND[p.condition] || [p.condition, p.condition])[lang === 'ar' ? 0 : 1])}</span>` : ''}
@@ -784,8 +786,9 @@ const SPARK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" strok
 function ordered(d) {  // the results as the chosen sort shows them, each with its place in the agent's list
   const list = d.results.map((p, i) => ({p, i}));
   if (d.sort === 'trust') list.sort((x, y) => (y.p.trusted - x.p.trusted) || ((y.p.trust_score ?? 0) - (x.p.trust_score ?? 0)) || (x.i - y.i));
-  if (d.sort === 'deals') return list.filter(x => x.p.discount_pct || (x.p.old_price && x.p.old_price > x.p.price));
-  return list;
+  const shown = d.sort === 'deals' ? list.filter(x => x.p.discount_pct || (x.p.old_price && x.p.old_price > x.p.price)) : list;
+  // alternatives (another model than the one asked for) always after the exact offers, whatever the sort
+  return shown.filter(x => !x.p.alternative).concat(shown.filter(x => x.p.alternative));
 }
 // quick next messages under an answer: tapping one sends it, like typing it
 const nexts = list => list && list.length ? `<div class="chips">${list.map(o => `<button class="chip next" type="button">${esc(o)}</button>`).join('')}</div>` : '';
@@ -821,21 +824,26 @@ function render(d, turn) {  // one assistant turn
   }
   // pages we couldn't open: only shown with ?debug=1 in the address (kept out of the normal page)
   const errs = new URLSearchParams(location.search).has('debug') ? Object.keys(d.store_errors || {}) : [];
-  const alt = d.results.length && d.results[0].alternative;
+  const alts = d.results.filter(p => p.alternative).length, exact = d.results.length - alts;
+  const alt = alts && !exact;  // no exact match at all: the answer says so first
+  const otherModel = d.results.some(p => p.other_model);
   const list = ordered(d), sort = d.sort || 'cheap';
   return (d.demo ? `<div class="err">${L('وضع تجريبي: نتايج من صفحات عينة مش أسعار حقيقية', 'Demo mode: results from sample pages, not real prices')}</div>` : '') +
     (d.region_note ? `<div class="err">${esc(d.region_note)}</div>` : '') +
     (d.understood ? `<div class="und">${esc(d.understood)}</div>` : '') +
     (d.suggested_products && d.suggested_products.length ? `<div class="sugg">${L('حاجات تناسب طلبك دوّرت عليها: ', 'Things that fit your request I searched for: ')}${d.suggested_products.map(esc).join('، ')}</div>` : '') +
-    `<div class="meta">${L(`راجعنا ${d.candidates_checked} منتج ولقينا ${d.count} مناسب`, `Checked ${d.candidates_checked} products, ${d.count} match`)}` + (d.min_price && d.max_price ? ` · ${L('من', 'from')} ${fmt(d.min_price)} ${L('لحد', 'to')} ${fmt(d.max_price)}`
+    `<div class="meta">${alts ? L(`راجعنا ${d.candidates_checked} منتج ولقينا ${exact} مطابق و${alts} بديل`, `Checked ${d.candidates_checked} products, ${exact} match, ${alts} alternatives`)
+      : L(`راجعنا ${d.candidates_checked} منتج ولقينا ${d.count} مناسب`, `Checked ${d.candidates_checked} products, ${d.count} match`)}` + (d.min_price && d.max_price ? ` · ${L('من', 'from')} ${fmt(d.min_price)} ${L('لحد', 'to')} ${fmt(d.max_price)}`
       : d.max_price ? ` · ${L('تحت', 'under')} ${fmt(d.max_price)}` : d.min_price ? ` · ${L('فوق', 'over')} ${fmt(d.min_price)}` : '') + '</div>' +
     (d.results.length > 1 ? `<div class="sorts" role="group" aria-label="${t('sortLabel')}">${['cheap', 'trust', 'deals'].map(k =>
       `<button class="sort" type="button" data-sort="${k}" aria-pressed="${sort === k}">${t(k)}</button>`).join('')}</div>` : '') +
     (d.summary ? `<div class="sum">${SPARK}<span>${esc(d.summary)}</span></div>` : '') +
     (d.pending ? `<div class="hint-line pending">${L('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.', 'Still searching other stores; more offers will appear here by themselves.')}</div>` : '') +
     (errs.length ? `<div class="err">${L('صفحات مقدرناش نفتحها: ', 'Pages we couldn’t open: ')}${errs.map(k => esc(k) + ' (' + esc(d.store_errors[k]).slice(0, 60) + ')').join('، ')}</div>` : '') +
-    (alt ? `<div class="err">${L('مالقيناش المطلوب بالظبط، ودي أقرب بدائل من متاجر حقيقية:', 'We didn’t find exactly that; these are the closest alternatives from real stores:')}</div>` : '') +
-    `<div class="grid">${list.length ? list.map((x, rank) => card(x.p, x.i, rank, turn)).join('') : d.outage ? '' : `<div class="hint-line">${d.results.length ? t('noDeals') : L('ملقيناش عرض نقدر نتأكد من سعره من صفحة المتجر دلوقتي. جرّب تكتب الطلب بشكل تاني.', 'No offer whose price we could confirm on the store page right now. Try wording it differently.')}</div>`}</div>` +
+    (alt ? `<div class="err">${otherModel ? L('مفيش تطابق مؤكد للموديل ده. دي بدائل قريبة (موديلات تانية) متعلم على كل واحدة إنها بديل:', 'No confirmed match for this model. These are close alternatives (other models), each marked as one:')
+      : L('مالقيناش المطلوب بالظبط، ودي أقرب بدائل من متاجر حقيقية:', 'We didn’t find exactly that; these are the closest alternatives from real stores:')}</div>` : '') +
+    `<div class="grid">${list.length ? list.map((x, rank) => (x.p.alternative && !alt && (rank === 0 || !list[rank - 1].p.alternative)
+      ? `<div class="alt-head">${L('بدائل قريبة: مش نفس الموديل اللي طلبته', 'Close alternatives: not the model you asked for')}</div>` : '') + card(x.p, x.i, rank, turn)).join('') : d.outage ? '' : `<div class="hint-line">${d.results.length ? t('noDeals') : L('ملقيناش عرض نقدر نتأكد من سعره من صفحة المتجر دلوقتي. جرّب تكتب الطلب بشكل تاني.', 'No offer whose price we could confirm on the store page right now. Try wording it differently.')}</div>`}</div>` +
     noonBox(d) +
     (d.deals_link ? `<div class="chips"><a class="deals-btn" href="/deals">${esc(t('dealsBtn'))}</a></div>` : '') +
     (d.more_stores && d.results.length && !d.pending ? `<div class="chips"><button class="chip more" type="button" data-more="1">${t('moreStores')}</button></div>` : '') +

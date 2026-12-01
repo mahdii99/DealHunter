@@ -1971,8 +1971,32 @@ def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
 
 def _show_order(picks: list[Product]) -> list[Product]:
     """Cheapest first, always: a shopper reads the list as sorted by price (live 2026-11-28: discounts moved ahead and
-    one store's run broken up looked like an unsorted list). A discount, a size to check... show as badges."""
-    return sorted(picks, key=_paid)
+    one store's run broken up looked like an unsorted list). A discount, a size to check... show as badges. Only
+    alternatives (another model than the one asked for) come after every exact offer, cheapest first among them."""
+    return sorted(picks, key=lambda p: (p.alternative, _paid(p)))
+
+
+OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
+
+
+def _label_other_models(picks: list[Product], request: str) -> list[Product]:
+    """The shopper named a model code ("Samsung Galaxy A15") and an offer is another one ("A16", "A07"), whatever let
+    it through (a judge's slip, a near title in our price list): it stays, marked as an alternative, so it never reads
+    as the model they asked for (live 2026-12-01: A16/A07 shown as if they were the A15). Every path, any product.
+    Only codes with a letter: a number alone may be a size ("مقاس 46", "16 قدم"), which the judge reads better."""
+    eng = english_words(_without_budget(request or ""))
+    for p in picks if eng else []:
+        if other_variant(p.title, eng, codes_only=True):
+            _mark_other_model(p)
+    return picks
+
+
+def _mark_other_model(p: Product) -> Product:
+    if not p.other_model:
+        p.alternative = p.other_model = True
+        p.best_deal = False
+        p.note = OTHER_MODEL_NOTE + (f". {p.note}" if p.note and OTHER_MODEL_NOTE not in p.note else "")
+    return p
 
 
 def _ordered(picks: list[Product], options: str = "") -> list[Product]:
@@ -2334,6 +2358,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             unchecked += more_unchecked
             gone += more_gone
             pool_size += judged
+        _label_other_models(picks, raw)
         summary = _honest_summary(summary, picks)
         if widened := len(picks) - len(first_picks):
             summary += f" (دورت كمان في متاجر تانية ولقيت {widened} عرض زيادة.)"
@@ -2345,6 +2370,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif shown_first:
         seen_ids = {_vid(p) for p in shown_first}
         picks = shown_first + [p for p in picks if _vid(p) not in seen_ids]
+    _label_other_models(picks, raw)
     _flag_price_outliers(picks, typical)
     picks = _shown_varied(_ordered(picks, options), plan)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
@@ -2405,7 +2431,7 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
     if judged is not None:
         judged["sent"] = True  # the index-only preview (if still running) must not replace this
     if shown:
-        firsts = _shown_varied(_ordered(list(shown), options), plan)
+        firsts = _shown_varied(_ordered(_label_other_models(list(shown), raw), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""),
                   "summary": _honest_summary("", firsts),
@@ -2440,11 +2466,15 @@ async def more_stores(ctx: dict) -> dict:
                                                   ctx.get("want") or "", options, ctx.get("minp"), ctx.get("maxp"),
                                                   ctx.get("codes") or [])
     TIMES["widen"] = round(time.monotonic() - t, 1)
+    _label_other_models(picks, ctx.get("raw") or "")
     _flag_price_outliers(found + picks)
     picks = _ordered(picks, options)
     used = llm.usage()
-    summary = (f"دورت في متاجر تانية ولقيت {len(picks)} عرض زيادة واتأكدت من سعره." if picks
-               else "دورت في متاجر تانية ومالقيتش عروض زيادة نقدر نتأكد من سعرها دلوقتي.")
+    alts = sum(p.alternative for p in picks)
+    summary = (f"دورت في متاجر تانية ولقيت {len(picks) - alts} عرض زيادة واتأكدت من سعره." if len(picks) > alts
+               else "دورت في متاجر تانية ومالقيتش عروض زيادة للموديل ده نقدر نتأكد من سعرها دلوقتي.")
+    if alts:
+        summary += f" و{alts} بديل قريب (موديل تاني) متعلم عليه إنه بديل."
     if gone:
         summary += f" (شلت {gone} عرض لقيته خلصان لما فتحت صفحته.)"
     return {"results": [p.to_dict() for p in picks], "count": len(picks), "summary": summary,
@@ -2810,12 +2840,21 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
 
 def _honest_summary(summary: str, picks: list[Product]) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
-    Keep only its sentences without numbers, and state the cheapest checked price ourselves."""
+    Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
+    the answer says so first, and the alternatives are named as alternatives."""
     keep = without_counts(" ".join(x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)))
     if not picks:
         return keep
-    best = min(picks, key=_paid)
+    exact = [p for p in picks if not p.alternative]
+    what = "للموديل ده" if any(p.other_model for p in picks) else "للي طلبته بالظبط"
+    if not exact:
+        best = min(picks, key=_paid)
+        return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
+                f"أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
+    best = min(exact, key=_paid)
     lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
+    if len(exact) < len(picks):
+        lead += " وتحت النتايج دي فيه بدائل قريبة (موديلات تانية) متعلم عليها إنها بدائل."
     return f"{lead} {keep}".strip()
 
 
@@ -2830,6 +2869,7 @@ async def recheck(payload: dict) -> dict:
     shown, unchecked, gone = await checked_only(picks, payload.get("options") or "")
     lo, hi = _amount(payload.get("min_price")), _amount(payload.get("max_price"))
     shown = [p for p in shown if (hi is None or _paid(p) <= hi) and (lo is None or p.price >= lo)]  # price moved
+    _label_other_models(shown, payload.get("query") or payload.get("request") or "")  # (answers saved before)
     return {**payload, "results": [extra[id(p)] | p.to_dict() for p in _ordered(shown, payload.get("options") or "")],
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
             "count": len(shown), "summary": _honest_summary(payload.get("summary", ""), shown),
@@ -3034,7 +3074,7 @@ async def _index_first(found: list[Product], options: str, raw: str, plan: dict,
     TIMES["index_first"] = round(time.monotonic() - t, 1)
     log.info("agent: %d of %d index offers checked in %.1fs", len(shown), len(found), time.monotonic() - t)
     if shown and not judged.get("sent"):
-        firsts = _shown_varied(_ordered(list(shown), options), plan)
+        firsts = _shown_varied(_ordered(_label_other_models(list(shown), raw), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
                   "note": "دي أول عروض لقيناها في فهرس الأسعار بتاعنا واتأكدنا من سعرها دلوقتي، ولسه بدور في باقي المتاجر..."})
@@ -3079,24 +3119,27 @@ def _flag_price_outliers(picks: list[Product], typical: float | None = None) -> 
         if _paid(p) * UNIT_ERROR < typical:
             picks.remove(p)
             log.info("agent: dropped %s at %s (a genuine one costs about %s): not a real price", p.store, _paid(p), typical)
-    alternatives = any(p.alternative for p in picks)  # different products: only what a genuine one costs applies
+    # alternatives are other products: only what a genuine one costs applies to them, the other stores' prices
+    # are compared among the exact offers only
+    same = [p for p in picks if not p.alternative]
     # 10x what the others (or a genuine one) cost is a unit mistake (piasters read as pounds, a bulk lot): never
     # a real offer for the same thing, so it goes
-    for p in [] if alternatives else list(picks):
-        others = sorted(_paid(q) for q in picks if q is not p)
+    for p in list(same):
+        others = sorted(_paid(q) for q in same if q is not p)
         ref = others[len(others) // 2] if others else typical
         if ref and _paid(p) > UNIT_ERROR * ref:
             picks.remove(p)
+            same.remove(p)
             log.info("agent: dropped %s at %s (about %s elsewhere): wrong unit", p.store, _paid(p), ref)
     if not picks:
         return
-    prices = sorted(_paid(p) for p in picks)
+    prices = sorted(_paid(p) for p in same)
     for p in picks:
         others = [x for x in prices if x != _paid(p)] or prices
-        median = others[len(others) // 2]
-        if len(picks) >= 3 and not alternatives and _paid(p) < OUTLIER_RATIO * median:
+        median = others[len(others) // 2] if others else None
+        if len(same) >= 3 and not p.alternative and _paid(p) < OUTLIER_RATIO * median:
             ref, where = median, "المتاجر التانية هنا"  # the other offers' prices were checked on their pages
-        elif typical and _paid(p) < TOO_CHEAP * typical:
+        elif typical and _paid(p) < TOO_CHEAP * typical and not p.other_model:
             ref, where = typical, ""  # the judge's estimate: never shown as a price
         else:
             continue
@@ -3207,10 +3250,11 @@ def _without_budget(text: str) -> str:
     return without_budget(text)
 
 
-def _shelf_offers(raw: str, request: str) -> list[Product]:
+def _shelf_offers(raw: str, request: str, exact: bool = True) -> list[Product]:
     """No model can understand the request: our price list's products whose title or keywords (English and Arabic,
     from the indexing step) have most of the shopper's words, cheapest first. A model number they wrote must be
-    there. Each is still checked on its own page before it's shown."""
+    there (exact=False: it may not, for the same brand's other models offered as alternatives). Each is still
+    checked on its own page before it's shown."""
     from .query import STOPWORDS, AR_VOCAB
     lo, hi, _ = budget_in(raw)
     # each word of the request, with its English word when we know one ("سماعات" -> "earbuds")
@@ -3232,6 +3276,11 @@ def _shelf_offers(raw: str, request: str) -> list[Product]:
     if not groups:
         return []
     codes = [next(iter(g)) for g in groups if re.search(r"[a-z]", next(iter(g))) and re.search(r"\d", next(iter(g)))]
+    if not exact:
+        if not codes:
+            return []
+        codes = []
+        groups = [g for g in groups if not any(re.search(r"\d", a) for a in g)] or groups
     words = sorted({a for g in groups for a in g}, key=lambda w: (not any(c.isdigit() for c in w), -len(w)))
     now = time.time()
     rows = _db_safe(db.catalog_like, words[:8], market.current().code, now - catalog.FRESH_HOURS * 3600, 300,
@@ -3382,6 +3431,10 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     pool = shelf + fitting[:OUTAGE_MAX]
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
+    if not picks:  # not the model they named anywhere: the same brand's other models, marked as alternatives
+        near = pool + [p for p in await asyncio.to_thread(_shelf_offers, raw, request, False) if p.url not in have]
+        picks = [_mark_other_model(p) for p in near if other_variant(p.title, eng) and fits(p)
+                 and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX]
     shown, unchecked, gone = await checked_only(picks, quick=True) if picks else ([], [], 0)
     # the price on its page just now, not the one in our list, must be in the budget
     over = [p for p in shown if not fits(p)]
@@ -3396,7 +3449,11 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     later = _wait_text(wait)
     budget = _budget_text(lo, hi)
     wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))]
-    if shown:
+    if shown and all(p.other_model for p in shown):
+        summary = (f"الموديلات الذكية مشغولة دلوقتي. مفيش تطابق مؤكد للموديل ده في فهرس الأسعار بتاعنا، فدي أقرب "
+                   f"بدائل {budget + ' ' if budget else ''}ليه (موديلات تانية من نفس الماركة) متعلم عليها إنها بدائل، "
+                   f"واتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً. جرب تاني {later} لبحث أدق في كل المتاجر.")
+    elif shown:
         summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض {budget + ' ' if budget else ''}من فهرس الأسعار بتاعنا "
                    f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")
         if wishes:  # "كاميرته حلوة": no rule can compare that, only a model
