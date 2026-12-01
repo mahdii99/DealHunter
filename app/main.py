@@ -252,6 +252,9 @@ async def _search(q: str, plan: dict | None = None, budget_text: str | None = No
         return {**await agent.recheck(hit), "cached": True}
     t = time.monotonic()
     payload = await agent.run(q, plan=plan, budget_text=budget_text)
+    if payload.get("steered"):  # the shopper added to it while it ran: saved as the request it became
+        q = payload.get("request") or q
+        key = db.cache_key(q, mk)
     more = payload.pop("_more", None)  # what "search more stores" needs: kept here, not sent to the page
     if more and not DEMO:
         await _db(db.save_search, MORE_PREFIX + key, mk, more)
@@ -401,6 +404,8 @@ class ChatTurn(BaseModel):
     # the budget the agent applied on the last turn (from the shopper's words), so it carries on to the next one
     budget_min: float | None = Field(None, ge=0, le=10_000_000)
     budget_max: float | None = Field(None, ge=0, le=10_000_000)
+    # the page's id for this search, so what the shopper adds while it runs reaches it (/api/chat/steer)
+    run_id: str = Field("", pattern="^[0-9a-f]{0,40}$")
 
 
 @app.post("/api/chat")
@@ -446,9 +451,17 @@ async def chat_stream(turn: ChatTurn, request: Request):
     # our live check of the no-model answer (scripts/live_site.py --no-llm): only with the CRON_SECRET header
     no_llm = _from_cron(request) and request.headers.get("x-no-llm") == "1"
 
+    steer = None
+    if turn.run_id:  # the shopper can add to this search while it runs (/api/chat/steer)
+        steer = agent.Steer(client)
+        steer.request = turn.request
+        steer.notify = queue.put_nowait
+        _STEERS[turn.run_id] = steer
+
     async def work():
         agent.new_search()
         agent.NO_LLM.set(no_llm)
+        agent.STEER.set(steer)
         token = agent.PROGRESS.set(lambda text: queue.put_nowait({"type": "status", "text": text}))
         said = agent.REPLY.set(lambda text: queue.put_nowait({"type": "reply", "text": text}))  # typed as it comes
         early = agent.PARTIAL.set(lambda data: queue.put_nowait({"type": "partial", "data": data}))  # first results
@@ -467,6 +480,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
             agent.PARTIAL.reset(early)
             agent.REPLY.reset(said)
             agent.PROGRESS.reset(token)
+            if steer:
+                steer.closed = True
+                if steer.waiting() and steer.texts:  # added but never taken (a saved answer, or a question first):
+                    _PLANNED[_planned_key(client, steer.texts[-1])] = (time.time(), steer.plan)  # the next turn
+                if _STEERS.get(turn.run_id) is steer:
+                    del _STEERS[turn.run_id]
 
     async def lines():
         task = asyncio.create_task(work())
@@ -491,6 +510,8 @@ async def chat_stream(turn: ChatTurn, request: Request):
                     continue
                 if event["type"] == "done" and answered:
                     event = {**event, "type": "update"}
+                if event["type"] == "steer":  # the offers checked so far were for the old request: not shown alone
+                    early = None
                 if event["type"] == "partial" and answered:  # more offers checked since: they replace the answer
                     early = event["data"]
                     yield line({"type": "done", "data": _interim(early)})
@@ -508,6 +529,98 @@ async def chat_stream(turn: ChatTurn, request: Request):
                 task.cancel()
 
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+
+# the searches running now that the shopper can still add to, by the page's run_id (one server: kept in memory)
+_STEERS: dict[str, agent.Steer] = {}
+MAX_STEERS = 3  # additions to one search (each is a planner call)
+# a plan made for an addition that turned out to be a new turn (another product, or the search had just ended): the
+# page sends it as its next message right away, which then needs no second planner call
+_PLANNED: dict[tuple[str, str], tuple[float, dict]] = {}
+PLANNED_TTL = 180
+
+
+def _planned_key(client: str | None, text: str) -> tuple[str, str]:
+    return client or "", " ".join(text.split()).lower()
+
+
+def _planned(client: str | None, text: str) -> dict | None:
+    hit = _PLANNED.pop(_planned_key(client, text), None)
+    return hit[1] if hit and time.time() - hit[0] < PLANNED_TTL else None
+
+
+@app.post("/api/chat/steer")
+async def chat_steer(turn: ChatTurn, request: Request):
+    """The shopper wrote while their search runs ("11 و 13" after "غسالة توشيبا فوق اوتوماتيك", answering the
+    question in its reply line): the planner reads it with the chat, like any message, and
+    - it adds to the same product (size, brand, budget, a requirement): the running search takes it (agent.Steer):
+      {"live": true, "applied": true, "reply": what we say}; the offers found so far are judged against it, nothing
+      is searched twice;
+    - it is a question or the planner asks one back: {"live": true, "applied": false, "answer": a chat answer} (the
+      search goes on);
+    - otherwise (another product, or the search just ended) {"live": false}: the page sends it as its next message,
+      and that turn reuses this plan."""
+    client = None if _from_cron(request) else client_id(request)
+    steer = _STEERS.get(turn.run_id) if turn.run_id else None
+    newest = next((m.text for m in reversed(turn.messages) if m.role == "user"), "").strip()
+    if (steer is None or steer.closed or steer.client != client or len(newest) < 2 or not agent.llm.available()
+            or len(steer.texts) + steer.planning >= MAX_STEERS or (client and _too_many("steer", client))):
+        return {"live": False}
+    user = await asyncio.to_thread(current_user, request)
+    token = market.use(user and user["market"])
+    agent.llm.reset_usage()
+    steer.planning += 1
+    try:
+        with agent.llm.live():
+            d = await _steer_plan(turn, steer, client, newest)
+    except agent.llm.LLMError as e:
+        log.info("steer: planner failed: %s", e.details or e)
+        d = {"live": False}
+    finally:
+        steer.planning -= 1
+        steer.changed.set()  # (the answer may be waiting for it: agent._steer_soon)
+        market.reset(token)
+    used = agent.llm.usage()
+    _later(_track_llm(request, {"llm_usage": used, "action": "steer", "request": steer.request}))
+    return d
+
+
+async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, newest: str) -> dict:
+    messages = [m.model_dump() for m in turn.messages]
+    shown = [r.model_dump() for r in turn.shown]
+    lo, hi = turn.price_min or None, turn.price_max or None
+    if lo and hi and lo > hi:
+        lo, hi = hi, lo
+    rng = agent.price_range_text(lo, hi)
+    log.info("STEER: %s (running: %s)", newest, steer.request or "-")
+    plan = await agent.plan_turn(messages, steer.request or turn.request, shown, (lo, hi), market_check=False)
+    said = " | ".join([m["text"] for m in messages if m["role"] == "user"] + ([rng] if rng else []))
+    agent.settle_budget(plan, said, [r["price"] for r in shown if r.get("price")],
+                        (turn.budget_min or None, turn.budget_max or None))
+    if rng:
+        plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
+    budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]}
+    if plan["action"] == "ask":
+        return {"live": True, "applied": False, "answer": {"action": "ask", "question": plan["question"],
+                "options": plan.get("options") or [], "request": steer.request, "results": [], **budget}}
+    if plan["action"] == "answer" and not agent.unchecked_prices(
+            " ".join([plan["answer"]] + [" ".join(map(str, r)) for r in (plan.get("table") or {}).get("rows", [])]), shown):
+        return {"live": True, "applied": False, "answer": {"action": "answer", "answer": plan["answer"],
+                "table": plan.get("table"), "suggestions": plan["suggestions"], "request": steer.request,
+                "results": [], **budget}}
+    if plan["action"] == "recommend":
+        plan["need_based"] = True
+        plan["suggested_products"] = plan.get("suggested_products") or [r["name"] for r in plan.get("recommendations") or []]
+    if plan["action"] in ("search", "recommend") and not steer.closed and agent.same_product(steer.product, plan.get("product")):
+        steer.add(newest, plan)
+        reply = plan.get("reply") or plan.get("understood") or ""
+        if steer.notify:
+            steer.notify({"type": "steer", "text": reply, "request": plan.get("request") or ""})
+        return {"live": True, "applied": True, "reply": reply, "request": plan.get("request") or ""}
+    if len(_PLANNED) > 1000:
+        _PLANNED.clear()
+    _PLANNED[_planned_key(client, newest)] = (time.time(), plan)
+    return {"live": False, "reason": "ended" if steer.closed else "new"}
 
 
 async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | None = None) -> dict:
@@ -615,6 +728,10 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         log.info("chat: the same first message was planned today: reusing its plan")
         if plan.get("reply") and (live := agent.REPLY.get()):
             live(plan["reply"])
+    elif (plan := _planned(client, newest)) is not None:
+        log.info("chat: planned already while the last search ran: reusing its plan")
+        if plan.get("reply") and (live := agent.REPLY.get()):
+            live(plan["reply"])
     elif agent.llm.available() and ((wait := await agent.llm.free_in()) is None or wait > agent.OUTAGE_WAIT):
         # every model rests for a while: no web search for the planner and no planner call (both would only cost
         # time), the quick answer from our price list instead (agent.run_rules)
@@ -720,7 +837,7 @@ class Report(BaseModel):
 
 # Reports and feedback messages per visitor per day: enough for any real shopper, and stops one script from filling
 # the database. Kept in memory (a restart forgets it, which is fine for this).
-SPAM_LIMITS = {"report": 60, "feedback": 20, "event": 600, "admin": 600}
+SPAM_LIMITS = {"steer": 100, "report": 60, "feedback": 20, "event": 600, "admin": 600}
 _sent: dict[tuple[str, str, str], int] = {}
 
 
