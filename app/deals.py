@@ -8,7 +8,16 @@ the page never asked in our 30 days of history is left out (app/pricechart.verdi
 
 Prices on the page are never older than their check: every deal was opened on its store page (the same check as a
 search result, agent.checked_only) when the list was made, and the page shows when that was. The list is made
-after each price list run (.github/workflows/scrape-prices.yml) and stops being shown after MAX_AGE_HOURS.
+after each price list run (.github/workflows/scrape-prices.yml).
+
+The page is never left empty between those runs (live 2026-11-30/12-01: GitHub skipped or delayed a scheduled run, or
+the run failed, the 14-hour-old list stopped being shown and the page said "no deals" for up to 10 hours). So:
+- a new list replaces the shown one only when it came out whole (build): a run that confirmed nothing, or far fewer
+  deals than the list being shown, keeps the shown one;
+- the shown list's pages are opened again when it's older than REFRESH_HOURS (refresh: from the 2-hourly price pages
+  workflow and on a visit), so its prices stay fresh without the stores' category pages being read again; a deal now
+  dearer or sold out is dropped, one whose page didn't answer keeps its last check;
+- each card says when its price was checked, and a deal not confirmed for SHOW_HOURS stops being shown.
 """
 import asyncio
 import json
@@ -23,7 +32,9 @@ from .models import Product
 log = logging.getLogger("uvicorn.error")
 
 KEY = "__deals__"           # the list is kept in `searches` under this request
-MAX_AGE_HOURS = 14          # an older list isn't shown (prices move)
+SHOW_HOURS = 36             # a deal whose page hasn't confirmed its price for this long isn't shown (prices move)
+REFRESH_HOURS = 6           # the shown list's pages are opened again once it's this old
+KEEP_SHOWN_UNDER = 0.25     # a new list with under this share of the shown list's deals doesn't replace it
 HISTORY_DAYS = 30
 MIN_DROP = 5                # % below the lowest price seen before today, to count as a real drop
 MIN_STORE_DISCOUNT = 15     # % off the store's own old price, for the store-discount part
@@ -180,6 +191,110 @@ async def build() -> dict:
     picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in found]
     by_url = {d["url"]: d for d in found}
+    async with _BUSY:
+        shown, unchecked, gone = await _open(picks)
+        deals = []
+        for p in shown:
+            d = by_url[p.url]
+            if p.price > d["price"] + 1:  # dearer than when we listed it: not a deal any more
+                continue
+            was = d["was"]
+            about = _attrs(d)
+            deals.append({"title": tidy_title(p.title), "store": p.store, "url": p.url,
+                          "image": _secure(p.image or d["image"]), "price": p.price, "was": was,
+                          "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
+                          "checked_at": p.checked_at, "hist": d.get("hist") or [],
+                          "real": d["kind"] == "drop" or bool(d.get("real")),
+                          "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
+        deals = shopper_order(one_per_product(deals))
+        payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
+                   "unchecked": len(unchecked), "by_store": _by_store(found, deals, unchecked)}
+        before = await asyncio.to_thread(_saved)
+        if _replaces(deals, before):
+            await asyncio.to_thread(_save, payload)
+        else:  # this run failed or came out thin (stores not answering, the server restarted...): the shown list stays
+            payload["kept_shown"] = len(before.get("deals") or [])
+            log.warning("deals: only %d confirmed this run, the shown list of %d stays", len(deals), payload["kept_shown"])
+    log.info("deals: %d of %d candidates checked on their page (%d sold out)", len(deals), len(found), gone)
+    return payload
+
+
+RETRY_AFTER = 3600          # seconds between refresh attempts of a list nothing confirmed
+_TRIED = {"at": 0.0}
+_BUSY = asyncio.Lock()  # one check of the list at a time (a refresh and a new list would write over each other)
+
+
+def _saved() -> dict:
+    """The saved list as it was saved (shown or not), or {}."""
+    return db.cached_search(db.cache_key(KEY, market.current().code), 30 * 86400) or {}
+
+
+def _save(payload: dict) -> None:
+    db.save_search(db.cache_key(KEY, market.current().code), market.current().code, payload)
+
+
+def _fresh(d: dict, now: float) -> bool:
+    """Its price was confirmed on its page within SHOW_HOURS."""
+    return now - (d.get("checked_at") or 0) < SHOW_HOURS * 3600
+
+
+def _timed(saved: dict) -> list[dict]:
+    """The saved list's deals, each with its own check time (a deal saved without one: the list's)."""
+    return [{**d, "checked_at": d.get("checked_at") or saved.get("checked_at")} for d in saved.get("deals") or []]
+
+
+def _replaces(new: list[dict], before: dict) -> bool:
+    """A new list replaces the saved one unless it's empty or far thinner than what's still being shown."""
+    now = time.time()
+    shown = [d for d in _timed(before) if _fresh(d, now)]
+    if not new:
+        return not shown
+    return len(new) >= len(shown) * KEEP_SHOWN_UNDER
+
+
+async def refresh(force: bool = False) -> dict:
+    """Opens the shown list's pages again (no LLM, no category pages): a deal still at (or under) its price stays with
+    the new check time, a dearer or sold-out one goes, one whose page didn't answer keeps its last check (until
+    SHOW_HOURS). Nothing is saved when nothing was confirmed. Skipped while the list is fresh or another check runs."""
+    if _BUSY.locked():
+        return {"skipped": "busy"}
+    async with _BUSY:
+        saved = await asyncio.to_thread(_saved)
+        now = time.time()
+        rows = [d for d in _timed(saved) if _fresh(d, now)]
+        if not rows:
+            return {"skipped": "no list"}
+        if not force and now - (saved.get("checked_at") or 0) < REFRESH_HOURS * 3600:
+            return {"skipped": "fresh"}
+        if not force and now - _TRIED["at"] < RETRY_AFTER:  # tried lately and nothing answered: not on every visit
+            return {"skipped": "tried lately"}
+        _TRIED["at"] = now
+        picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
+                         old_price=d.get("was"), trusted=True, trust_score=100) for d in rows]
+        shown, unchecked, gone = await _open(picks)
+        got = {p.url: p for p in shown}
+        waiting = {u["url"] for u in unchecked}
+        keep = []
+        for d in rows:
+            if (p := got.get(d["url"])) is not None:
+                if p.price > d["price"] + 1:  # dearer now: no longer this deal
+                    continue
+                keep.append({**d, "price": p.price, "pct": round((d["was"] - p.price) / d["was"] * 100),
+                             "checked_at": p.checked_at or now, "image": _secure(p.image) or d.get("image")})
+            elif d["url"] in waiting:  # its page didn't answer this time: the last check stands (and is shown)
+                keep.append(d)
+        out = {"confirmed": len(got), "unanswered": len(waiting & {d["url"] for d in keep}),
+               "dropped": len(rows) - len(keep), "sold_out": gone}
+        if not got:  # nothing confirmed (stores down, the check failed): the list stays as it was
+            log.warning("deals refresh: no page confirmed, the list stays")
+            return out | {"deals": len(rows), "saved": False}
+        await asyncio.to_thread(_save, {**saved, "checked_at": now, "deals": shopper_order(keep), "refreshed": True})
+        log.info("deals refresh: %d confirmed, %d kept unanswered, %d dropped", len(got), out["unanswered"], out["dropped"])
+        return out | {"deals": len(keep), "saved": True}
+
+
+async def _open(picks: list[Product]) -> tuple[list[Product], list[dict], int]:
+    """Opens these offers on their store pages a few at a time (no LLM): (confirmed, unanswered, sold out)."""
     shown, unchecked, gone = [], [], 0
     tried: dict[str, list[int]] = {}  # store: [pages opened, prices confirmed]
     queue = list(picks)
@@ -206,24 +321,7 @@ async def build() -> dict:
             t[0] += 1
         for p in got[0]:
             tried[p.store][1] += 1
-    deals = []
-    for p in shown:
-        d = by_url[p.url]
-        if p.price > d["price"] + 1:  # dearer than when we listed it: not a deal any more
-            continue
-        was = d["was"]
-        about = _attrs(d)
-        deals.append({"title": tidy_title(p.title), "store": p.store, "url": p.url, "image": _secure(p.image or d["image"]),
-                      "price": p.price, "was": was, "pct": round((was - p.price) / was * 100), "kind": d["kind"],
-                      "category": d["category"], "checked_at": p.checked_at, "hist": d.get("hist") or [],
-                      "real": d["kind"] == "drop" or bool(d.get("real")),
-                      "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
-    deals = shopper_order(one_per_product(deals))
-    payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
-               "unchecked": len(unchecked), "by_store": _by_store(found, deals, unchecked)}
-    await asyncio.to_thread(db.save_search, db.cache_key(KEY, market.current().code), market.current().code, payload)
-    log.info("deals: %d of %d candidates checked on their page (%d sold out)", len(deals), len(found), gone)
-    return payload
+    return shown, unchecked, gone
 
 
 def _by_store(found: list[dict], deals: list[dict], unchecked: list[dict]) -> dict:
@@ -247,10 +345,11 @@ def _secure(image: str | None) -> str | None:
 def current() -> dict:
     """The latest checked list, if it's recent enough to show (in the shopper's order: a list made before that
     order existed is put in it too)."""
-    got = db.cached_search(db.cache_key(KEY, market.current().code), MAX_AGE_HOURS * 3600)
+    got = db.cached_search(db.cache_key(KEY, market.current().code), SHOW_HOURS * 3600)
     if not got:
         return {"checked_at": None, "deals": []}
-    rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in got.get("deals") or [] if _believable(d)]
+    now = time.time()
+    rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in _timed(got) if _believable(d) and _fresh(d, now)]
     return {**got, "deals": shopper_order(one_per_product(rows))}
 
 
