@@ -2200,6 +2200,16 @@ NEAR_SIZE_UNDER = 4  # fewer exact offers than this: the brand and kind asked fo
 UNSURE_SIZE_NOTE = "قريب من طلبك: المقاس مش مكتوب في اسمه، اتأكد منه في صفحة المتجر"
 
 
+def _without_cheap_parts(offers: list[Product]) -> list[Product]:
+    """Offers far under the middle price of the others (under a quarter) are a part or an accessory sharing the
+    product's words, whatever their title says (live 2026-12-02: fridge shelves at 300 and a bottle barrier at 490
+    among 20,000-37,000 fridges)."""
+    if len(offers) < 3:
+        return offers
+    mid = sorted(_paid(p) for p in offers)[len(offers) // 2]
+    return [p for p in offers if _paid(p) >= mid / 4]
+
+
 def _mark_unsure_size(p: Product) -> Product:
     p.alternative = True
     p.best_deal = False
@@ -4017,7 +4027,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
                                                   _store_search([eng]) if eng else _nothing())
     have = {p.url for p in shelf}
     fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
-    pool = shelf + fitting[:OUTAGE_MAX]
+    pool = _without_cheap_parts(shelf + fitting[:OUTAGE_MAX])
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
     if len(picks) < NEAR_SIZE_UNDER:

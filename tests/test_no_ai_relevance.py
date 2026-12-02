@@ -148,3 +148,14 @@ def test_a_size_is_not_a_model_and_unsaid_sizes_are_close(monkeypatch):
     assert not got["https://cezma.com/t14"]["alternative"]
     assert got["https://www.btech.com/t1"]["alternative"] and "المقاس" in got["https://www.btech.com/t1"]["note"]
     assert "المقاس مش مكتوب" in out["summary"]
+
+
+def test_parts_far_under_the_others_price_are_left_out():
+    # live 2026-12-02: "ثلاجة توشيبا 14 قدم" showed a lamp at 225 and shelves at 300 next to a 20,999 fridge
+    offers = [P("Amazon.eg", "Toshiba refrigerator shelves set - 14 feet", 300, "a"),
+              P("Amazon.eg", "SHARP Bottles Barrier, Refrigerator 385 Liter", 490, "b"),
+              P("B.TECH", "Toshiba NoFrost Refrigerator 338 Liter", 20999, "c"),
+              P("Jumia", "Toshiba Refrigerator 338 L", 21500, "d"), P("B.TECH", "Toshiba fridge 14 feet", 22000, "e")]
+    assert [p.url for p in agent._without_cheap_parts(offers)] == ["c", "d", "e"]
+    assert is_accessory("Toshiba refrigerator led lamp for 14 feet")
+    assert not is_accessory("LG 50 inch NANO 4K Smart TV AI Magic remote WebOS")
