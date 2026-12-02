@@ -155,8 +155,12 @@ def _visible(page: str) -> str:
     return htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
 
 
-_OFFER = re.compile(r"%|\boff\b|free|discount|save|saving|cashback|gift|egp|pounds?\b|خصم|شحن|مجان|وفر|هدية|جنيه|ج\.م",
-                    re.I)
+# "save" / "saving" as words: "is saved to your account" (the store's message after a click) says no discount
+_OFFER = re.compile(r"%|\boff\b|free|discount|\bsave\b|\bsavings?\b|cashback|gift|egp|pounds?\b|خصم|شحن|مجان|وفر|"
+                    r"هدية|جنيه|ج\.م", re.I)
+# the page telling what happened to a code ("is saved to your account", "has been applied"), not what it gives
+_STATUS = re.compile(r"(?i)^(?:is|was|has been|have been|will be|successfully|got)\b|"
+                     r"\b(?:saved|applied|added|copied|redeemed)\s+(?:to|in|on)\s+(?:your|the)\b|تم\s+(?:حفظ|تطبيق|النسخ)")
 _NOT_PROMO = re.compile(r"(?i)(product|item|model|zip|postal|verification|country|area|sku|qr|otp|security|"
                         r"reference|order)\s*$")
 
@@ -168,7 +172,7 @@ def _offer_text(text: str, start: int, end: int) -> str:
     # "Use code: OHJBF : Get EGP 30 OFF on all Home items": the words right after the code say what it gives
     if m := re.match(r"\s*[:：\-–]\s*([^\n|•]{8,160})", text[end:end + 170]):
         after = " ".join(_BOUNDARY.split(m.group(1))[0].split()).strip(" :-–,")
-        if _OFFER.search(after):
+        if _OFFER.search(after) and not _STATUS.search(after):
             return after[:160]
     pieces = [p for p in _BOUNDARY.split(text[max(0, start - 240):start]) if p.strip()]
     for piece in reversed(pieces[-3:]):
@@ -181,7 +185,7 @@ def _offer_text(text: str, start: int, end: int) -> str:
             break
     if not _OFFER.search(said):  # "Use Code: FIRST" alone: the words after it may say what it does
         said = " ".join(_BOUNDARY.split(text[end:end + 160])[0].split()).strip(" :-–,")
-    return said[:160] if _OFFER.search(said) else ""
+    return said[:160] if _OFFER.search(said) and not _STATUS.search(said) else ""
 
 
 def codes_on_page(page: str, url: str, now: float | None = None) -> list[dict]:
@@ -297,6 +301,36 @@ async def read_store_sites(client: httpx.AsyncClient | None = None) -> dict[str,
     return out
 
 
+# Bank-card codes ("10% off with NBE credit cards", "400DECABC"): only that bank's cards get the discount
+BANKS = {"NBE": "البنك الأهلي", "AAIB": "البنك العربي الأفريقي", "ABC": "بنك ABC", "CIB": "CIB", "QNB": "QNB",
+         "HSBC": "HSBC", "ADIB": "مصرف أبوظبي الإسلامي", "ENBD": "الإمارات دبي الوطني", "NBK": "بنك الكويت الوطني",
+         "FAB": "بنك أبوظبي الأول", "SAIB": "بنك saib", "AIB": "المصرف العربي الدولي", "BDC": "بنك القاهرة",
+         "BM": "بنك مصر", "ALEXBANK": "بنك الإسكندرية", "MASHREQ": "بنك المشرق", "CITI": "سيتي بنك"}
+_BANK_WORDS = [(re.compile(r"(?i)banque\s+misr|بنك\s+مصر"), "بنك مصر"),
+               (re.compile(r"(?i)national\s+bank\s+of\s+egypt|الأهلي|الاهلي"), "البنك الأهلي"),
+               (re.compile(r"(?i)banque\s+du\s+caire|بنك\s+القاهرة"), "بنك القاهرة"),
+               (re.compile(r"(?i)emirates\s+nbd"), "الإمارات دبي الوطني"), (re.compile(r"(?i)credit\s+agricole"), "كريدي أجريكول")]
+_CODE_BANKS = ("NBE", "AAIB", "ABC", "CIB", "QNB", "HSBC", "ADIB", "ENBD", "NBK", "SAIB")  # unlike FAB/BM, no word
+_BANK_HINT = re.compile(r"(?i)\bbank\b|\bcards?\b|credit|debit|بنك|كارت|بطاق|فيزا|visa|mastercard")
+
+
+def bank_of(code: str, title: str) -> str | None:
+    """The bank whose cards a code is for, from the store's words or the code itself, None for any shopper."""
+    for word, name in _BANK_WORDS:
+        if word.search(title or ""):
+            return name
+    for short, name in BANKS.items():  # "NBE credit cards": the bank's short name as a word
+        if re.search(rf"\b{short}\b", title or "") and (len(short) >= 3 or _BANK_HINT.search(title or "")):
+            return name
+    up = (code or "").upper()
+    if not re.search(r"\d", up):  # "FABULOUS" is no bank code: theirs carry an amount or a number
+        return None
+    for short in _CODE_BANKS:  # "400DECABC", "NBE15": the short name at the code's start or end
+        if re.search(rf"^{short}(?=\d)|(?<=\d){short}$|(?<=\d[A-Z]{{3}}){short}$", up):
+            return BANKS[short]
+    return None
+
+
 def source_label(source: str) -> str:
     if source == FEED_SOURCE:
         return "من شبكة Admitad الرسمية للمتجر"
@@ -313,5 +347,8 @@ def current() -> list[dict]:
     out = []
     for c in db.live_coupons(market.current().code):
         link = c["link"] if c["source"] == FEED_SOURCE else affiliate.link(c["link"])
-        out.append({**c, "link": link, "store_name": store_name(c["store"]), "from": source_label(c["source"])})
+        if _STATUS.search(c["title"] or "") and c["source"].startswith((SITE_SOURCE, PAGE_SOURCE)):
+            continue  # an old row read before the page's own "is saved to your account" was told apart
+        out.append({**c, "link": link, "store_name": store_name(c["store"]), "from": source_label(c["source"]),
+                    "bank": bank_of(c["code"], c["title"])})
     return out

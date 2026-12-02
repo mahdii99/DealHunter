@@ -171,3 +171,27 @@ def test_codes_printed_on_product_pages_are_noted_and_kept_a_day(monkeypatch):
     assert {c["code"] for c in coupons.current()} == {"OHJBF", "NEW20"}
     html = TestClient(main.app).get("/coupons").text
     assert "أكواد خصم شغالة من جوميا" in html and "نون وأمازون" not in html
+
+
+def test_a_page_message_is_no_offer_and_bank_codes_say_whose_cards():
+    page = ("<p>Promo code: 400DECABC is saved to your account</p>"
+            "<p>10% off up to EGP 400 with NBE credit cards, use code NBE10</p>"
+            "<p>Get EGP 400 off with code: 400DECAAIB</p><p>Save 50 EGP on Home items with code HOME50</p>")
+    got = {c["code"]: c["title"] for c in coupons.codes_on_page(page, "https://www.amazon.eg/")}
+    assert "400DECABC" not in got and set(got) == {"NBE10", "400DECAAIB", "HOME50"}
+    assert coupons.bank_of("NBE10", got["NBE10"]) == "البنك الأهلي"
+    assert coupons.bank_of("400DECAAIB", got["400DECAAIB"]) == "البنك العربي الأفريقي"
+    assert coupons.bank_of("400DECABC", "EGP 400 off") == "بنك ABC"
+    assert coupons.bank_of("HOME50", got["HOME50"]) is None and coupons.bank_of("FIRST", "Free Shipping") is None
+    assert coupons.bank_of("FABULOUS", "Free shipping") is None
+
+
+def test_coupons_page_hides_old_message_titles_and_marks_bank_codes():
+    db.replace_feed_coupons("EG", "page:amazon.eg", [
+        {"store": "amazon.eg", "code": "400DECABC", "title": "is saved to your account", "link": "https://www.amazon.eg/",
+         "expires_at": time.time() + 3600},
+        {"store": "amazon.eg", "code": "NBE10", "title": "10% off with NBE credit cards", "link": "https://www.amazon.eg/",
+         "expires_at": time.time() + 3600}])
+    assert [c["code"] for c in coupons.current()] == ["NBE10"]
+    html = TestClient(main.app).get("/coupons").text
+    assert "is saved to your account" not in html and "الكود ده لكروت البنك الأهلي بس" in html
