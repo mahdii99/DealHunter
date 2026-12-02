@@ -110,3 +110,41 @@ def test_things_made_for_the_product_and_other_models():
                "Apple iPhone 15 , 128 GB , 6 GB , 5G , Single SIM - Black") == [False, False, False, True]
     assert _ok("realme 12 pro", "Realme C85 Pro , 256 GB , 8 GB") == [False]
     assert agent._why_not(P("X", "Realme C85 Pro", 1, "u"), "realme 12 pro") == "model"
+
+
+def test_a_size_is_not_a_model_and_unsaid_sizes_are_close(monkeypatch):
+    # live 2026-12-02: "ثلاجة توشيبا 14 قدم" showed one vague page and left out six Toshiba fridges as other models
+    from app.query import why_not, wanted_sizes
+    eng = english_words("ثلاجة توشيبا 14 قدم")
+    assert eng == "refrigerator toshiba 14 ft" and wanted_sizes(eng) == [("14", "ft")]
+    assert why_not("Toshiba Refrigerator GR-RT468WE-PMN(57) 338 L", eng) == "size?"  # says no size in feet
+    assert why_not("Toshiba No Frost Refrigerator 16 Feet", eng) == "size"  # another size
+    assert why_not("تلاجة توشيبا 14 قدم", eng) is None
+    assert why_not("Samsung 43 Inch TV", english_words("شاشة سامسونج 55 بوصة")) == "size"
+    assert why_not("Anker 20W charger", english_words("شاحن انكر 65 وات")) == "size"
+
+    db.save_catalog([
+        {"url": "https://cezma.com/t14", "store": "Cezma", "title": "تلاجة توشيبا 14 قدم", "price": 20000},
+        {"url": "https://www.btech.com/t1", "store": "B.TECH", "title": "Toshiba Refrigerator GR-RT468WE-PMN(57) 338 L",
+         "price": 21000},
+        {"url": "https://www.btech.com/t2", "store": "B.TECH", "title": "Toshiba Refrigerator GR-RT468WE-DMN(49) 338 L",
+         "price": 21500},
+        {"url": "https://www.btech.com/t3", "store": "B.TECH", "title": "Toshiba Refrigerator 18 Feet GR-EF51", "price": 30000},
+        {"url": "https://www.btech.com/s1", "store": "B.TECH", "title": "Sharp Refrigerator 14 Feet", "price": 19000},
+    ], "EG", "appliances")
+
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+
+    async def no_store(queries):
+        return [], {}
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "_store_search", no_store)
+    out = asyncio.run(agent._outage_answer("ثلاجة توشيبا 14 قدم", "ثلاجة توشيبا 14 قدم", None, ""))
+    got = {r["url"]: r for r in out["results"]}
+    assert set(got) == {"https://cezma.com/t14", "https://www.btech.com/t1", "https://www.btech.com/t2"}
+    assert not got["https://cezma.com/t14"]["alternative"]
+    assert got["https://www.btech.com/t1"]["alternative"] and "المقاس" in got["https://www.btech.com/t1"]["note"]
+    assert "المقاس مش مكتوب" in out["summary"]

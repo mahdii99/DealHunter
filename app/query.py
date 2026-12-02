@@ -168,7 +168,7 @@ AR_WORDS = {
     "ديب": "freezer", "فريزر": "freezer", "مروحة": "fan", "مروحه": "fan", "كاميرا": "camera", "طابعة": "printer",
     "طابعه": "printer", "راوتر": "router", "بلايستيشن": "playstation",
     # units and model words
-    "بوصة": "inch", "بوصه": "inch", "انش": "inch", "كيلو": "kg", "جيجا": "gb", "جيجابايت": "gb", "تيرا": "tb",
+    "بوصة": "inch", "بوصه": "inch", "انش": "inch", "قدم": "ft", "اقدام": "ft", "وات": "w", "واط": "w", "كيلو": "kg", "جيجا": "gb", "جيجابايت": "gb", "تيرا": "tb",
     "حصان": "hp", "لتر": "liter", "برو": "pro", "بلس": "plus", "ماكس": "max", "الترا": "ultra", "ألترا": "ultra",
     "لايت": "lite", "ميني": "mini", "نوت": "note", "نووت": "note", "اوتوماتيك": "automatic", "أوتوماتيك": "automatic", "اتوماتيك": "automatic",
     "ساخن": "heat", "سخن": "heat", "بارد": "cool", "نوفروست": "no frost", "ديفروست": "defrost",
@@ -260,7 +260,7 @@ _PHRASE_RE = re.compile("|".join(rf"(?<![\u0600-\u06ff]){re.escape(k)}(?![\u0600
 def phrased(text: str) -> str:
     """The shopper's text with multi-word names made one word ("سماعة جي بي ال" -> "سماعة jbl")."""
     return _PHRASE_RE.sub(lambda m: AR_PHRASES[m.group(0)], text or "")
-_UNITS = {"inch", "kg", "gb", "tb", "hp", "liter", "ml", "gram"}
+_UNITS = {"inch", "kg", "gb", "tb", "hp", "liter", "ml", "gram", "ft", "w"}
 BRANDS = {"samsung", "xiaomi", "realme", "oppo", "apple", "iphone", "huawei", "infinix", "tecno", "honor", "nokia",
           "vivo", "motorola", "lenovo", "dell", "acer", "asus", "toshiba", "sharp", "tornado", "fresh", "zanussi",
           "beko", "ariston", "unionaire", "carrier", "gree", "hisense", "sony", "panasonic", "philips", "braun",
@@ -287,7 +287,8 @@ BRAND_ALIASES = {
 }
 _AR_UNITS = {"inch": "بوص|بوصه|بوصة|انش", "kg": "كيلو|كجم|كغ", "gb": "جيجا|جيجابايت", "tb": "تيرا", "hp": "حصان",
              "liter": "لتر", "ml": "مل|ملي|مللي|ملل|milliliters?|millilitres?|ml",
-             "gram": "grams?|gms?|gr|g|جرام|جم|غرام"}
+             "gram": "grams?|gms?|gr|g|جرام|جم|غرام", "ft": "قدم|اقدام|أقدام|feet|foot|ft|cu\\.?\\s*ft|cubic\\s*feet",
+             "w": "w|watts?|وات|واط"}
 AR_UNITS = _AR_UNITS  # (the Arabic words of each unit, for matching sizes elsewhere)
 
 
@@ -296,11 +297,21 @@ def wanted_sizes(eng: str) -> list[tuple[str, str]]:
     return re.findall(r"(\d+(?:\.\d+)?) (" + "|".join(sorted(_UNITS)) + r")\b", eng)
 
 
+def names_a_size(title: str, unit: str) -> bool:
+    """The title names some size in this unit (any number): then a size it doesn't show is another size, not one it
+    leaves unsaid (a fridge titled "338 Liter" says nothing about feet)."""
+    t = normalize(title)
+    ar = _AR_UNITS.get(unit, unit)
+    if unit in ("ml", "gram", "ft", "w"):
+        return bool(re.search(rf"\d\s*(?:-\s*)?(?:{ar})(?![a-z\u0600-\u06ff])", t))
+    return bool(re.search(rf"\d\s*(?:-\s*)?(?:{unit}|{ar}|\"|''|”)", t))
+
+
 def shows_size(title: str, number: str, unit: str) -> bool:
     """The title names this size, in English or Arabic ("55 Inch", "55-inch", '55"', "55 بوصة", "10 كجم")."""
     t = normalize(title)
     ar = _AR_UNITS.get(unit, unit)
-    if unit in ("ml", "gram"):  # "100 مل" is not "100 ملم" (mm), "50 g" is not "50 gb"
+    if unit in ("ml", "gram", "ft", "w"):  # "100 مل" is not "100 ملم" (mm), "50 g" is not "50 gb", '16"' not 16 feet
         return bool(re.search(rf"(?<![\d.]){re.escape(number)}\s*(?:-\s*)?(?:{ar})(?![a-z\u0600-\u06ff])", t))
     return bool(re.search(rf"(?<![\d.]){re.escape(number)}\s*(?:-\s*)?(?:{unit}|{ar}|\"|''|”)", t))
 
@@ -757,8 +768,11 @@ def why_not(title: str, eng: str, model: bool = True) -> str | None:
         return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir, "ديور سوفاج" Eau Sauvage
     if other_concentration(title, eng):
         return "concentration"  # "سوفاج او دو تواليت" never shows the Eau de Parfum
-    if not all(shows_size(title, n, u) for n, u in wanted_sizes(eng)):
-        return "size"
+    missing = [(n, u) for n, u in wanted_sizes(eng) if not shows_size(title, n, u)]
+    if any(names_a_size(title, u) for _, u in missing):
+        return "size"  # a 43-inch TV for "55 بوصة", a 16-foot fridge for "14 قدم"
+    if missing:
+        return "size?"  # the title names no size in that unit ("Toshiba fridge 338 L" for "14 قدم"): may be it
     return None
 
 
