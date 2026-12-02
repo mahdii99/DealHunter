@@ -2567,3 +2567,14 @@ def test_one_item_reached_by_two_links_shows_once():
     jumia_ar = Product("Jumia", "ثلاجة شارب 396 لتر", 32099, "https://www.jumia.com.eg/ar/sharp-fridge-133396148.html")
     out = agent._ordered([long_link, short_link, other_item, jumia, jumia_ar])
     assert len(out) == 3 and short_link not in out and jumia_ar not in out
+
+
+def test_the_answer_never_names_brands_the_list_does_not_have():
+    from app import agent
+    from app.models import Product
+    picks = [Product("B.TECH", "Anker Soundcore R50i NC Earbuds", 1055, "https://btech.com/a", verified=True),
+             Product("Amazon.eg", "Anker Soundcore R50i", 1100, "https://www.amazon.eg/dp/A", verified=True)]
+    said = "اخترتلك سماعات من JBL و Joyroom وأنكر. سماعات انكر بطاريتها طويلة. كلها بلوتوث 5.3"
+    out = agent._honest_summary(said, picks)
+    assert "JBL" not in out and "بطاريتها طويلة" in out
+    assert agent._brands_in("سماعات جي بي ال") <= {"jbl"}

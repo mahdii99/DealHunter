@@ -2227,6 +2227,16 @@ def _brand(title: str) -> str:
         (b for b, names in BRAND_ALIASES.items() if b in BRANDS and any(_fold(n) in _fold(title) for n in names)), "")
 
 
+def _brands_in(text: str) -> set[str]:
+    """Every brand (query.BRANDS) a text names, in English or Arabic ("جي بي ال", "انكر"), as whole words."""
+    words = set(re.findall(r"[a-z0-9]+", _fold(text)))
+    got = {w for w in words if w in BRANDS} | {AR_WORDS.get(w, "") for w in re.findall(r"[\u0600-\u06ff]+", text or "")}
+    folded = f" {_fold(text)} "
+    got |= {b for b, names in BRAND_ALIASES.items() if b in BRANDS and any(
+        re.search(rf"(?<![a-z0-9\u0600-\u06ff]){re.escape(_fold(n))}(?![a-z0-9\u0600-\u06ff])", folded) for n in names)}
+    return {b for b in got if b in BRANDS}
+
+
 def _varied(products: list[Product], plan: dict | None, per_model: int) -> list[Product]:
     """For a need, the cheapest `per_model` offers of each model come first (cheapest first), and the other colors
     and stores of a model only after every model had its turn: a list of ten colors of one phone (live 2026-11-28:
@@ -3548,7 +3558,11 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
     the answer says so first, and the alternatives are named as alternatives."""
-    keep = without_counts(" ".join(x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)))
+    sentences = [x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)]
+    if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
+        have = set().union(*(_brands_in(p.title) for p in picks))
+        sentences = [x for x in sentences if _brands_in(x) <= have]
+    keep = without_counts(" ".join(sentences))
     if not picks:
         return keep
     exact = [p for p in picks if not p.alternative]
