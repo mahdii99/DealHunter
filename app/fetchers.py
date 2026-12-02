@@ -119,7 +119,7 @@ def robots_reason(url: str) -> str:
 
 
 MAX_TEXT_CHARS = 600_000  # a reader copy longer than this is cut: memory and reading time on a small server
-JINA_SHARE = 0.5  # part of the time Jina (free) has alone before Tavily Extract (monthly quota) is asked too
+JINA_SHARE = 0.5  # part of the time Jina (free) has alone before the monthly-quota readers (READERS) are asked too
 
 
 async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
@@ -127,8 +127,6 @@ async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[st
     if not key or not urls:
         return {}
     from . import websearch
-    if not websearch.within_allowance("tavily"):  # today's share of its monthly quota is used: Jina's copy only
-        return {}
     for _ in range(0, len(urls), 5):  # 5 pages = 1 credit, counted with the searches on /admin
         websearch._count("tavily", "tavily_extract")
     r = await client.post("https://api.tavily.com/extract", timeout=15,
@@ -138,6 +136,72 @@ async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[st
         log.warning("tavily extract %s: %s", r.status_code, r.text[:150])
         return {}
     return {x["url"]: (x.get("raw_content") or "")[:MAX_TEXT_CHARS] for x in r.json().get("results", [])}
+
+
+async def _exa_contents(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
+    key = os.getenv("EXA_API_KEY")
+    if not key or not urls:
+        return {}
+    from . import websearch
+    websearch._count("exa", "exa_contents")
+    # crawled now, not Exa's stored copy: a price from an old copy may differ from the store page
+    r = await client.post("https://api.exa.ai/contents", timeout=15, headers={"x-api-key": key},
+                          json={"urls": urls, "text": {"maxCharacters": MAX_TEXT_CHARS}, "livecrawl": "always"})
+    if r.status_code != 200:
+        log.warning("exa contents %s: %s", r.status_code, r.text[:150])
+        return {}
+    return {x["url"]: (x.get("text") or "")[:MAX_TEXT_CHARS] for x in r.json().get("results", []) if x.get("url")}
+
+
+async def _firecrawl_scrape(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
+    key = os.getenv("FIRECRAWL_API_KEY")
+    if not key or not urls:
+        return {}
+    from . import websearch
+
+    async def one(u):
+        websearch._count("firecrawl", "firecrawl_scrape")  # 1 credit a page
+        r = await client.post("https://api.firecrawl.dev/v2/scrape", timeout=15,
+                              headers={"Authorization": f"Bearer {key}"},
+                              json={"url": u, "formats": ["markdown"], "maxAge": 0})  # fresh, not a stored copy
+        if r.status_code != 200:
+            log.warning("firecrawl scrape %s: %s", r.status_code, r.text[:150])
+            return u, ""
+        return u, ((r.json().get("data") or {}).get("markdown") or "")[:MAX_TEXT_CHARS]
+    got = await asyncio.gather(*(one(u) for u in urls), return_exceptions=True)
+    return {u: t for x in got if not isinstance(x, BaseException) for u, t in [x] if t}
+
+
+# the page readers with a monthly quota, after Jina (free): pages go to the one with the most of today's share left,
+# then the next for the pages it missed, so no one service runs out while the others sit unused (2026-12-02: Tavily
+# over its share by noon while Exa and Firecrawl read nothing)
+READERS = {"tavily": _tavily_extract, "exa": _exa_contents, "firecrawl": _firecrawl_scrape}
+
+
+def _readers_by_room() -> list[str]:
+    from . import websearch
+    room = []
+    for name in READERS:
+        if not os.getenv(websearch.KEYS[name]) or not websearch.within_allowance(name):
+            continue
+        allow = websearch.daily_allowance(name)
+        used = websearch._MONTH.get((websearch._today(), name), 0)
+        room.append((float("inf") if allow is None else allow - used, name))
+    return [name for _, name in sorted(room, key=lambda x: -x[0])]
+
+
+async def _metered_read(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
+    texts: dict[str, str] = {}
+    for name in _readers_by_room():
+        if not (todo := [u for u in urls if u not in texts]):
+            break
+        try:
+            got = await READERS[name](client, todo)
+        except (httpx.HTTPError, ValueError) as e:
+            log.warning("%s reader failed: %s", name, type(e).__name__)
+            continue
+        texts.update({u: t for u, t in got.items() if u in todo and len(t) >= MIN_TEXT})
+    return texts
 
 
 async def _jina_response(client: httpx.AsyncClient, url: str) -> httpx.Response:
@@ -195,14 +259,14 @@ async def read_pages(client: httpx.AsyncClient, urls: list[str], deadline: float
         return {}, why
     texts: dict[str, str] = {}
     jina = {u: asyncio.ensure_future(_jina(client, u)) for u in allowed}
-    tavily = None
+    metered = None
 
     def take(task):
         if task.cancelled() or task.exception() is not None:
-            if task is tavily:
-                log.warning("tavily extract failed: %s", type(task.exception()).__name__)
+            if task is metered:
+                log.warning("page readers failed: %s", type(task.exception()).__name__)
             return
-        if task is tavily:
+        if task is metered:
             texts.update({u: x for u, x in task.result().items() if u in jina and len(x) >= MIN_TEXT and u not in texts})
         else:
             u = next(k for k, v in jina.items() if v is task)
@@ -211,11 +275,11 @@ async def read_pages(client: httpx.AsyncClient, urls: list[str], deadline: float
     pending = set(jina.values())
     while len(texts) < len(allowed):
         spent = time.monotonic() - t0
-        if tavily is None and (spent >= deadline * JINA_SHARE or not pending):
-            # Jina (free) had its share of the time, or is done: Tavily's quota only for the pages still missing
-            tavily = asyncio.ensure_future(_tavily_extract(client, [u for u in allowed if u not in texts]))
-            pending.add(tavily)
-        left = deadline - spent if tavily else deadline * JINA_SHARE - spent
+        if metered is None and (spent >= deadline * JINA_SHARE or not pending):
+            # Jina (free) had its share of the time, or is done: a quota reader only for the pages still missing
+            metered = asyncio.ensure_future(_metered_read(client, [u for u in allowed if u not in texts]))
+            pending.add(metered)
+        left = deadline - spent if metered else deadline * JINA_SHARE - spent
         if not pending or deadline - spent <= 0:
             break
         done, pending = await asyncio.wait(pending, timeout=max(left, 0.01), return_when=asyncio.FIRST_COMPLETED)
