@@ -734,7 +734,9 @@ retailer, far below what that brand charges in Egypt (common with clothes, shoes
 drop it, or keep it with "sure": false and a note saying it may not be original. For beauty products: an "inspired
 by" / dupe / alternative item, a tester or a body splash is not the perfume they named, another size (ml / g) is
 another product, a perfume's other edition sold under the same name (Intense, Elixir, Absolu, Privé, Night, a refill)
-is another product unless they named it, and a makeup item in another shade than the one they named isn't it. Check every price against what that product really costs in
+is another product unless they named it (its concentration is not an edition: with none named, the Eau de Toilette,
+Eau de Parfum and Parfum of the named perfume all fit, keep them, each is labeled for the shopper; with one named, only
+that one), and a makeup item in another shade than the one they named isn't it. Check every price against what that product really costs in
 Egypt today (your market knowledge + the other candidates): a price far below it (e.g. an 18 ft fridge for 2,000 EGP)
 is a wrong currency, a monthly installment, a deposit or an accessory, so drop it. Drop used / refurbished / open-box items unless the shopper
 asked for them. Real discounts are a plus. Reply JSON:
@@ -2883,7 +2885,44 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             log.warning("agent: judge failed: %s", e.details or e)
             summary = ("الموديلات المجانية مشغولة دلوقتي فمقدرتش أراجع النتايج بدقة، فدي مرتبة بالسعر بس "
                        "واتأكد من الموديل في كل واحدة. جرب تاني كمان دقيقة لنتيجة أدق.")
+    if not picks and not known and pool:
+        # the judge (now or a verdict kept from an earlier search of the same request) kept nothing, while offers
+        # say the very product asked for: its brand, its name and its size (live 2026-12-02: "برفان ديور سوفاج 100
+        # ملي" showed Sauvage 100 ml offers, then answered 0). One refusal of everything is the doubtful verdict:
+        # those offers stay, marked to check, never as the best deal
+        picks = _named_product_offers(pool, plan, raw)
     return pool, picks, summary, typical, follow_ups
+
+
+NAMED_ONLY_NOTE = "اسمه ومقاسه مطابقين لطلبك بس ماقدرناش نأكد كل التفاصيل، اتأكد منه في صفحة المتجر"
+
+
+def _named_product_offers(pool: list[Product], plan: dict, raw: str) -> list[Product]:
+    """Offers whose title names the exact product asked for, by the word rules alone: the request names a brand and
+    a product name (the planner's model in English, or an Arabic name heard in the titles), the title says both, and
+    nothing in it contradicts the request (query.why_not: kind, size, edition, concentration...). A vague request
+    ("a good fridge") gets none: the judge's choice stands there."""
+    eng = english_words(_without_budget(raw))
+    if not eng or not any(w in BRANDS for w in eng.split()):
+        return []
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    model = [w for w in re.findall(r"[a-z0-9]+", _fold(str(product.get("model") or ""))) if len(w) > 1
+             and w not in eng.split()]
+    named, heard = _heard_first(pool, raw)
+    if not (model or heard):
+        return []
+    terms = " ".join([eng, *heard])
+    out = []
+    for p in sorted(named, key=_paid):
+        t = _fold(p.title)
+        if all(re.search(rf"(?<![a-z0-9]){re.escape(w)}(?![a-z0-9])", t) for w in model) \
+                and why_not(p.title, terms) is None and not _is_part(p.title):
+            p.unconfirmed, p.best_deal, p.alternative = True, False, False
+            _add_note(p, NAMED_ONLY_NOTE)
+            out.append(p)
+    if out:
+        log.info("agent: judge kept none; %d offers name the product asked for: kept, marked to check", len(out))
+    return out[:JUDGE_DOWN_RESULTS]
 
 
 def _search_terms(plan: dict, raw: str, budget_text: str | None) -> tuple:
