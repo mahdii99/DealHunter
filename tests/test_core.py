@@ -2487,6 +2487,31 @@ def test_pictures_are_warmed_a_few_at_a_time_and_a_huge_one_is_neither_decoded_n
         main._thumbnail(pic.getvalue())
 
 
+def test_a_blank_placeholder_pixel_is_no_picture(monkeypatch):
+    # a lazy-load placeholder (1x1) loaded fine and left the card blank: the page goes on to the next picture instead
+    import io
+    import httpx
+    from PIL import Image
+    from fastapi.testclient import TestClient
+    from app import main
+
+    async def fake_resolve(host):
+        return [(0, 0, 0, "", ("93.184.216.34", 443))]
+    pixel = io.BytesIO()
+    Image.new("RGBA", (1, 1), (0, 0, 0, 0)).save(pixel, "GIF")
+
+    async def fake_get(url, headers=None):
+        return httpx.Response(200, content=pixel.getvalue(), headers={"content-type": "image/gif"},
+                              request=httpx.Request("GET", url))
+    monkeypatch.setattr(main, "_resolve", fake_resolve)
+    monkeypatch.setattr(main._img_client, "get", fake_get)
+    main._thumbs.clear()
+    assert TestClient(main.app).get("/img", params={"u": "https://cdn.shop.com/lazy.gif"}).status_code == 404
+    assert "https://cdn.shop.com/lazy.gif" not in main._thumbs
+    page = open(main.ROOT / "static" / "index.html", encoding="utf-8").read()
+    assert 'onload="imgOk(this)"' in page and "onerror=\"this.replaceWith" not in page
+
+
 def test_one_offer_per_product_of_a_store():
     from app.models import Product
     amz = "https://www.amazon.eg/dp/"

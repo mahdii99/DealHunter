@@ -712,7 +712,7 @@ function drawSide() {
                            : `<div class="empty">${t('noHistory')}</div>`;
   $$('.history-list').forEach(el => { el.innerHTML = hl; });
   const sl = saved.length ? saved.map(p => `<a class="saved-link" href="${link(p.url)}" target="_blank" rel="noopener nofollow sponsored">
-      ${p.image ? `<img src="${thumb(p.image)}" alt="" width="40" height="40" loading="lazy" decoding="async" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'ph'}))">` : '<span class="ph"></span>'}
+      ${p.image ? `<img src="${thumb(p.image)}" data-orig="${esc(p.image)}" alt="" width="40" height="40" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="imgFail(this)" onload="imgOk(this)">` : '<span class="ph"></span>'}
       <span><span dir="auto">${esc(p.title)}</span><b>${fmt(p.price)} · ${esc(p.store)}</b></span></a>`).join('')
                           : `<div class="empty">${t('noSaved')}</div>`;
   $$('.saved-list').forEach(el => { el.innerHTML = sl; });
@@ -727,9 +727,18 @@ const isSaved = url => saved.some(s => s.url === url);
 const PH = '<svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 16l-5-5-9 9"/></svg>';
 // product photos come through our server as small thumbnails: store originals can be huge and make phones slow
 const thumb = url => '/img?u=' + encodeURIComponent(url);
-function imgFail(img) {  // our thumbnail failed? try the store's own image, else show the placeholder
+function imgFail(img) {  // our thumbnail failed: ask our copy once more a moment later (a store's image server or ours
+  // can refuse a burst for a while: pictures went blank on random cards and came back later), then the store's own
+  // image, then the placeholder, never an empty box
+  const n = +(img.dataset.n || 0); img.dataset.n = n + 1;
+  if (n === 0 && img.src.includes('/img?')) { setTimeout(() => { img.src = img.src.split('&r=')[0] + '&r=1'; }, 2500); return; }
   if (img.dataset.orig) { img.src = img.dataset.orig; delete img.dataset.orig; return; }
-  const box = img.parentElement; box.classList.add('noimg'); box.innerHTML = PH;
+  const box = img.parentElement; if (!box) return;
+  if (box.classList.contains('thumb')) { box.classList.add('noimg'); box.innerHTML = PH; }
+  else img.replaceWith(Object.assign(document.createElement('span'), {className: 'ph'}));
+}
+function imgOk(img) {  // a picture that loads but is a blank pixel (a lazy-load placeholder) counts as failed
+  if (img.naturalWidth && img.naturalWidth < 16 && img.naturalHeight < 16) { img.dataset.n = Math.max(1, +(img.dataset.n || 0)); imgFail(img); }
 }
 function trustBadge(p) {
   const tip = esc((p.trust_signals || []).join('، '));
@@ -756,7 +765,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
   return `
     <div class="wrap ${rank === 0 && !p.alternative ? 'best' : ''}${p.alternative ? ' alt' : ''}" data-t="${turn}" data-i="${i}">
       <a class="item" href="${link(p.url)}" target="_blank" rel="noopener nofollow sponsored">
-        <span class="thumb ${p.image ? '' : 'noimg'}">${p.image ? `<img src="${thumb(p.image)}" data-orig="${esc(p.image)}" alt="${esc(p.title)}" width="104" height="104" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="imgFail(this)">` : PH}</span>
+        <span class="thumb ${p.image ? '' : 'noimg'}">${p.image ? `<img src="${thumb(p.image)}" data-orig="${esc(p.image)}" alt="${esc(p.title)}" width="104" height="104" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="imgFail(this)" onload="imgOk(this)">` : PH}</span>
         <span class="info">
           <span class="t" dir="auto">${esc(p.title)}</span>
           ${p.note ? `<span class="note">${esc(p.note)}</span>` : ''}
@@ -819,7 +828,7 @@ function noonBox(d) {  // noon's products that fit, from its public list: links 
   if (!n.length) return '';
   return `<div class="noon-box"><div class="noon-h">${L('كمان على نون', 'Also on noon')}<small>${L('السعر على موقع نون، إحنا مش متأكدين منه فمش بنكتبه', 'The price is on noon’s site; we can’t check it, so we don’t show it')}</small></div>` +
     n.map(x => `<a class="noon-link" href="${esc(x.go)}" target="_blank" rel="noopener nofollow">` +
-      (x.image ? `<img src="${esc(x.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()">` : '') +
+      (x.image ? `<img src="${esc(x.image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" onload="if(this.naturalWidth&&this.naturalWidth<16&&this.naturalHeight<16)this.remove()">` : '') +
       `<span dir="auto">${esc(x.title)}</span><b>${L('شوف السعر على نون', 'See the price on noon')} ↗</b></a>`).join('') + '</div>';
 }
 function render(d, turn) {  // one assistant turn
