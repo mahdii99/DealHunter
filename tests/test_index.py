@@ -167,7 +167,7 @@ def test_the_index_offers_are_shown_first_unless_the_judged_ones_came_already(mo
     _understood_index()
     sent = []
 
-    async def checked(picks, options="", patient=False, quick=False):
+    async def checked(picks, options="", patient=False, quick=False, **kw):
         return [p for p in picks if p.price < 15600], [], 0
     monkeypatch.setattr(agent, "checked_only", checked)
     found = agent._index_offers({"product": {"kind": "washing machine", "brand": "Fresh", "size": "8 kg"}})
