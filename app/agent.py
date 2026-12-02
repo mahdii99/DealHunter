@@ -10,6 +10,8 @@
 Fallbacks: no search key -> the built-in direct stores (app.stores); no LLM key -> simple rules.
 """
 import asyncio
+from collections import OrderedDict
+import copy
 from dataclasses import fields
 import contextvars
 import json
@@ -449,6 +451,11 @@ HITS_TTL = 1800  # the same shopper words are searched once per half hour (a cha
 _HITS: dict[str, tuple[float, list[dict]]] = {}
 
 
+HITS_WAIT = 6     # seconds the planner waits for the web search of the shopper's words
+PLAN_BUDGET = 16  # seconds for the planner across models: later, the quick answer (live 2026-12-02: 27-36 s waits for
+                  # busy models before the first status line, and two of those ended in the quick answer anyway)
+
+
 async def shopper_hits(words: str) -> list[dict]:
     """One web search of the shopper's own words, given to the planner so it plans the right product in the same
     LLM call (this used to be a second "check" call after planning). [] when it can't be done."""
@@ -460,8 +467,10 @@ async def shopper_hits(words: str) -> list[dict]:
         return hit[1]
     try:
         async with httpx.AsyncClient() as client:
-            hits = await websearch.search(client, words, max_results=CHECK_HITS)
-    except (websearch.SearchError, httpx.HTTPError) as e:
+            # the planner waits for it: a slow search service (live 2026-12-02: 11-13 s) mustn't hold the whole
+            # search back, the planner plans from the shopper's words alone then
+            hits = await asyncio.wait_for(websearch.search(client, words, max_results=CHECK_HITS), HITS_WAIT)
+    except (websearch.SearchError, httpx.HTTPError, asyncio.TimeoutError) as e:
         log.info("agent: shopper words search failed: %s", e)
         return []
     if len(_HITS) > 500:
@@ -492,6 +501,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     if hits:
         block += HITS_BLOCK.format(words=hits_for[:200], hits=_hits_text(hits))
     plan = await llm.ask_json(UNDERSTAND_PROMPT.replace("{chat}", block), timeout=12, prefer="strong", step="plan",
+                              budget=PLAN_BUDGET,
                               on_text=on_text if live else None,
                               temperature=0.5)  # a little variety: a salesperson, not a template
     query = plan.get("market_query")
@@ -1381,8 +1391,63 @@ def _note_unreadable(domains: set[str], worked: set[str]) -> None:
                      UNREADABLE_SECONDS // 3600)
 
 
+PAGE_REUSE_SECONDS = 90       # a store page opened this recently (in this search) is used again, not opened again
+PAGE_REUSE_CHARS = 5_000_000  # all pages kept for that together (memory: the free server has 512 MB)
+_PAGES_KEPT: "OrderedDict[str, tuple[float, list[Product], str]]" = OrderedDict()
+_PAGES_OPENING: dict[tuple[int, str], asyncio.Task] = {}
+
+
+def _kept_page(url: str) -> tuple[list[Product], str] | None:
+    got = _PAGES_KEPT.get(url)
+    if not got or time.monotonic() - got[0] > PAGE_REUSE_SECONDS:
+        return None
+    return copy.deepcopy(got[1]), got[2]  # (the caller changes its offers: each gets its own)
+
+
+def _keep_page(url: str, products: list[Product], html: str) -> None:
+    now = time.monotonic()
+    _PAGES_KEPT.pop(url, None)
+    _PAGES_KEPT[url] = (now, copy.deepcopy(products), html)
+    size = sum(len(h) for _, _, h in _PAGES_KEPT.values())
+    while _PAGES_KEPT and (size > PAGE_REUSE_CHARS or now - next(iter(_PAGES_KEPT.values()))[0] > PAGE_REUSE_SECONDS):
+        _, (_, _, h) = _PAGES_KEPT.popitem(last=False)
+        size -= len(h)
+
+
 async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str,
                       timeout: float = 0, even_slow: bool = False, patient: bool = False) -> tuple[list[Product], str]:
+    """One store page, read (see _open_page). A page this search opened a moment ago (the first results' check, the
+    web round, the final check often want the same product page, at the same time) is opened and parsed once: on
+    the free server's small CPU, parsing the same 2 MB page again cost seconds. The copy is at most
+    PAGE_REUSE_SECONDS old: still the store's page as it is now. Background checks (`patient`) always open it."""
+    if patient or not PAGE_REUSE_SECONDS:
+        return await _open_page(client, sem, url, timeout, even_slow, patient)
+    if (kept := _kept_page(url)) is not None:
+        return kept
+    key = (id(asyncio.get_running_loop()), url)
+    task = _PAGES_OPENING.get(key)
+    mine = task is None
+    if mine:
+        task = asyncio.ensure_future(_open_page(client, sem, url, timeout, even_slow))
+        _PAGES_OPENING[key] = task
+
+        def done(t: asyncio.Task) -> None:
+            _PAGES_OPENING.pop(key, None)
+            if not t.cancelled() and t.exception() is None:
+                _keep_page(url, *t.result())
+        task.add_done_callback(done)
+    try:
+        products, html = await asyncio.shield(task)  # (one caller giving up doesn't stop the others' page)
+    except (RuntimeError, httpx.TransportError):
+        if mine:
+            raise
+        # the page was being opened with another step's connection, closed when that step ended: open it ourselves
+        return await _open_page(client, sem, url, timeout, even_slow)
+    return copy.deepcopy(products), html
+
+
+async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str,
+                     timeout: float = 0, even_slow: bool = False, patient: bool = False) -> tuple[list[Product], str]:
     """`timeout`: this page's own time (else PAGE_TIMEOUT, more for a well-known store's big pages). `even_slow`: asked
     even while its site counts as slow (a big store's own search page: no reader copy can stand in for it).
     `patient`: a background check (today's deals list), where nobody waits: the page gets PATIENT_PAGE_TIMEOUT, and a
@@ -2466,15 +2531,24 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     noon_for = (json.dumps(plan.get("product"), sort_keys=True, default=str), tuple(codes), plan.get("request") or raw)
     handoff: asyncio.Future = asyncio.get_running_loop().create_future()  # the first round's judged offers
 
+    if direct:
+        def took(t: asyncio.Task) -> None:
+            if not t.cancelled() and t.exception() is None:
+                found_direct["products"], found_direct["errors"] = t.result()
+        direct.add_done_callback(took)
+
     async def first_round():
         """Our price list's offers and the big stores' own search results: judged and checked on their pages, and
-        shown first while the other stores are searched on the web."""
+        shown first while the other stores are searched on the web. With offers from our price list in hand, the
+        big stores' search gets FIRST_STORE_WAIT seconds: a slow one (live 2026-12-02: 12-16 s) mustn't hold back
+        the first results; what it finds later goes to the judge with the web's offers (no extra LLM call)."""
         pool = list(stocked)
         try:
             if direct:
-                got, found_direct["errors"] = await direct
-                found_direct["products"] = got
-                pool += [p for p in got if p.url not in have]
+                await asyncio.wait([direct], timeout=FIRST_STORE_WAIT if stocked else None)
+                if direct.done() and not direct.cancelled() and direct.exception() is None:
+                    got = direct.result()[0]
+                    pool += [p for p in got if p.url not in have]
             if not pool:
                 return None
             return await _first_results(pool, plan, raw, minp, maxp, codes, web_queries, options, vkey,
@@ -2506,8 +2580,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         # only the first round's judge is waited for (its offers aren't judged twice); its page checks go on side
         # by side with the judge of the rest, so the shopper doesn't wait for one and then the other
         pre = await handoff
-        if direct:  # (the first round has it already; this only waits when that round ended early)
+        if direct:  # (what the first round had no time for goes to the judge with the web's offers)
             await asyncio.wait([direct])
+            if not direct.cancelled() and direct.exception() is None:
+                found_direct["products"], found_direct["errors"] = direct.result()
         products = found_direct["products"] + products
         errors = {**errors, **found_direct["errors"]}
     except BaseException:
@@ -2567,7 +2643,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             tw, times = time.monotonic(), dict(TIMES)
             try:
                 extra, more_unchecked, more_gone, judged = await asyncio.wait_for(
-                    _widen(plan, raw, picks, seen_urls, want, options, minp, maxp, codes), WIDEN_DEADLINE)
+                    _widen(plan, raw, picks, seen_urls, want, options, minp, maxp, codes),
+                    min(WIDEN_DEADLINE, max(WIDEN_MIN, SEARCH_TARGET - (time.monotonic() - t0))))
             except Exception as e:  # (a time-out too) the first round's results still stand
                 log.warning("agent: widening failed: %s: %s", type(e).__name__, e)
                 extra, more_unchecked, more_gone, judged = [], [], 0, 0
@@ -2823,6 +2900,8 @@ def _drop(task: asyncio.Task | None) -> None:
 
 
 MIN_RESULTS = 4  # fewer offers than this after the checks: one more search round in other stores
+SEARCH_TARGET = 50  # seconds from the plan to the full answer: the extra round gets what's left of it ...
+WIDEN_MIN = 20      # ... but never less than this (with nothing on screen, it's the shopper's only chance)
 WIDEN_DEADLINE = 40  # the whole extra round: a shopper with nothing on screen won't wait longer (live: 71 s for 0)
 WIDEN_JUDGE_BUDGET = 12  # seconds for judging that round's offers (the first round's are on screen meanwhile)
 
@@ -2903,6 +2982,8 @@ VERIFY_DEADLINE = 9    # opening the result pages ourselves (a well-known store 
 VERIFY_READER_DEADLINE = 6  # pages we couldn't open, through the reader service
 VERIFY_LLM_MAX = 16    # pages without clear product data whose main price the LLM reads, per search
 VERIFY_LLM_DEADLINE = 18  # those LLM reads
+VERIFY_TOTAL = 18     # the whole check of a search's results (pages, reader, LLM reads), seconds
+VERIFY_LLM_MIN = 5     # ... the LLM reads always get at least this
 VERIFY_LLM_PARALLEL = 6   # read at once (each on another model)
 
 
@@ -2921,6 +3002,7 @@ def _price_moved(html: str, before: float, now: float) -> bool:
 
 QUICK_DEADLINE = 5          # the first results (shown by SEARCH_CAP_SECONDS): opening their pages
 QUICK_LLM_DEADLINE = 9      # ... and the LLM reading those without clear product data
+FIRST_STORE_WAIT = 6       # the big stores' own search, before the first results are judged without it
 FIRST_JUDGE_BUDGET = 12     # the judge of the first results (our price list's offers): seconds
 PATIENT_DEADLINE = 60      # background checks (today's deals list): nobody waits, so pages get more time
 PATIENT_LLM_DEADLINE = 75
@@ -2971,6 +3053,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         return picks, 0
     sold: set[int] = set()
     to_read: list[tuple[Product, str]] = []  # pages the LLM reads for their main product's price
+    started = time.monotonic()
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(8)
         pages = await _within(PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE,
@@ -3054,6 +3137,10 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             cap, deadline = VERIFY_MAX, PATIENT_LLM_DEADLINE
         elif quick:  # the first results: the shopper is waiting, what isn't read by then comes with the full answer
             deadline = min(deadline, QUICK_LLM_DEADLINE)
+        if not patient:  # the whole check keeps to VERIFY_TOTAL (live 2026-12-02: up to 27 s, pages + reader + LLM
+            # one after the other); a free model that hasn't answered by then rarely does
+            deadline = max(VERIFY_LLM_MIN, min(deadline, VERIFY_TOTAL + (8 if options else 0)
+                                               - (time.monotonic() - started)))
         to_read = sorted(to_read, key=lambda x: (not x[0].trusted, -(x[0].trust_score or 0), _paid(x[0])))[:cap]
         reads = await _within(deadline, [read(i, p, page) for i, (p, page) in enumerate(to_read)])
         for (p, _), got in zip(to_read, reads):

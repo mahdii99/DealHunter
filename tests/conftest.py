@@ -113,5 +113,7 @@ def _fresh_site_memory():
     from app import agent
     agent._HOSTS.clear()
     agent._HOST_SEMS.clear()
+    agent._PAGES_KEPT.clear()
     yield
     agent._HOSTS.clear()
+    agent._PAGES_KEPT.clear()
