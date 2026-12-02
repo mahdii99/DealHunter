@@ -111,8 +111,19 @@ def _norm(t: str) -> str:
     return re.sub(r"[^a-z0-9\u0600-\u06ff]+", " ", t.lower()).strip()
 
 
-def _json_texts(html: str):
-    """Yield text chunks that may contain JSON: script bodies, plus decoded Next.js flight data."""
+# a product object needs a price under one of these keys (_as_product, _num): a script with none of them as a key
+# holds no product, and isn't decoded (Amazon's product pages carry ~160 code scripts, ~0.5 MB, none with a product:
+# decoding every "{" in them was most of the time reading the page on the free server, live 2026-12-02)
+_PRICE_KEY = re.compile(r"[\"']?\b(?:%s)\b[\"']?\s*:" % "|".join(map(re.escape, sorted(PRICE_KEYS, key=len, reverse=True))))
+
+
+# a variant needs a stock flag under one of these keys (_availability): scripts without any aren't decoded for variants
+_STOCK_KEY = re.compile(r"[\"']?\b(?:availability|stock_status|stockStatus|inventory_status|is_in_stock|in_stock|inStock|"
+                        r"available|isAvailable)\b[\"']?\s*:")
+
+
+def _json_texts(html: str, priced: bool = True, stocked: bool = False):
+    """Yield text chunks that may contain JSON with a product: script bodies, plus decoded Next.js flight data."""
     flight = []
     for m in re.finditer(r"self\.__next_f\.push\(\[\d+,\s*(\"(?:[^\"\\]|\\.)*\")\]\)", html, re.S):
         try:
@@ -122,7 +133,8 @@ def _json_texts(html: str):
     if flight:
         yield "".join(flight)
     for body in script_bodies(html):
-        if "__next_f" not in body and ("{" in body):
+        if "__next_f" not in body and ("{" in body) and (not priced or _PRICE_KEY.search(body)) \
+                and (not stocked or _STOCK_KEY.search(body)):
             yield body
 
 
@@ -380,7 +392,7 @@ def variant_stock(html: str) -> list[tuple[str, bool, float | None]]:
     data-product_variations, Shopify's variants, any list of variant objects that carry a stock flag.
     A size menu often lists every size while only this data says which ones are sold out.
     Returns [(label, in stock, price or None)]."""
-    texts = [unescape(m.group(2)) for m in _VARIANT_ATTR.finditer(html)] + list(_json_texts(html))
+    texts = [unescape(m.group(2)) for m in _VARIANT_ATTR.finditer(html)] + list(_json_texts(html, priced=False, stocked=True))
     out: dict[str, tuple[bool, float | None]] = {}
 
     def walk(node, depth=0):
