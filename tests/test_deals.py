@@ -368,3 +368,32 @@ def test_the_refresh_cron_needs_the_secret(monkeypatch):
     c = TestClient(main.app)
     assert c.post("/api/cron/deals-refresh").status_code == 403
     assert c.post("/api/cron/deals-refresh", headers={"X-Cron-Secret": "s3"}).json() == {"skipped": "no list"}
+
+
+def test_broad_sections_wait_while_the_main_categories_have_deals():
+    rows = [_deal("Jolion Sushi Vinegar", "grocery", 150, 400), _deal("Gearbox Keychain", "auto", 120, 300),
+            _deal("Samsung S26", "phones", 43499, 49490), _deal("Galaxy A56", "phones", 20000, 23000),
+            _deal("LG 75 TV", "tvs", 36999, 40999)]
+    got = [d["title"] for d in deals.shopper_order(rows)]
+    assert got[:3] == ["Samsung S26", "LG 75 TV", "Galaxy A56"] and set(got[3:]) == {"Jolion Sushi Vinegar",
+                                                                                   "Gearbox Keychain"}
+
+
+def test_the_crossed_out_price_is_the_stores_own(monkeypatch):
+    _seen("https://a.eg/tv", "Castle 65 Inch TV", 25894, old=25011, days_ago=5, store="Amazon.eg")
+    _seen("https://a.eg/tv", "Castle 65 Inch TV", 20988, old=25011, store="Amazon.eg")   # -19% by our history
+    _seen("https://j.eg/w", "Toshiba Washer 10kg", 20000, days_ago=5)
+    _seen("https://j.eg/w", "Toshiba Washer 10kg", 17000)                                # no store "before" price
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = {d["title"]: d for d in asyncio.run(deals.build())["deals"]}
+    tv, washer = got["Castle 65 Inch TV"], got["Toshiba Washer 10kg"]
+    assert (tv["was"], tv["pct"], tv["was_from"]) == (25011, 16, "store")
+    assert (washer["was"], washer["was_from"]) == (20000, "ours")
+    from app import main
+    page = TestClient(main.app).get("/deals").text
+    assert "<s>25,011 ج.م</s>" in page and "<s>20,000" not in page and "كان 20,000 ج.م عندنا" in page

@@ -26,7 +26,7 @@ import math
 import re
 import time
 
-from . import agent, catalog, db, market, pricechart, query
+from . import agent, catalog, coupons, db, market, pricechart, query
 from .models import Product
 
 log = logging.getLogger("uvicorn.error")
@@ -198,10 +198,19 @@ async def build() -> dict:
             d = by_url[p.url]
             if p.price > d["price"] + 1:  # dearer than when we listed it: not a deal any more
                 continue
-            was = d["was"]
+            # the crossed-out price is the store's own (what its page shows next to today's price), never our
+            # history's: amazon.eg showed 25,011 for a TV we listed "was 25,894" (live 2026-12-02). A drop the
+            # store shows no "before" price for has no crossed-out price: the card says our lowest in 30 days
+            store_was = p.old_price if p.old_price and p.old_price > p.price else None
+            if d["kind"] == "store" and not store_was:  # its page no longer shows the discount
+                continue
+            was = store_was or d["was"]
+            if was <= p.price:
+                continue
             about = _attrs(d)
             deals.append({"title": tidy_title(p.title), "store": p.store, "url": p.url,
                           "image": _secure(p.image or d["image"]), "price": p.price, "was": was,
+                          "was_from": "store" if store_was else "ours",
                           "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
                           "checked_at": p.checked_at, "hist": d.get("hist") or [],
                           "real": d["kind"] == "drop" or bool(d.get("real")),
@@ -215,6 +224,10 @@ async def build() -> dict:
         else:  # this run failed or came out thin (stores not answering, the server restarted...): the shown list stays
             payload["kept_shown"] = len(before.get("deals") or [])
             log.warning("deals: only %d confirmed this run, the shown list of %d stays", len(deals), payload["kept_shown"])
+    try:  # codes the stores print on the product pages just opened (/coupons)
+        payload["page_codes"] = await asyncio.to_thread(coupons.save_noted)
+    except Exception as e:
+        log.warning("deals: page codes not saved: %s", type(e).__name__)
     log.info("deals: %d of %d candidates checked on their page (%d sold out)", len(deals), len(found), gone)
     return payload
 
@@ -270,7 +283,8 @@ async def refresh(force: bool = False) -> dict:
             return {"skipped": "tried lately"}
         _TRIED["at"] = now
         picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
-                         old_price=d.get("was"), trusted=True, trust_score=100) for d in rows]
+                         old_price=d.get("was") if d.get("was_from") != "ours" else None, trusted=True,
+                         trust_score=100) for d in rows]
         shown, unchecked, gone = await _open(picks)
         got = {p.url: p for p in shown}
         waiting = {u["url"] for u in unchecked}
@@ -401,10 +415,25 @@ def shopper_order(rows: list[dict]) -> list[dict]:
         # each category's best first, its stores in turn (Amazon's many drops don't hide a smaller store's)
         queues = [fair_share(sorted(by_cat[c], key=_value, reverse=True))
                   for c in sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))]
+        broad = [_broad(c) for c in sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))]
+        turn = 0
         while queues:
-            out += [q.pop(0) for q in queues]
+            # the broad sections (grocery, car, gaming, fashion...) wait FOCUS_ROUNDS turns: sushi vinegar, a gearbox
+            # keychain and an Xbox 360 adapter were among the first 25 cards (live 2026-12-02), each the best of its
+            # section's first turn
+            late = turn < FOCUS_ROUNDS and any(not b for b, q in zip(broad, queues) if q)
+            out += [q.pop(0) for b, q in zip(broad, queues) if q and not (late and b)]
+            broad = [b for b, q in zip(broad, queues) if q]
             queues = [q for q in queues if q]
+            turn += 1
     return out
+
+
+FOCUS_ROUNDS = 3
+
+
+def _broad(category: str) -> bool:
+    return category == ACCESSORY or bool(catalog.CATEGORIES.get(category, {}).get("broad"))
 
 
 def one_per_product(rows: list[dict]) -> list[dict]:

@@ -165,6 +165,11 @@ def _offer_text(text: str, start: int, end: int) -> str:
     """What the code gives, in the store's words: the sentence around it ("Free Shipping on your First Order").
     Empty when those words don't say any discount, free shipping or gift (then it's no promo code)."""
     said = ""
+    # "Use code: OHJBF : Get EGP 30 OFF on all Home items": the words right after the code say what it gives
+    if m := re.match(r"\s*[:：\-–]\s*([^\n|•]{8,160})", text[end:end + 170]):
+        after = " ".join(_BOUNDARY.split(m.group(1))[0].split()).strip(" :-–,")
+        if _OFFER.search(after):
+            return after[:160]
     pieces = [p for p in _BOUNDARY.split(text[max(0, start - 240):start]) if p.strip()]
     for piece in reversed(pieces[-3:]):
         piece = " ".join(piece.split())
@@ -202,6 +207,46 @@ def codes_on_page(page: str, url: str, now: float | None = None) -> list[dict]:
             found[code] = said
     return [{"store": store, "code": code, "title": said, "link": url, "expires_at": now + STORE_CODE_HOURS * 3600,
              "ext_id": code} for code, said in found.items()]
+
+
+# Codes the stores print on their own product pages ("Use code: OHJBF : Get EGP 30 OFF on all Home items" on a
+# Jumia page), noted while today's deals and searches open those pages anyway (no extra request), and saved after
+# the deals run. A code stays shown STORE_CODE_HOURS after a page last showed it.
+PAGE_SOURCE = "page:"       # + the store's domain
+_PAGE_HINT = re.compile(r"(?i)(?:use|promo|discount|coupon|voucher)\s*code|كود")
+_NOTED: dict[str, dict[str, dict]] = {}
+
+
+def note_page(page: str, url: str) -> None:
+    """Called for each store page opened to check a price (in a worker thread): remembers the codes it shows."""
+    if not page or not _PAGE_HINT.search(page):
+        return
+    try:
+        home = "https://" + (urlsplit(url).hostname or "") + "/"  # a store-wide code: its link is the store
+        for c in codes_on_page(page, url):
+            _NOTED.setdefault(c["store"], {})[c["code"]] = {**c, "link": home}
+    except Exception as e:  # never let a code reader break a price check
+        log.warning("coupons: page codes not read: %s", type(e).__name__)
+
+
+def save_noted() -> dict[str, int]:
+    """Saves the codes noted on product pages: each store's still-fresh codes with today's added (newest words)."""
+    if not _NOTED:
+        return {}
+    mk = market.current().code
+    now = time.time()
+    live = db.live_coupons(mk, now)
+    out = {}
+    for store, noted in list(_NOTED.items()):
+        src = PAGE_SOURCE + store
+        keep = {c["code"]: c for c in live if c["source"] == src}
+        keep.update(noted)
+        db.replace_feed_coupons(mk, src, [{"store": c["store"], "code": c["code"], "title": c["title"],
+                                           "link": c["link"], "expires_at": c.get("expires_at") or now + STORE_CODE_HOURS * 3600}
+                                          for c in keep.values()])
+        out[store] = len(keep)
+    _NOTED.clear()
+    return out
 
 
 def promo_pages(page: str, url: str) -> list[str]:
@@ -257,6 +302,8 @@ def source_label(source: str) -> str:
         return "من شبكة Admitad الرسمية للمتجر"
     if source.startswith(SITE_SOURCE):
         return "من موقع المتجر نفسه (بنراجعه مرتين في اليوم)"
+    if source.startswith(PAGE_SOURCE):
+        return "مكتوب في صفحات منتجات المتجر نفسه (اتشاف آخر مرة في آخر يوم)"
     where = source.partition(":")[2].strip()
     return f"من {where}" if where else "من المتجر"
 
