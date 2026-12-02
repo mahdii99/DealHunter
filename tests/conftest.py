@@ -110,7 +110,8 @@ def _no_real_store_searches(monkeypatch):
 @pytest.fixture(autouse=True)
 def _fresh_site_memory():
     """What sites did lately (app/agent.py _HOSTS) is kept in memory: each test starts with none."""
-    from app import agent
+    from app import agent, fetchers
+    fetchers._jina_off_until = 0.0
     agent._HOSTS.clear()
     agent._HOST_SEMS.clear()
     agent._PAGES_KEPT.clear()

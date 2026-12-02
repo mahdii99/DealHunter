@@ -1590,14 +1590,23 @@ def _name_weak_titles(products: list[Product], html: str) -> None:
             p.title = name if p.title.strip().lower() in name.lower() else f"{name} - {p.title.strip()}"[:200]
 
 
+def _refused(r: httpx.Response) -> bool:
+    """The store turned our browser-looking request away: a 403, or a robot-check page (Amazon answers Render's
+    requests with a 503 "Type the characters you see" page now and then, live 2026-12-02, but its pages open for our
+    crawler name). Only a small page is decoded to look, so a real page costs nothing here."""
+    return r.status_code == 403 or (r.status_code in (200, 202, 429, 503) and len(r.content) < 80_000
+                                    and _is_robot_check(r.text))
+
+
 async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: float = 0) -> httpx.Response:
-    """Our usual request; some stores (Jumia) refuse browser-looking requests but welcome a crawler that says who it
-    is (their robots.txt asks for that): then once more under our own crawler name, and that name first next time."""
+    """Our usual request; some stores (Jumia, Amazon now and then) refuse browser-looking requests but welcome a
+    crawler that says who it is (their robots.txt asks for that): then once more under our own crawler name, and that
+    name first next time."""
     bot_first = host["bot_until"] > time.time()
     timeout = timeout or PAGE_TIMEOUT
     r = await client.get(url, headers=catalog.BOT_HEADERS if bot_first else HEADERS, follow_redirects=True,
                          timeout=timeout)
-    if r.status_code == 403 and not bot_first:
+    if not bot_first and _refused(r):
         r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
         if r.status_code < 400:
             host["bot_until"] = time.time() + BOT_FIRST_SECONDS
