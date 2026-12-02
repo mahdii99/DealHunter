@@ -180,6 +180,33 @@ def test_scheduled_check_finds_drop(monkeypatch):
     assert db.history(url)[-1]["price"] == 850
 
 
+def test_check_called_by_every_scheduled_job_opens_pages_once(monkeypatch):
+    """GitHub skips many scheduled runs, so several jobs call the check: a call right after a check, or during
+    one, opens no page again."""
+    c = _signed_in(monkeypatch)
+    url = "https://btech.com/ar/kettle-123"
+    c.post("/api/watches", json={"url": url, "title": "Kettle", "store": "B.TECH", "price": 1000})
+    opened = []
+
+    async def fake_fetch(client, sem, u):
+        opened.append(u)
+        return [Product(store="B.TECH", title="Kettle", price=850, url=u + "/")], "<html>"
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    monkeypatch.setattr(main, "CHECK_HOURS", 0)
+    head = {"X-Cron-Secret": "cron-secret"}
+    assert c.post("/api/cron/check-watches", headers=head).json()["checked"] == 1
+    monkeypatch.setattr(main, "CHECK_HOURS", 6)
+    assert c.post("/api/cron/check-watches", headers=head).json()["checked"] == 0  # just checked
+
+    class Busy:
+        def locked(self):
+            return True
+    monkeypatch.setattr(main, "CHECK_HOURS", 0)
+    monkeypatch.setattr(main, "_WATCH_BUSY", Busy())
+    assert c.post("/api/cron/check-watches", headers=head).json()["busy"] is True
+    assert opened == [url]
+
+
 def test_accounts_refuse_the_temporary_fallback_database(monkeypatch):
     """DATABASE_URL set but Postgres down: db.py uses a local file for a while. Accounts must not be written
     there (they'd be lost), so account requests fail and searching goes on as a visitor."""
