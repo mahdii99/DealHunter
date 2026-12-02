@@ -1,12 +1,16 @@
 # Run by hand: checks from the server how some store pages answer us (robots.txt, browser-like request, our crawler
-# name, the reader service). Nothing is saved. Same secrets as scrape-prices.yml.
+# name, the reader service), and how fast it opens and reads Amazon/Jumia product pages from the price list, all at
+# once like a search and one by one. Nothing is saved. Same secrets as scrape-prices.yml.
 name: store pages check
 on:
   workflow_dispatch:
     inputs:
       urls:
-        description: "Store pages to check (up to 8, separated by spaces)"
-        default: "https://www.noon.com/egypt-en/ https://www.amazon.eg/s?k=sharp+refrigerator&language=en_AE https://2b.com.eg/en/ https://dreamstores-eg.com/ https://www.jumia.com.eg/televisions/"
+        description: "Store pages to check (up to 8, separated by spaces); empty = only the speed check"
+        default: "https://www.noon.com/egypt-en/ https://www.amazon.eg/s?k=sharp+refrigerator&language=en_AE https://2b.com.eg/en/ https://www.jumia.com.eg/televisions/"
+      load:
+        description: "Amazon/Jumia product pages for the speed check (0 = skip)"
+        default: "12"
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -16,7 +20,17 @@ jobs:
           SITE_URL: ${{ secrets.SITE_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           URLS: ${{ inputs.urls }}
+          LOAD: ${{ inputs.load }}
         run: |
           if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET secrets not set, skipping"; exit 0; fi
-          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 300 -X POST -G \
-            -H "X-Cron-Secret: $CRON_SECRET" --data-urlencode "urls=$URLS" "$SITE_URL/api/cron/page-probe" | python3 -m json.tool
+          if [ -n "$URLS" ]; then
+            curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 300 -X POST -G \
+              -H "X-Cron-Secret: $CRON_SECRET" --data-urlencode "urls=$URLS" "$SITE_URL/api/cron/page-probe" | python3 -m json.tool
+          fi
+          if [ "${LOAD:-0}" != "0" ]; then
+            for together in true false; do
+              echo "== speed check, all at once: $together"
+              curl -fsS --retry 3 --retry-delay 20 --retry-all-errors --max-time 600 -X POST \
+                -H "X-Cron-Secret: $CRON_SECRET" "$SITE_URL/api/cron/page-load?n=$LOAD&together=$together" | python3 -m json.tool
+            done
+          fi

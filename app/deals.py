@@ -407,39 +407,19 @@ def shopper_order(rows: list[dict]) -> list[dict]:
     return out
 
 
-_COLORS = {"black", "white", "silver", "gold", "golden", "blue", "red", "green", "grey", "gray", "pink", "purple",
-           "violet", "rose", "orange", "yellow", "brown", "beige", "navy", "teal", "mint", "cream", "lavender",
-           "titanium", "graphite", "midnight", "starlight", "twilight", "sleek", "dark", "light", "lt", "sky",
-           "ocean", "space", "jet", "pearl", "coral", "olive", "burgundy", "aqua", "lime", "ice", "glacier",
-           "اسود", "ابيض", "فضي", "ذهبي", "ازرق", "احمر", "اخضر", "رمادي", "وردي", "بنفسجي", "بني", "بيج"}
-_SIZE = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|inch|in|l|liter|litre|kg|g|ml|w|kw|hp|mah|ft|cm|mm)$")
-
-
-def _words(title: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9\u0600-\u06ff]+", query._folded(title).replace("'", ""))) - _COLORS
-
-
 def one_per_product(rows: list[dict]) -> list[dict]:
     """One card per product of a store: the same phone in gold and in black at one price ("Infinix Smart 10 ...
     TWILIGHT Gold" / "... Sleek Black"), or the same product read from two of the store's sections, is one deal.
     Same store, same price, titles the same but for colour words and a few letters of a colour code; a size or
     storage word that differs (128GB / 256GB, 50 / 80 liter) keeps both."""
     kept: list[dict] = []
-    groups: dict[tuple, list[set[str]]] = {}
+    groups: dict[tuple, list[str]] = {}
     for d in rows:
-        words = _words(d.get("title") or "")
+        title = d.get("title") or ""
         key = (d.get("store"), round(float(d.get("price") or 0)))
-        twin = False
-        for other in groups.get(key, []):
-            differ = words ^ other
-            if any(w.isdigit() or _SIZE.fullmatch(w) for w in differ):
-                continue
-            if not differ or len(words & other) / max(1, len(words | other)) >= 0.8:
-                twin = True
-                break
-        if twin:
+        if any(query.same_item(title, other) for other in groups.get(key, [])):
             continue
-        groups.setdefault(key, []).append(words)
+        groups.setdefault(key, []).append(title)
         kept.append(d)
     return kept
 

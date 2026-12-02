@@ -771,6 +771,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
             ${i === 0 && !p.alternative ? `<span class="badge ok">${t('cheap')}</span>` : ''}
             ${p.discount_pct && !(p.old_price > p.price) ? `<span class="badge deal">${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}</span>` : ''}
             ${p.best_deal ? `<span class="badge deal">${L('أحسن عرض', 'Best deal')}</span>` : ''}
+            ${p.variant ? `<span class="badge" title="${L('النوع ده مكتوب في اسم المنتج على المتجر', 'As the store names this product')}">${esc(p.variant)}</span>` : ''}
             ${p.condition ? `<span class="badge warn">${esc((COND[p.condition] || [p.condition, p.condition])[lang === 'ar' ? 0 : 1])}</span>` : ''}
             ${trustBadge(p)}
             ${p.verified ? `<span class="badge ok" title="${L('فتحنا صفحة المنتج دلوقتي: متوفر بالسعر ده', 'We just opened its page: in stock at this price')}">${L('متوفر، اتأكدنا', 'In stock, checked')}</span>`
@@ -933,7 +934,7 @@ function lastResults() {  // the results on screen now, so a question about them
   const d = [...shown].reverse().find(x => x.action === 'search' && x.results && x.results.length);
   return d ? d.results.slice(0, 12).map(p => ({title: p.title, price: p.price, old_price: p.old_price ?? null, discount_pct: p.discount_pct ?? null,
     store: p.store || '', trusted: !!p.trusted, trust_score: p.trust_score ?? null, verified: p.verified ?? null, condition: p.condition || null,
-    unconfirmed: !!p.unconfirmed, option: p.option || null, option_ok: p.option_ok ?? null, lowest_seen: p.lowest_seen ?? null, previous_price: p.previous_price ?? null, note: p.note || null,
+    unconfirmed: !!p.unconfirmed, option: p.option || null, option_ok: p.option_ok ?? null, variant: p.variant || null, lowest_seen: p.lowest_seen ?? null, previous_price: p.previous_price ?? null, note: p.note || null,
     real_discount: p.price_verdict ? p.price_verdict.kind : null})) : [];
 }
 // the search running now: what the shopper writes meanwhile is added to it (steer), like telling a salesperson

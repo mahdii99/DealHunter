@@ -1555,11 +1555,24 @@ async def _read_twice(url: str, price: float) -> bool:
 @app.post("/api/cron/check-watches")
 async def check_watches(request: Request, limit: int = Query(30, ge=1, le=100), every: bool = False):
     """Opens followed product pages again to catch price drops nobody searched for. Called on a schedule by
-    .github/workflows/check-watches.yml (free), with the CRON_SECRET header: the free server sleeps, so it can't
-    run its own timer."""
+    .github/workflows/check-watches.yml and after the other scheduled jobs (price-pages.yml, scrape-prices.yml), with
+    the CRON_SECRET header: the free server sleeps, so it can't run its own timer. Only pages not checked for
+    CHECK_HOURS (x0.8) are opened, so the extra calls cost nothing when the pages were just checked."""
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
+    # several scheduled jobs call this (GitHub skips many scheduled runs, so one job alone can't be trusted to run
+    # twice a day): a call made while a check is running leaves it to that one instead of opening the pages again
+    if _WATCH_BUSY.locked():
+        return {"checked": 0, "prices": 0, "alerts": 0, "failed": {}, "busy": True}
+    async with _WATCH_BUSY:
+        return await _check_watches(limit, every)
+
+
+_WATCH_BUSY = asyncio.Lock()
+
+
+async def _check_watches(limit: int, every: bool) -> dict:
     agent.llm.background()  # waits for shoppers' searches (this request's own context: nothing to undo)
     # every=1 (a run started by hand): all followed pages now, not only those not checked for a while
     urls = await asyncio.to_thread(accounts.urls_to_check, 0 if every else CHECK_HOURS * 3600 * 0.8, limit)
@@ -1772,6 +1785,16 @@ async def page_probe(request: Request, urls: str = Query(..., max_length=4000)):
     if not picked:
         raise HTTPException(400, "no public https address")
     return await agent.probe_pages(picked)
+
+
+@app.post("/api/cron/page-load")
+async def page_load(request: Request, n: int = Query(12, ge=1, le=20), together: bool = True):
+    """How fast this server opens and reads n Amazon/Jumia product pages from the price list (app/agent.py
+    probe_load), all at once like a search or one by one."""
+    secret = os.getenv("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
+        raise HTTPException(403, "forbidden")
+    return await agent.probe_load(n, together)
 
 
 @app.get("/api/coupons")
