@@ -434,7 +434,11 @@ BEAUTY_KINDS = {"perfume", "aftershave", "body splash", "deodorant", "shampoo", 
                 "cleanser", "toner", "lipstick", "lip gloss", "lip balm", "mascara", "eyeliner", "foundation",
                 "concealer", "face powder", "blush", "eyeshadow", "nail polish", "hair dryer", "hair straightener",
                 "hair curler", "epilator", "shaver", "soap", "shower gel", "hair color"}
-_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"})
+# Arabic punctuation as its Latin sign: the whole-word checks treat Arabic letters as word characters, and the Arabic
+# comma sits in the same Unicode block, so "توشيبا،" never named Toshiba (live 2026-12-02: B.TECH's and Amazon's
+# Arabic titles "غسالة ... توشيبا، تحميل علوي، 10 كجم" left out of a Toshiba washer answer). One character for one.
+_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي", "،": ",", "؛": ";", "؟": "?", "٪": "%",
+                       "«": '"', "»": '"', "٫": ".", "٬": ",", **{chr(0x660 + i): str(i) for i in range(10)}})
 
 
 @lru_cache(maxsize=8192)
@@ -610,19 +614,51 @@ def _model_names(words: list[str]) -> list[tuple[str, int]]:
     return out
 
 
+# Words a phone line's number comes right after ("galaxy 24", "redmi note 13", "iphone 16"), besides the brands
+SERIES = {"galaxy", "note", "nova", "reno", "pixel", "spark", "camon", "pova", "hot", "magic", "find", "nord", "narzo",
+          "poco", "redmi", "iphone", "ipad", "zenfone", "rog", "moto", "edge", "honor", "smart"}
+# The kinds whose line is named by a number alone ("ريلمي 12 برو بلس", "ايفون 16 برو"): for a fridge, a TV or a
+# shoe a number alone is a size ("ثلاجة 16 قدم", "شاشة سامسونج 55", "مقاس 46")
+NUMBERED_KINDS = {"phone", "tablet", "watch", "earbuds"}
+
+
+def _numbered_model(req: list[str], i: int, kinds: set[str]) -> bool:
+    """The number at req[i] names a phone line ("realme 12 pro plus", "iphone 16 pro"): it comes right after a brand
+    or a line's word and the request names no kind other than a phone, a tablet, a watch or earbuds."""
+    return (i > 0 and (req[i - 1] in BRANDS or req[i - 1] in SERIES) and kinds <= NUMBERED_KINDS
+            and len(req[i]) <= 3)
+
+
+def named_model(eng: str) -> bool:
+    """The request (english_words output) names one model: a code with a letter ("a15") or a phone line's number
+    ("realme 12 pro plus"), not a size."""
+    return other_variant("", eng, codes_only=True)
+
+
+def _title_words(title: str) -> list[str]:
+    t = _folded(title)
+    if re.search(r"[\u0621-\u064a]", t):
+        # an Arabic title writes the variant words in Arabic ("ايفون 16 برو ماكس"): their English words, with the
+        # Latin words it has, so "برو ماكس" counts as Pro Max
+        t = t + " " + english_words(title)
+    t = re.sub(r"\+", " plus ", t)
+    return [w for w in re.split(r"[^a-z0-9.]+", t) if w]
+
+
 def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
     """The request names a model number ("12" in "realme 12 pro", "a15" in "galaxy a15", not a size like "55 inch")
     and the title never names that model: the number isn't in it (a "C85 Pro", an "A16" for an "A15"), or every time
     it is it's another variant of it (Pro+ for Pro, Pro for Pro Max, Pro for the plain one). codes_only: only the
-    model codes with a letter ("a15"), never a number alone ("ثلاجة 16 قدم", "مقاس 46" are sizes no rule can tell)."""
+    model codes with a letter ("a15") and a phone line's number ("realme 12", "iphone 16"), never any other number
+    alone ("ثلاجة 16 قدم", "مقاس 46" are sizes no rule can tell)."""
     req = eng.lower().split()
     sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
-    t = re.sub(r"\+", " plus ", _folded(title))
-    t_words = [w for w in re.split(r"[^a-z0-9.]+", t) if w]
+    t_words = _title_words(title)
     names = _model_names(t_words)
+    kinds = kinds_in(eng) if codes_only else set()
     for w, i in _model_names(req):
         if w.isdigit():
-            if codes_only:
+            if codes_only and not (i < len(req) and req[i] == w and _numbered_model(req, i, kinds)):
                 continue
             if (i + 1 < len(req) and req[i + 1] in _UNITS) or len(w) >= 4 or w in sizes:
                 continue
@@ -638,6 +674,9 @@ def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
             num = re.sub(r"[a-z]", "", w)
             seen = [_variants_after(t_words, j) for j, x in enumerate(t_words)
                     if x == num and not (j and _single_letter(t_words[j - 1]))]
+        if not seen and w.isdigit() and i > 0 and (req[i - 1] in BRANDS or req[i - 1] in SERIES):
+            # the shopper's "اس 24" is read as "galaxy 24" (the Arabic letter left out): the title's "S24" is it
+            seen = [_variants_after(t_words, j) for x, j in names if re.fullmatch(rf"[a-z]{w}", x)]
         if want not in seen:
             return True
     return False
