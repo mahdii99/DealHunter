@@ -2196,6 +2196,29 @@ def _wants_variety(plan: dict | None) -> bool:
         and not plan.get("model_codes")
 
 
+_LINES = {"galaxy", "redmi", "poco", "airpods", "ipad", "macbook", "pixel", "ideapad", "thinkpad", "pavilion",
+          "vivobook", "zenbook", "rog", "legion", "inspiron", "aspire", "nitro", "playstation", "xbox"}
+
+
+def _drop_unasked_brand(plan: dict, said: str) -> None:
+    """The planner sometimes fills the product's brand for a shopper who named none ("تلاجة كويسة" -> Toshiba, read
+    as "a good brand"; live 2026-12-02: six Toshiba fridges). A brand counts only when the shopper wrote it; otherwise
+    the search and the answer show their choice across brands."""
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else None
+    brand = str((want or {}).get("brand") or "").strip().lower()
+    if not brand or not said:
+        return
+    words = set(english_words(said).split()) | set(re.findall(r"[a-z0-9]+", _fold(said)))
+    if brand in words or any(w in words for w in brand.split()) or _fold(brand) in _fold(said) \
+            or any(_fold(a) in _fold(said) for a in BRAND_ALIASES.get(brand, ())):
+        return
+    # a brand, a product line or a model the brand comes with ("ايفون 15" is Apple, "جالاكسي" Samsung): kept
+    if words & (BRANDS | _LINES) or any(re.search(r"[a-z]", w) and re.search(r"\d", w) for w in words):
+        return
+    log.info("agent: brand %r not in the shopper's words: searching every brand", brand)
+    plan["product"] = {**want, "brand": None}
+
+
 def _brand(title: str) -> str:
     """The brand a title names (one of query.BRANDS, as a whole word), or ''."""
     words = re.findall(r"[a-z0-9]+", _fold(title))
@@ -2621,6 +2644,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     maxp, minp = plan.get("max_price"), plan.get("min_price")
     if not plan.get("budget_ok"):  # (a chat turn settled it already, in main: settle_budget)
         minp, maxp = settle_budget(plan, budget_text or raw)
+    _drop_unasked_brand(plan, budget_text or raw)
     options = "، ".join(_strs(plan.get("pick_options"), 4, 60))
     vkey = verdict_key(plan, raw, options)
     # a budget and no exact model: our checked price pages in the budget, shown right away and kept for the answer
