@@ -2508,7 +2508,7 @@ def test_a_blank_placeholder_pixel_is_no_picture(monkeypatch):
     main._thumbs.clear()
     assert TestClient(main.app).get("/img", params={"u": "https://cdn.shop.com/lazy.gif"}).status_code == 404
     assert "https://cdn.shop.com/lazy.gif" not in main._thumbs
-    page = open(main.ROOT / "static" / "index.html", encoding="utf-8").read()
+    page = (main.ROOT / "static" / "index.html").read_text(encoding="utf-8")
     assert 'onload="imgOk(this)"' in page and "onerror=\"this.replaceWith" not in page
 
 
