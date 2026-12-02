@@ -161,3 +161,40 @@ def test_a_background_check_waits_longer_and_never_marks_a_site_slow(monkeypatch
         assert isinstance(asyncio.run(go(f"https://slowshop.test/p/{i}"))[0], (asyncio.TimeoutError, TimeoutError))
     host = agent._host("https://slowshop.test/")
     assert host["slow_until"] == 0.0 and host["timeouts"] == 0  # shoppers' searches still open its pages
+
+
+def test_well_known_pages_get_more_time_at_the_deadline():
+    async def page(secs, name):
+        await asyncio.sleep(secs)
+        return name
+
+    async def go():
+        return await agent._within(0.2, [page(0.4, "big"), page(0.4, "small"), page(0.05, "quick")],
+                                   more=(0.4, [True, False, False]))
+    big, small, quick = asyncio.run(go())
+    assert big == "big" and quick == "quick" and isinstance(small, TimeoutError)
+
+
+def test_page_trimmed_of_code_but_keeps_product_data():
+    html = ('<html><head><style>.a{color:red}</style><script>var x=1;function f(){}</script>'
+            '<script type="application/ld+json">{"@type":"Product"}</script>'
+            '<script>window.data={"price":100}</script><!-- note --></head>'
+            '<body><svg><path d="M0"/></svg><h1>Phone</h1><span class="price">100 EGP</span></body></html>')
+    out = agent._trim_page(html)
+    assert "color:red" not in out and "function f" not in out and "note" not in out and "<path" not in out
+    assert '"@type":"Product"' in out and '"price":100' in out and "100 EGP" in out and "<h1>Phone</h1>" in out
+
+
+def test_well_known_store_that_opened_before_is_always_asked(monkeypatch):
+    monkeypatch.setattr(agent.trust, "is_known", lambda u: "jumia" in u)
+    for host in ("https://www.jumia.com.eg/x", "https://slow.test/x"):
+        h = agent._host(host)
+        h["opened"], h["slow_until"] = True, time.time() + 600
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, text="<html></html>")
+    res = _run(handler, ["https://www.jumia.com.eg/p/1", "https://slow.test/p/1"])
+    assert not isinstance(res[0], Exception) and isinstance(res[1], agent.HostSlow)
+    assert calls == ["www.jumia.com.eg"]

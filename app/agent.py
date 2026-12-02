@@ -743,15 +743,30 @@ PER_STORE_READS = 2  # LLM reads per store, so more stores get read (a third lis
 LLM_READ_PARALLEL = 3  # pages read at once; each goes to a different model first, so per-minute limits hold
 PAGE_TIMEOUT = 7         # one store page: slower than this = a slow site, the reader service tries it instead
 PATIENT_PAGE_TIMEOUT = 15  # the same in a background check (today's deals list)
-KNOWN_PAGE_TIMEOUT = 9   # a well-known store's page (Amazon's are ~2 MB, Jumia answers our crawler in 3-10 s)
+KNOWN_PAGE_TIMEOUT = 13  # a well-known store's page (Amazon's are ~2 MB, Jumia answers our crawler in 3-10 s)
 PAGES_DEADLINE = 9       # all store pages: stop waiting for stragglers after this
+KNOWN_PAGES_EXTRA = 5    # ... except a well-known store's pages, which get this much longer (Amazon, Jumia, B.TECH:
+                         # their offers matter most, and their big pages are the slowest to read on the free server)
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
 READER_DEADLINE = 12     # the reader service (Tavily Extract / Jina) for pages we couldn't open
 
 
-async def _within(seconds: float, coros: list) -> list:
-    """Run all, wait at most `seconds`; anything not done by then counts as a TimeoutError result."""
-    return await _results(seconds, [asyncio.ensure_future(c) for c in coros])
+async def _within(seconds: float, coros: list, more: tuple[float, list[bool]] | None = None) -> list:
+    """Run all, wait at most `seconds`; anything not done by then counts as a TimeoutError result.
+    `more`: (extra seconds, which ones): those still running at the deadline get that much longer, the others don't."""
+    tasks = [asyncio.ensure_future(c) for c in coros]
+    if not more or not tasks:
+        return await _results(seconds, tasks)
+    extra, which = more
+    t0 = time.monotonic()
+    await asyncio.wait(tasks, timeout=seconds)
+    late = [t for t, w in zip(tasks, which) if w and not t.done()]
+    for t, w in zip(tasks, which):
+        if not w and not t.done():
+            t.cancel()
+    if late:
+        await asyncio.wait(late, timeout=max(0.0, seconds + extra - (time.monotonic() - t0)))
+    return await _results(0, tasks)
 
 
 async def _results(seconds: float, tasks: list) -> list:
@@ -762,7 +777,7 @@ async def _results(seconds: float, tasks: list) -> list:
         task.cancel()
     out = []
     for task in tasks:
-        if task in pending:
+        if task in pending or task.cancelled():
             out.append(TimeoutError("slow"))
         else:
             out.append(task.exception() or task.result())
@@ -1454,7 +1469,9 @@ async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str
     slow answer neither makes the site "slow" for shoppers' searches nor is skipped for it (live 2026-11-28: two
     slow Jumia pages in a row left 189 of its 194 deals unchecked for the rest of the run)."""
     host = _host(url)
-    if host["slow_until"] > time.time() and not (even_slow or patient):
+    # a well-known store that answered us before is always asked itself: its slowness is mostly our own busy CPU
+    # during a search, and the reader can't stand in for it (Jumia shows the reader a challenge page, live 2026-12-02)
+    if host["slow_until"] > time.time() and not (even_slow or patient) and not (host["opened"] and trust.is_known(url)):
         raise HostSlow()
     timeout = timeout or (PATIENT_PAGE_TIMEOUT if patient else KNOWN_PAGE_TIMEOUT if trust.is_known(url) else PAGE_TIMEOUT)
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
@@ -1481,10 +1498,30 @@ async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str
     return await asyncio.to_thread(_parse_page, url, r)
 
 
+# Parts of a page no reader looks at: style sheets, comments, drawings, and scripts that are only code (no product
+# data or price in them). Cut once when the page arrives, every later reader of the page (product data, buy box,
+# cards, the price model, the LLM's text) has 20-30% less to go through: on the free server's slow CPU, reading
+# Amazon's ~1 MB product pages took 1-3 s each while 12 opened at once (live 2026-12-02).
+_PAGE_NOISE = re.compile(r"<script\b([^>]*)>(.*?)</script\s*>|<style\b[^>]*>.*?</style\s*>|<!--.*?-->|<svg\b.*?</svg\s*>",
+                         re.S | re.I)
+_SCRIPT_DATA = re.compile(r"price|sku|offer|product|stock|currency", re.I)
+
+
+def _trim_page(html: str) -> str:
+    def cut(m: re.Match) -> str:
+        if m.group(0)[:7].lower() != "<script":
+            return ""
+        if "json" in m.group(1).lower() or _SCRIPT_DATA.search(m.group(2)):
+            return m.group(0)
+        return "<script></script>"
+    return _PAGE_NOISE.sub(cut, html)
+
+
 def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
     html = r.text[:MAX_PAGE_CHARS]  # a huge page costs memory and time and holds no more products
     if _is_robot_check(html):
         raise RobotCheck()
+    html = _trim_page(html)
     try:  # keep the latest copy of each store page so parsing problems can be checked later
         WEB_DEBUG.mkdir(parents=True, exist_ok=True)
         (WEB_DEBUG / f"{trust.domain(url)}.html").write_text(html, encoding="utf-8")
@@ -1713,7 +1750,8 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         # every page at once (HOST_PARALLEL per site): with a few at a time, pages queued behind a site that never
         # answers hit the deadline before they were even asked for (live 2026-11-27: Jumia, B.TECH... "TimeoutError")
         sem = asyncio.Semaphore(MAX_PAGES)
-        pages = await _within(PAGES_DEADLINE, [_fetch_page(client, sem, u) for u in urls])
+        pages = await _within(PAGES_DEADLINE, [_fetch_page(client, sem, u) for u in urls],
+                              more=(KNOWN_PAGES_EXTRA, [trust.is_known(u) for u in urls]))
 
         products, seen, unread, failed = [], set(), [], []
         unopened: set[str] = set()  # sites neither we nor the reader service could open this time
@@ -3100,7 +3138,8 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         sem = asyncio.Semaphore(8)
         pages = await _within(PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE,
                               [_fetch_page(client, sem, p.url, patient=True) if patient else _fetch_page(client, sem, p.url)
-                               for p in todo])
+                               for p in todo],
+                              more=None if patient or quick else (KNOWN_PAGES_EXTRA, [trust.is_known(p.url) for p in todo]))
         pages = await _shopify_live(client, sem, todo, pages,
                                     PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE)
         retry = []
