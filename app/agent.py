@@ -772,9 +772,18 @@ def _progress(text: str) -> None:
 PARTIAL: contextvars.ContextVar = contextvars.ContextVar("partial", default=None)
 
 
+# the checked price pages in the budget (budget_shelf) already on screen: a later preview with fewer offers keeps them
+SHELF_SHOWN: contextvars.ContextVar = contextvars.ContextVar("shelf_shown", default=None)
+
+
 def _partial(data: dict) -> None:
     if (steer := STEER.get()) is not None and steer.waiting():
         return  # the shopper added to the request: these offers were picked for the old one (the answer re-checks them)
+    shelf = SHELF_SHOWN.get()
+    if shelf and len(data.get("results") or []) < MIN_RESULTS:
+        have = {r.get("url") for r in data.get("results") or []}
+        data = {**data, "results": list(data.get("results") or []) + [r for r in shelf if r["url"] not in have]}
+        data["count"] = len(data["results"])
     if (show := PARTIAL.get()) is not None:
         show(data)
 
@@ -2355,6 +2364,18 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         minp, maxp = settle_budget(plan, budget_text or raw)
     options = "، ".join(_strs(plan.get("pick_options"), 4, 60))
     vkey = verdict_key(plan, raw, options)
+    # a budget and no exact model: our checked price pages in the budget, shown right away and kept for the answer
+    shelf_all = await asyncio.to_thread(budget_shelf, plan, raw, minp, maxp)
+    if shelf_all:
+        firsts = _shown_varied(_ordered(shelf_all[:SHELF_MAX]), plan)
+        SHELF_SHOWN.set(None)
+        _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
+                  "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
+                  "note": "دي أول اختيارات في ميزانيتك من صفحات الأسعار بتاعتنا (أسعارها اتشيّكت النهارده)، ولسه بدور في باقي المتاجر..."})
+        SHELF_SHOWN.set([p.to_dict() for p in firsts])
+    else:
+        SHELF_SHOWN.set(None)
+    shelf_ranked = asyncio.create_task(rank_shelf(shelf_all, plan.get("request") or raw)) if shelf_all else None
     # what our own price list (the big stores' category pages, read every day) already has for this request. Its
     # titles are English: a request with no English word gets them from a light model first
     shelf = web_queries + queries
@@ -2429,7 +2450,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         products = found_direct["products"] + products
         errors = {**errors, **found_direct["errors"]}
     except BaseException:
-        for task in (first, fast, direct, noon_task):
+        for task in (first, fast, direct, noon_task, shelf_ranked):
             _drop(task)
         raise
     if steered := _take_steer(plan, searched=True):  # the shopper added to the request while we searched
@@ -2448,7 +2469,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                                                  vkey, known=pre["picks"] if pre else None)
         early = await first if first and pre else None
     except BaseException:
-        for task in (first, fast, noon_task):
+        for task in (first, fast, noon_task, shelf_ranked):
             _drop(task)
         raise
     if first and not pre:
@@ -2480,8 +2501,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = {"plan": {k: v for k, v in plan.items() if k not in ("check_hits", "reply", "answer")},
                     "raw": raw, "want": want, "options": options, "minp": minp, "maxp": maxp, "codes": codes,
                     "seen": sorted(seen_urls)[:300], "found": [p.to_dict() for p in picks]}
-        if few and not picks:
-            # nothing at all to show: a shopper with an empty page leaves, so look in other stores before answering
+        if few and not picks and not shelf_all:
+            # nothing at all to show (and no checked price page in the budget either): a shopper with an empty page leaves, so look in other stores before answering
             tw, times = time.monotonic(), dict(TIMES)
             try:
                 extra, more_unchecked, more_gone, judged = await asyncio.wait_for(
@@ -2529,6 +2550,21 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None
     if (steer := STEER.get()) is not None:
         steer.closed = True  # the answer is final now: a later addition is the shopper's next turn
+    if shelf_ranked and len(picks) < MIN_RESULTS:  # never an empty or thin answer while /p has fitting products
+        try:
+            shelf = await shelf_ranked
+        except Exception:  # (cancelled) as they were
+            shelf = shelf_all[:SHELF_MAX]
+        have_urls = {p.url for p in picks}
+        add = [p for p in shelf if p.url not in have_urls
+               and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)][:SHELF_MAX - len(picks)]
+        if add:
+            was_empty = not picks
+            picks = picks + add
+            summary = (_honest_summary("", picks) if was_empty else summary) + " " + _shelf_note(len(add), minp, maxp)
+            more = None if was_empty else more
+    else:
+        _drop(shelf_ranked)
     _label_other_models(picks, raw)
     _flag_price_outliers(picks, typical)
     picks = _shown_varied(_ordered(picks, options), plan)
@@ -2570,6 +2606,95 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "unchecked": unchecked,  # offers whose price we couldn't confirm on their own page: never shown (kept for the logs)
         "store_errors": errors,
     }
+
+
+SHELF_MAX = 8  # offers of our checked product pages added to an answer with a budget
+SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when a model can)
+
+SHELF_RANK_PROMPT = """A shopper in Egypt asked: {request}
+These products are in their budget and in stock, with prices checked today:
+{items}
+Pick the {n} that best give what the shopper asked for (camera, battery, screen, performance...), from your own
+knowledge of these models, best first. Never mention prices.
+Reply JSON: {{"order": [numbers of the products, best first], "why": {{"number": "one short Egyptian Arabic line on
+what it gives this shopper"}}}}"""
+
+
+def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
+    """A request with a budget and no exact model ("موبايل كاميرته حلوة في حدود 15 ألف", "تلاجة تحت 20 ألف"): the
+    products of our own price pages (/p) of that kind, in the budget, each with its cheapest offer checked on its
+    store page in the last few hours (the same price /p shows, with when it was checked). No web search, no model:
+    the shopper always gets their real choice in the budget, even when the stores' pages don't open and every model
+    is busy (live 2026-12-02: 0 results while /p listed 12+ phones under 15,000)."""
+    from . import pages  # (pages imports this module)
+    if minp is None and maxp is None:
+        return []
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    if str(want.get("model") or "").strip() or (plan.get("model_codes") and not plan.get("need_based")):
+        return []  # one exact model: its own offers, not others in the budget
+    kind = " ".join(filter(None, [str(want.get("kind") or ""), *kinds_in(english_words(_without_budget(raw)))])).lower()
+    section = next((c for c, rx in pages._KIND_RE.items() if rx.search(kind)), None)
+    if not section:
+        return []
+    brand = str(want.get("brand") or "").lower().strip()
+    if not brand:  # "موبايل سامسونج في حدود 15 ألف" with no model to say so
+        brand = next((w for w in english_words(_without_budget(raw)).split() if w in BRANDS), "")
+    rows = _db_safe(pages.listed) or []
+    rows = pages.distinct([r for r in rows if r.get("category") == section])
+    out = []
+    for page in rows:
+        if brand and brand not in f"{page.get('brand') or ''} {page.get('name') or ''}".lower():
+            continue
+        offers = [o for o in pages.fresh_offers(page) if isinstance(o.get("price"), (int, float))
+                  and (maxp is None or o["price"] <= maxp) and (minp is None or o["price"] >= minp)]
+        if not offers:
+            continue
+        o = min(offers, key=lambda o: o["price"])
+        p = Product(store=o["store"], title=o.get("title") or page.get("name") or "", price=o["price"], url=o["url"],
+                    image=o.get("image") or None, old_price=o.get("old_price"), checked_at=o.get("checked_at"),
+                    verified=True, in_stock=True, trusted=True, trust_score=100, trust_signals=["متجر مشهور"])
+        p.discount_pct = _discount(p)
+        out.append(p)
+    out.sort(key=_paid)
+    if minp is None and maxp:  # "تحت 15 ألف": things worth the money first, not the cheapest of the kind
+        top = [p for p in out if _paid(p) >= 0.6 * maxp]
+        out = top + [p for p in out if p not in top] if len(top) >= 3 else out
+    if plan.get("suggested_products"):  # the models the planner picked for this need first
+        out = [p for p in out if _suggested(p.title, plan)] + [p for p in out if not _suggested(p.title, plan)]
+    return _varied(out, plan or {"need_based": True}, 1)[:SHELF_POOL]
+
+
+async def rank_shelf(shelf: list[Product], request: str) -> list[Product]:
+    """The shelf's SHELF_MAX that best give what the shopper asked for (a model's knowledge of the products), each
+    with a line on why; when no model answers in time, the first SHELF_MAX as they are (the planner's picks, then
+    by price)."""
+    if len(shelf) <= 1 or not llm.available():
+        return shelf[:SHELF_MAX]
+    items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(shelf, 1))
+    try:
+        got = await llm.ask_json(SHELF_RANK_PROMPT.format(request=request, items=items, n=min(SHELF_MAX, len(shelf))),
+                                 timeout=8, prefer="bulk", step="shelf_rank")
+    except Exception as e:  # (llm.LLMError, a time-out) the planner's picks, then by price
+        log.info("agent: shelf ranking failed: %s", e)
+        return shelf[:SHELF_MAX]
+    order, why = got.get("order") or [], got.get("why") or {}
+    picked: list[Product] = []
+    for n in order:
+        try:
+            p = shelf[int(n) - 1]
+        except (TypeError, ValueError, IndexError):
+            continue
+        if p not in picked:
+            if isinstance(why.get(str(n)), str) and why[str(n)].strip():
+                p.note = shopper_text(why[str(n)].strip()[:140], [])
+            picked.append(p)
+    picked += [p for p in shelf if p not in picked]
+    return picked[:SHELF_MAX]
+
+
+def _shelf_note(n: int, minp, maxp) -> str:
+    return (f"ضفتلك {n} من صفحات الأسعار بتاعتنا في ميزانيتك ({_budget_text(minp, maxp)})، وسعر كل واحد اتشيّك من "
+            "صفحة المتجر في آخر كام ساعة (مكتوب على كل كارت إمتى).")
 
 
 async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, maxp, codes: list[str],
@@ -3633,13 +3758,25 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     # the price on its page just now, not the one in our list, must be in the budget
     over = [p for p in shown if not fits(p)]
     shown = [p for p in shown if fits(p)]
+    for p in shown:
+        p.unconfirmed = True  # no model compared them to the request: "check the model"
+    # a budget and no exact model: our checked price pages in the budget too, so the answer is never empty or thin
+    on_pages: list[Product] = []
+    if len(shown) < MIN_RESULTS and (lo or hi):
+        words = eng.split()
+        model = next((w for w in words if re.search(r"[a-z]", w) and re.search(r"\d", w)
+                      and not re.fullmatch(r"\d+(gb|tb|inch|kg|hp|mah|w|liter|ml)", w)), None)
+        want = {"kind": " ".join(sorted(kinds_in(eng))), "brand": next((w for w in words if w in BRANDS), None),
+                "model": model}
+        have_urls = {p.url for p in shown}
+        on_pages = [p for p in await asyncio.to_thread(budget_shelf, {"product": want, "need_based": True}, raw, lo,
+                                                       hi) if p.url not in have_urls][:SHELF_MAX - len(shown)]
+        shown = shown + on_pages
     # how many offers each step kept, for the live check: where a request with no model ends with too few
     funnel = {"understood": eng, "price_list": len(shelf), "store_search": len(found), "store_fitting": len(fitting),
               "matched": len(picks), "checked": len(shown), "sold_out": gone, "budget": [lo, hi],
-              "out_of_budget": len(over),
+              "out_of_budget": len(over), "price_pages": len(on_pages),
               "left_out": [f"{why[p.url]}: {p.title[:60]}" for p in pool if why[p.url]][:6]}
-    for p in shown:
-        p.unconfirmed = True
     later = _wait_text(wait)
     budget = _budget_text(lo, hi)
     wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))]
@@ -3652,6 +3789,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
                    f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")
         if wishes:  # "كاميرته حلوة": no rule can compare that, only a model
             summary += f" مقدرتش أقارن \"{' '.join(wishes)}\" من غير الموديلات الذكية."
+        if on_pages:
+            summary += " " + _shelf_note(len(on_pages), lo, hi)
         summary += f" جرب تاني {later} لبحث أدق في كل المتاجر."
     else:
         summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش ألاقي عروض {budget + ' ' if budget else ''}اتأكدنا من "
