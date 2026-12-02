@@ -11,6 +11,7 @@ from pathlib import Path
 import httpx
 
 from app import agent, extract as ex, buybox, recipes, trust, websearch
+from app.utils import slim_page
 
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else "pages_out")
 REQUESTS = ["Samsung Galaxy A56 256GB", "Toshiba washing machine 10 kg", "LG 55 inch 4K TV", "Lenovo IdeaPad i5 laptop",
@@ -51,6 +52,29 @@ async def fetch(urls: list[str]) -> dict[str, str]:
         await asyncio.gather(*(one(u) for u in urls))
         await asyncio.gather(*(one(u) for u in list(dict.fromkeys(more))[:30]))
     return pages
+
+
+def results(url: str, html: str) -> dict:
+    want = "samsung galaxy a56 toshiba washing machine lg tv lenovo laptop"
+    r = httpx.Response(200, text=html, request=httpx.Request("GET", url))
+    out = {}
+    for name, call in [("parse_page", lambda: [(p.title, p.price, p.url, p.in_stock, p.image) for p in agent._parse_page(url, r)[0]]),
+                       ("main_product", lambda: ex.main_product(html)),
+                       ("buybox", lambda: buybox.read(html, url)),
+                       ("listed", lambda: [(p.title, p.price, p.url) for p in agent._listed_products(html, url, want)]),
+                       ("is_article", lambda: agent._is_article(html)),
+                       ("foreign", lambda: ex.foreign_currency(html)),
+                       ("page_title", lambda: ex.page_title(html)),
+                       ("page_image", lambda: ex.page_image(html, url)),
+                       ("sold_out", lambda: ex._page_says_sold_out(html, ex._visible_text(html), "Samsung Galaxy A56")),
+                       ("signals", lambda: agent.trust.page_signals(html, url, True))]:
+        t = time.perf_counter()
+        try:
+            v = call()
+        except Exception as e:  # noqa: BLE001
+            v = "error " + type(e).__name__
+        out[name] = (repr(v), time.perf_counter() - t)
+    return out
 
 
 def steps(url: str, html: str) -> dict:
@@ -101,6 +125,22 @@ def main() -> None:
                 totals[k] = totals.get(k, 0) + v
         print(f'{sum(v for v in t.values() if isinstance(v, float)):6.2f}s {row["chars"]:>9} {row["url"][:80]} '
               + " ".join(f"{k}={v}" for k, v in t.items() if isinstance(v, float) and v >= 0.05))
+    full_t = slim_t = 0.0
+    diffs = 0
+    for row in index:
+        html = (OUT / row["file"]).read_text(encoding="utf-8")
+        t = time.perf_counter(); slim = slim_page(html); cut = time.perf_counter() - t
+        a, b = results(row["url"], html), results(row["url"], slim)
+        ft, st = sum(x[1] for x in a.values()), sum(x[1] for x in b.values()) + cut
+        full_t += ft
+        slim_t += st
+        bad = [k for k in a if a[k][0] != b[k][0]]
+        diffs += bool(bad)
+        print(f"SLIM {len(html):>8} -> {len(slim):>8} {ft:.3f}s -> {st:.3f}s {row['url'][:70]}" + (f" DIFF {bad}" if bad else ""))
+        for k in bad:
+            print("   full:", a[k][0][:300])
+            print("   slim:", b[k][0][:300])
+    print(f"SLIM TOTAL {full_t:.2f}s -> {slim_t:.2f}s, pages with a different result: {diffs}")
     print("TOTALS", {k: round(v, 2) for k, v in sorted(totals.items(), key=lambda x: -x[1])})
     pstats.Stats(prof).sort_stats("tottime").print_stats(30)
 

@@ -114,3 +114,40 @@ def give_back_memory() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except (OSError, AttributeError):  # not glibc (macOS, Windows): nothing to do
         pass
+
+
+_DATA_WORDS = ("price", "offer", "sku", "availab", "stock", "product", "variant", "سعر")
+
+
+def slim_page(html: str) -> str:
+    """The page without what no reader of it uses: <style> and <svg> blocks, comments, and <script>s that are only
+    code (no JSON type and no product word in them). Store pages are 300-600k characters, mostly that; every reader
+    after this (product data, buy box, listing cards, text) scans the page several times, and on the free server's
+    tenth of a CPU that was 1-2 s per page (live 2026-12-02: "pages" 13-32 s for a search's ~20 pages)."""
+    html = drop_blocks(html, ("style", "svg"))
+    low = html.lower()
+    out, pos = [], 0
+    while (start := low.find("<!--", pos)) >= 0:
+        out.append(html[pos:start])
+        end = low.find("-->", start + 4)
+        pos = len(html) if end < 0 else end + 3
+    if out:
+        out.append(html[pos:])
+        html = "".join(out)
+        low = html.lower()
+    out, pos = [], 0
+    while (start := low.find("<script", pos)) >= 0:
+        open_end = low.find(">", start)
+        if open_end < 0:
+            break
+        close = low.find("</script", open_end)
+        end = len(html) if close < 0 else (low.find(">", close) + 1 or len(html))
+        tag, body = low[start:open_end], low[open_end + 1:close if close >= 0 else len(html)]
+        out.append(html[pos:start])
+        if "json" in tag or any(w in body for w in _DATA_WORDS):
+            out.append(html[start:end])
+        pos = end
+    if not out:
+        return html
+    out.append(html[pos:])
+    return "".join(out)
