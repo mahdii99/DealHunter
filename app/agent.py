@@ -2871,7 +2871,10 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             # and always the brand and size the shopper wrote
             eng = english_words(raw)
             guess = [p for p in _fitting(fresh, eng) if _matches_request(p, eng)] if eng else []
-            guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries)
+            # (a set's kinds and the products the planner picked for a need name what fits, often in the titles'
+            # own English: live 2026-12-02 suit accessories searched in Arabic, judged by no model, showed nothing)
+            named = set_kinds(plan) + [re.sub(r"\([^)]*\)", "", x) for x in plan.get("suggested_products") or []]
+            guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries + named)
                                if _matches_request(p, eng)])
             guess = _heard_first(guess, raw)[0][:JUDGE_DOWN_RESULTS]
             for p in guess:

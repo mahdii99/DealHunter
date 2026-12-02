@@ -107,6 +107,7 @@ app = FastAPI(title="Easy Found", lifespan=_lifespan)
 # Same request again within this time = answered from the price database (instant, saves the free quotas).
 CACHE_TTL = float(os.getenv("CACHE_HOURS", "6")) * 3600
 PLAN_TTL = 24 * 3600  # how long the plan of a first message is reused for the same words
+PLAN_VERSION = "__plan2__:"  # a new planner prompt: plans the older one made aren't reused
 # New searches per visitor per day (each costs ~7 web searches and many LLM calls from the shared free quotas).
 # 0 = no limit (e.g. on your own PC). Searches answered from the cache don't count.
 DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "0"))
@@ -814,7 +815,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     # a first message with nothing else around it (no chat, no results, no price range) is planned once a day: the
     # next shopper writing the same words gets the same plan with no LLM call and no web search
     users = [m for m in messages if m["role"] == "user"]
-    plan_key = ("__plan__:" + db.cache_key(newest, market.current().code)
+    plan_key = (PLAN_VERSION + db.cache_key(newest, market.current().code)
                 if len(users) == len(messages) == 1 and not turn.shown and not turn.request and not rng else "")
     if agent.NO_LLM.get():
         log.info("chat: the live check asks for the answer with no model")
