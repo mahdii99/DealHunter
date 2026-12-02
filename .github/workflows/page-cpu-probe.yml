@@ -1,0 +1,20 @@
+name: page cpu probe (temporary)
+on:
+  push:
+    branches: [perf/page-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m scripts.page_probe_cpu pages_out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages
+          path: pages_out
+          retention-days: 3
