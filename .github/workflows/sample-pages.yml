@@ -2,19 +2,22 @@ name: sample pages (temporary)
 on:
   push:
     branches: [probe/sample-pages]
+    paths: ['.github/workflows/sample-pages.yml']
+permissions:
+  contents: write
 jobs:
   get:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - run: |
           mkdir pages; i=0
           for u in https://www.amazon.eg/dp/B0HC4G1HY5 https://www.amazon.eg/dp/B0FR62YJKG https://www.amazon.eg/dp/B0FHQCYCNW https://www.amazon.eg/dp/B0DBHY3WVH \
-                   https://www.jumia.com.eg/55-inch-crystal-uhd-smart-tv-u8000h https://www.jumia.com.eg/oppo-a6-6.75-4gb-ram128gb-rom-andro; do
+                   https://www.jumia.com.eg/mobile-phones/ https://www.amazon.eg/s?k=toshiba+washing+machine&language=en_AE; do
             i=$((i+1)); sleep 3
             curl -sSL --compressed -m 30 -A "DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)" -H "Accept-Language: en-US,en;q=0.9,ar;q=0.8" -o pages/p$i.html -w "$u %{http_code} %{size_download}\n" "$u" || true
           done
           ls -la pages
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pages
-          path: pages
+          mkdir -p debug/sample && mv pages/* debug/sample/
+          git config user.name github-actions[bot]; git config user.email 41898283+github-actions[bot]@users.noreply.github.com
+          git add debug/sample && git commit -qm "sample pages" && git push
