@@ -740,6 +740,15 @@ def catalog_since(market: str, since: float) -> list[dict]:
     return [dict(zip(_CATALOG_COLS, r)) for r in rows]
 
 
+def last_job_runs(market: str) -> dict[str, float | None]:
+    """When each scheduled job last left its mark (the owner's /admin page: GitHub runs many scheduled jobs hours late
+    or not at all, live 2026-11-30..12-02). Read from what the jobs saved, so it survives a server restart."""
+    one = lambda sql, args=(market,): next(iter(_db.run(sql, args)), (None,))[0]  # noqa: E731
+    return {"prices": one("SELECT MAX(seen_at) FROM catalog WHERE market = ? AND category <> 'found'"),
+            "pages": one("SELECT MAX(checked_at) FROM product_pages WHERE market = ?"),
+            "watches": one("SELECT MAX(checked_at) FROM watches WHERE market = ?")}
+
+
 def catalog_stats(market: str, since: float) -> list[dict]:
     return _rows("SELECT store, category, COUNT(*), MAX(seen_at) FROM catalog WHERE market = ? AND seen_at > ? "
                  "GROUP BY store, category ORDER BY 1, 2", (market, since), "store category n last")

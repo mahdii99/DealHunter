@@ -235,3 +235,19 @@ def test_each_search_counts_its_own_llm_calls():
     async def both():
         return await asyncio.gather(one(2), one(5))
     assert asyncio.run(both()) == [2, 5]
+
+
+def test_admin_shows_when_each_scheduled_job_last_ran_and_which_are_late(monkeypatch):
+    # GitHub starts many scheduled runs hours late or skips them (live 2026-11-30..12-02): the owner sees it on /admin
+    from app import deals, market
+    now = time.time()
+    mk = market.current().code
+    assert [j["job"] for j in main.job_freshness(now)] == ["prices", "deals", "pages"]  # no follows: no watches row
+    assert all(j["late"] and j["last"] is None for j in main.job_freshness(now))
+    db.save_catalog([{"url": "https://www.jumia.com.eg/a.html", "title": "Phone", "price": 9000, "image": ""}], mk, "phones")
+    db.save_search(db.cache_key(deals.KEY, mk), mk, {"checked_at": now - 20 * 3600, "deals": []})
+    jobs = {j["job"]: j for j in main.job_freshness(now)}
+    assert not jobs["prices"]["late"] and abs(jobs["prices"]["last"] - now) < 60
+    assert jobs["deals"]["late"] and jobs["deals"]["last"] == now - 20 * 3600 and jobs["pages"]["late"]
+    c = _admin(monkeypatch)
+    assert {j["job"] for j in c.get("/api/admin/stats").json()["jobs"]} == {"prices", "deals", "pages"}
