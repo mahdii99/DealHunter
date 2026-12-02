@@ -2485,3 +2485,23 @@ def test_pictures_are_warmed_a_few_at_a_time_and_a_huge_one_is_neither_decoded_n
     monkeypatch.setattr(main, "THUMB_MAX_PIXELS", 50 * 50)
     with pytest.raises(ValueError):
         main._thumbnail(pic.getvalue())
+
+
+def test_one_offer_per_product_of_a_store():
+    from app.models import Product
+    amz = "https://www.amazon.eg/dp/"
+    graphite = Product("Amazon.eg", "Samsung Galaxy A56 5G, Android Smartphone, 256GB Storage, 8GB RAM, Awesome Graphite",
+                       25300, amz + "B0DX1")
+    gray = Product("Amazon.eg", "Samsung Galaxy A56 5G, Android Smartphone, 256GB Storage, 8GB RAM, Awesome Lightgray",
+                   25300, amz + "B0DX2")
+    en = Product("B.TECH", "Beko Refrigerator No Frost 420 Liter RDSG420M20SXBEG Silver", 19999, "https://btech.com/en/p/beko-1")
+    ar = Product("B.TECH", "ثلاجة بيكو نوفروست 420 لتر RDSG420M20SXBEG", 19999, "https://btech.com/ar/p/beko-1-ar")
+    other_storage = Product("Amazon.eg", "Samsung Galaxy A56 5G, Android Smartphone, 128GB Storage, 8GB RAM, Awesome Graphite",
+                            25300, amz + "B0DX3")
+    other_store = Product("Jumia", graphite.title, 25300, "https://www.jumia.com.eg/a56.html")
+    laptop_a = Product("B.TECH", "Lenovo IdeaPad 3 Laptop, Intel Core i5-1135G7, 8GB", 27999, "https://btech.com/en/p/l1")
+    laptop_b = Product("B.TECH", "Lenovo V15 G2 Laptop, Intel Core i5-1135G7, 8GB", 27999, "https://btech.com/en/p/l2")
+    out = agent._ordered([graphite, gray, en, ar, other_storage, other_store, laptop_a, laptop_b])
+    assert len(out) == 6 and gray not in out and ar not in out  # colours and two names of one fridge: one offer each
+    gray.option_ok = True  # the shopper asked for that colour and its page says it's there: that one is kept
+    assert gray in agent._ordered([graphite, gray], "لون Lightgray") and graphite not in agent._ordered([graphite, gray], "Lightgray")

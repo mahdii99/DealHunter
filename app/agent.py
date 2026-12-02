@@ -32,8 +32,8 @@ from .models import ParsedQuery, Product
 from .query import (CONCENTRATION_LABEL, concentration, is_perfume, other_concentration)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
-                    other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory, why_not,
-                    without_budget)
+                    other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words, wanted_sizes,
+                    wants_accessory, why_not, without_budget)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -2141,7 +2141,30 @@ def _mark_other_model(p: Product) -> Product:
 def _ordered(picks: list[Product], options: str = "") -> list[Product]:
     """Show order: cheapest first, whatever the options. An offer whose page doesn't say the size/color the shopper
     named is in stock keeps its "check" badge, and the answer says so, instead of moving down the list."""
-    return _show_order(picks)
+    return _show_order(_one_per_product(picks, options))
+
+
+def _one_per_product(picks: list[Product], options: str = "") -> list[Product]:
+    """One offer per product of a store: the same item reached twice (its colours at one price, an English and an
+    Arabic name, two links to one item) showed twice in a row (live 2026-12-02: a Galaxy A56 twice at Amazon, a Beko
+    fridge twice at B.TECH). Same store, same price, and the same page, model code or name but for colour words.
+    The one kept: the one whose page confirmed the size/colour asked for, then the checked one, then the one named
+    like the option the shopper asked for, then the first."""
+    want = title_words(options) if options else set()
+
+    def rank(p: Product) -> tuple:
+        return (p.option_ok is True, p.verified is True, len(title_words(p.title) & want), not p.alternative)
+
+    out: list[Product] = []
+    for p in picks:
+        page = _page_id(p.url)
+        twin = next((q for q in out if trust.domain(q.url) == trust.domain(p.url) and round(_paid(q)) == round(_paid(p))
+                     and ((page and _page_id(q.url) == page and q.url != p.url) or same_item(q.title, p.title))), None)
+        if twin is None:
+            out.append(p)
+        elif rank(p) > rank(twin):
+            out[out.index(twin)] = p
+    return out
 
 
 def _shown_varied(picks: list[Product], plan: dict | None) -> list[Product]:

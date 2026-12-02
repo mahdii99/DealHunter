@@ -760,3 +760,48 @@ def why_not(title: str, eng: str, model: bool = True) -> str | None:
     if not all(shows_size(title, n, u) for n, u in wanted_sizes(eng)):
         return "size"
     return None
+
+
+# One product shown twice: the same store sells it at one price under two names (its colours, an English and an
+# Arabic title, the search card and the page) -- the shopper sees the same offer twice.
+COLORS = {"black", "white", "silver", "gold", "golden", "blue", "red", "green", "grey", "gray", "pink", "purple",
+          "violet", "rose", "orange", "yellow", "brown", "beige", "navy", "teal", "mint", "cream", "lavender",
+          "titanium", "graphite", "midnight", "starlight", "twilight", "sleek", "dark", "light", "lt", "sky",
+          "ocean", "space", "jet", "pearl", "coral", "olive", "burgundy", "aqua", "lime", "ice", "glacier",
+          "lightgray", "lightgrey", "darkgray", "darkgrey", "inox", "stainless", "steel",
+          "اسود", "ابيض", "فضي", "ذهبي", "ازرق", "احمر", "اخضر", "رمادي", "وردي", "بنفسجي", "بني", "بيج"}
+_SIZE_WORD = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|inch|in|l|liter|litre|kg|g|ml|w|kw|hp|mah|ft|cm|mm)$")
+_LONG_CODE = re.compile(r"(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9-]{7,}")
+_PART_CODE = re.compile(r"(?:i[3579]|r[3579]|core|ryzen|rtx|gtx|rx\d|mx\d|ddr|lpddr|gen\d|snapdragon|helio|dimensity|"
+                        r"exynos|apple|intel|amd|nvidia|geforce|radeon|usb|wifi|hdmi)")
+
+
+def title_words(title: str) -> set[str]:
+    """A product name's words, colour words left out."""
+    return set(re.findall(r"[a-z0-9\u0600-\u06ff]+", _folded(title).replace("'", ""))) - COLORS
+
+
+def model_codes(title: str) -> set[str]:
+    """Long model codes in a name, letters and digits ("RDSG420M20SXBEG", "SM-A566B"): one code names one product.
+    Sizes ("256gb", "1500w") and the codes of a part many products share (a CPU "i5-1135G7", a GPU) aren't."""
+    return {c.replace("-", "") for c in _LONG_CODE.findall(_folded(title))
+            if not _SIZE_WORD.fullmatch(c) and len(c.replace("-", "")) >= 7 and not _PART_CODE.match(c)}
+
+
+def same_item(a: str, b: str) -> bool:
+    """Two names a store gives one product: the same long model code, or the same words but for colour words and a
+    word or two (>= 80% shared). A size or storage word that differs (128GB / 256GB, 50 / 80 liter) is another one."""
+    wa, wb = title_words(a), title_words(b)
+    differ = wa ^ wb
+    if any(w.isdigit() or _SIZE_WORD.fullmatch(w) for w in differ):
+        return bool(model_codes(a) & model_codes(b)) and not _other_size(wa, wb)
+    if model_codes(a) & model_codes(b):
+        return True
+    return not differ or len(wa & wb) / max(1, len(wa | wb)) >= 0.8
+
+
+def _other_size(wa: set[str], wb: set[str]) -> bool:
+    """Both names give a size/storage and they differ (one name only giving it, the other leaving it out, is fine)."""
+    sa = {w for w in wa if _SIZE_WORD.fullmatch(w)}
+    sb = {w for w in wb if _SIZE_WORD.fullmatch(w)}
+    return bool(sa and sb and sa != sb)
