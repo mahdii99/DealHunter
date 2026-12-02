@@ -68,6 +68,8 @@ def report(text: str, got: dict) -> str:
              "  server: " + (", ".join(f"{k} {v}" for k, v in (d.get("server") or {}).items()) or "-"),
              "  web searches: " + (", ".join(f"{k} {v}" for k, v in (d.get("web_searches") or {}).items()) or "-"),
              f"  store errors: {d.get('store_errors') or '-'}",
+             f"  from our price list {d.get('from_catalog', '-')} | price not shown on its page {len(d.get('unchecked') or [])}"
+             + "".join(f"\n      unchecked: {u.get('store')} | {(u.get('title') or '')[:60]}" for u in (d.get('unchecked') or [])[:6]),
              "  store pages read: %s without the LLM, %s by the LLM" % (
                  (d.get("page_reads") or {}).get("without_llm", "?"), (d.get("page_reads") or {}).get("llm", "?")),
              "  pages the LLM read: " + (", ".join(d.get("llm_pages") or []) or "-")]

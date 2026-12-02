@@ -31,7 +31,7 @@ from . import catalog, coupons, db, fetchers, llm, market, noon_index, recipes, 
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
-from .query import (CONCENTRATION_LABEL, concentration, is_perfume, other_concentration)
+from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, is_perfume, named_model, other_concentration)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
                     latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
@@ -1738,7 +1738,10 @@ def _cheapest_variant(products: list[Product]) -> list[Product]:
 
 JUDGE_BUDGET = 20  # seconds for the judge across models: when the free ones are busy, the cheapest fitting offers instead
 STORE_RETRY_WAIT = 1.5  # seconds before asking a busy store's search page once more
-STORE_SEARCH_DEADLINE = 12  # the big stores' own search pages, read with no LLM call
+# the big stores' own search pages, read with no LLM call. The first results don't wait for them (FIRST_STORE_WAIT)
+# and the web round takes longer, so a slow answer costs little; cut at 12 s, Amazon's and B.TECH's search pages
+# were lost while the server's CPU was busy (live 2026-12-02: "iPhone 16 Pro" both TimeoutError, 1 result)
+STORE_SEARCH_DEADLINE = 18
 STORE_SEARCHES = {"EG": ["https://www.amazon.eg/s?k={q}&language=en_AE", "https://btech.com/en/s?q={q}"],
                   "SA": ["https://www.amazon.sa/s?k={q}&language=en_AE"],
                   "AE": ["https://www.amazon.ae/s?k={q}&language=en_AE"]}
@@ -3053,13 +3056,19 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         picks = picks + kept
         if was_empty:
             summary = _honest_summary("", picks)
-    if not picks:  # the model they named is nowhere: the same brand's other models, marked as alternatives
+    if len([p for p in picks if not p.alternative]) < MIN_RESULTS:
+        # the model they named is nowhere, or only one or two offers of it: the same brand's other models (our price
+        # list's and those this search found), checked on their pages and marked as alternatives, after the exact ones
         try:
-            picks = await _other_models_instead(raw, plan.get("request") or raw, minp, maxp, options)
+            others = await _other_models_instead(raw, plan.get("request") or raw, minp, maxp, options,
+                                                 found=_dedupe(products), have=picks,
+                                                 most=OTHER_MODELS_MAX if not picks else OTHER_MODELS_WITH)
         except Exception as e:  # never costs the answer
             log.warning("agent: other models failed: %s: %s", type(e).__name__, e)
-        if picks:
-            summary = _honest_summary("", picks)
+            others = []
+        if others:
+            picks = picks + others
+            summary = _honest_summary(summary if len(picks) > len(others) else "", picks)
     picks = [p for p in picks if not shown_ledger.contradicts(p.title)]  # (the price pages' and other models' too)
     _label_other_models(picks, raw)
     picks, perfume_note = _perfume_line_up(picks, raw, plan)
@@ -3125,24 +3134,43 @@ what it gives this shopper"}}}}"""
 
 
 OTHER_MODELS_MAX = 6  # other models offered when the one named is nowhere
+OTHER_MODELS_WITH = 4  # ... added under one to three offers of the model named
 
 
-async def _other_models_instead(raw: str, request: str, minp, maxp, options: str = "") -> list[Product]:
-    """The shopper named a model code ("Galaxy A15") and no store had it at a price we could check: our price list's
-    other models of the same brand and kind ("A16", "A07"), each opened on its page just now, marked as alternatives.
-    An empty answer leaves the shopper with nothing (live 2026-12-02: 16 products checked, 0 shown, no alternative).
-    Only for a model code with a letter: any other request has nothing to fall back on here."""
+async def _other_models_instead(raw: str, request: str, minp, maxp, options: str = "",
+                                found: list[Product] | None = None, have: list[Product] | None = None,
+                                most: int = 0) -> list[Product]:
+    """The shopper named a model ("Galaxy A15", "Realme 12 Pro+", "iPhone 16 Pro") and no store had it at a price
+    we could check, or only one or two did: the same brand's other models of that kind ("A16", "15 Pro", "16 Pro
+    Max"), from our price list and from what this search found (`found`: the store search and the web, the judge
+    turned them down as not the model asked for), each opened on its page just now, marked as alternatives. An
+    answer of 0 or 1 offer leaves the shopper with nothing to compare (live 2026-12-02: Realme 12 Pro+ 0, iPhone 16
+    Pro 1, while the stores sell the brand's newer models). `have`: the offers already in the answer (left out),
+    `most`: how many to add (default OTHER_MODELS_MAX). A request naming no model (a size, a kind) gets []."""
     eng = english_words(_without_budget(request))
-    if not eng or not other_variant("", eng, codes_only=True):  # no model code named
+    if not eng or not named_model(eng):  # no model named
         return []
     fits = lambda p: (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)  # noqa: E731
-    near = [p for p in await asyncio.to_thread(_shelf_offers, raw, request, False)
-            if other_variant(p.title, eng, codes_only=True) and why_not(p.title, eng, model=False) is None and fits(p)]
+    taken = {p.url for p in have or []} | {_vid(p) for p in have or []}
+    near, seen = [], set()
+    # this search's offers from shops we know (our price list's were already kept by their trust)
+    found = [p for p in found or [] if p.trusted or trust.is_known(p.url)]
+    for p in found + await asyncio.to_thread(_shelf_offers, raw, request, False):
+        if p.url in seen or p.url in taken or _vid(p) in taken or not p.url:
+            continue
+        if other_variant(p.title, eng, codes_only=True) and why_not(p.title, eng, model=False) is None and fits(p):
+            seen.add(p.url)
+            near.append(p)
     if not near:
         return []
-    _progress("الموديل ده مش لاقيينه بسعر مؤكد، فبتأكد من أسعار أقرب موديلات ليه من نفس الماركة...")
+    # the nearest models first: the same variant words ("Pro", "Plus"), then the price nearest the model's own offers
+    wants = {w for w in eng.split() if w in VARIANTS}
+    ref = sorted(_paid(p) for p in have or [])[len(have or []) // 2] if have else None
+    near.sort(key=lambda p: (-len(wants & set(english_words(p.title).split())),
+                             abs(_paid(p) - ref) if ref else 0))
+    _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب موديلات ليه من نفس الماركة...")
     shown, _, _ = await checked_only(near[:OUTAGE_MAX], options, quick=True)
-    return [_mark_other_model(p) for p in shown if fits(p)][:OTHER_MODELS_MAX]
+    return [_mark_other_model(p) for p in shown if fits(p)][:most or OTHER_MODELS_MAX]
 
 
 def _found_suggestions(plan: dict, picks: list[Product]) -> list[str]:
@@ -4190,11 +4218,16 @@ def _shelf_offers(raw: str, request: str, exact: bool = True) -> list[Product]:
     if not groups:
         return []
     codes = [next(iter(g)) for g in groups if re.search(r"[a-z]", next(iter(g))) and re.search(r"\d", next(iter(g)))]
+    ranked: list[set[str]] = []  # (exact=False) words that put the nearest models first, none of them needed
     if not exact:
-        if not codes:
+        if not codes and not named_model(english_words(_without_budget(request))):
             return []
         codes = []
-        groups = [g for g in groups if not any(re.search(r"\d", a) for a in g)] or groups
+        # the same brand's other models: its number and its variant words ("12", "pro", "plus") may differ, they
+        # only rank the nearest ones first (a "12 Pro+" request: the 13 Pro+ and 15 Pro before the C75)
+        core = [g for g in groups if not any(re.search(r"\d", a) or a in VARIANTS for a in g)]
+        ranked = [g for g in groups if g not in core and not any(re.search(r"\d", a) for a in g)]
+        groups = core or groups
     words = sorted({a for g in groups for a in g}, key=lambda w: (not any(c.isdigit() for c in w), -len(w)))
     now = time.time()
     rows = _db_safe(db.catalog_like, words[:8], market.current().code, now - catalog.FRESH_HOURS * 3600, 300,
@@ -4209,6 +4242,7 @@ def _shelf_offers(raw: str, request: str, exact: bool = True) -> list[Product]:
         hits = sum(any(_has_word(hay, a) for a in g) for g in groups)
         if hits < need or any(c not in _squash_size(hay) for c in map(_squash_size, codes)):
             continue
+        hits += sum(any(_has_word(hay, a) for a in g) for g in ranked)
         price = r.get("price")
         if not isinstance(price, (int, float)) or price <= 0:
             continue
