@@ -138,6 +138,7 @@ def test_offers_already_shown_stay_in_a_thinner_final_answer(monkeypatch):
 
     async def judged(products, plan, raw, minp, maxp, codes, web_queries, vkey, known=None, **kw):
         refused = [p for p in products if "Honor" in p.title]
+        agent._note_refused(refused)  # (as the real judge notes what it read and turned down)
         return refused, [], "", None, []  # the judge turned the Honor down and didn't see the Samsung
 
     async def no_widen(*a, **kw):
