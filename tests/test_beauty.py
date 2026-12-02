@@ -262,3 +262,34 @@ def test_arabic_names_we_dont_know_are_heard_in_the_titles():
     dior = [P("a", "Dior Sauvage EDT 100ml", 7000, "https://a/2"), P("b", "Dior Eau Sauvage EDT 100ml", 6000, "https://b/2")]
     got, _ = agent._perfume_line_up(dior, "ديور سوفاج 100 مل")
     assert [p.store for p in got] == ["a"]
+
+
+def test_judge_refusing_every_offer_of_the_named_product_keeps_them_to_check():
+    # live 2026-12-02 20:30: "برفان ديور سوفاج 100 ملي" showed Sauvage 100 ml offers, then the judge (or its verdict
+    # kept from an earlier search) refused everything and the answer was 0
+    plan = {"request": "ديور سوفاج 100 مل", "product": {"kind": "perfume", "brand": "Dior", "model": "Sauvage"}}
+    pool = [P("Amazon.eg", "Dior sauvage eau de toilette for men (100ml)", 8180, "https://a/1"),
+            P("Jumia", "Dior Sauvage - For Men - EDT - 100ml", 7360, "https://j/1"),
+            P("Amazon.eg", "Dior Eau Sauvage EDT 100ml", 6000, "https://a/2"),
+            P("Shop", "Dior Sauvage Elixir 60ml", 6500, "https://s/1"),
+            P("Shop", "Dior Homme Intense 100ml", 7000, "https://s/2")]
+    got = agent._named_product_offers(pool, plan, "برفان ديور سوفاج 100 ملي")
+    assert [p.price for p in got] == [7360, 8180]
+    assert all(p.unconfirmed and not p.best_deal and "اتأكد" in p.note for p in got)
+    # the planner gave no English name: the Arabic name heard in the titles does
+    assert [p.price for p in agent._named_product_offers(pool, {}, "برفان ديور سوفاج 100 ملي")] == [7360, 8180]
+    # a vague request (no brand, or no product name) keeps the judge's choice
+    assert agent._named_product_offers(pool, {}, "برفان رجالي حلو") == []
+    assert agent._named_product_offers(pool, {"product": {"brand": "Dior"}}, "برفان ديور") == []
+
+    async def refuse_all(*a, **k):
+        return {"matches": [], "summary": "مفيش"}
+    import asyncio as aio
+    fresh = [P(p.store, p.title, p.price, p.url) for p in pool]
+    orig = agent.llm.ask_json
+    agent.llm.ask_json = refuse_all
+    try:
+        _, picks, _, _, _ = aio.run(agent._judge(fresh, plan, "برفان ديور سوفاج 100 ملي", None, None, [], []))
+    finally:
+        agent.llm.ask_json = orig
+    assert [p.price for p in picks] == [7360, 8180]
