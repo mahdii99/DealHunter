@@ -5,7 +5,8 @@
 For each request it prints when the first checked offers came, when the 25-second answer came, when the full
 answer came, the results, the LLM calls per step, the time per step and the stores that failed. Only the standard
 library: it also runs in the GitHub workflow "live search check" (the site's free server can't be reached from
-everywhere). A request that is in the site's answer cache comes back at once: use new words to time a real search.
+everywhere). "first message >> next message" sends a chat of several turns (each answered before the next).
+A request that is in the site's answer cache comes back at once: use new words to time a real search.
 """
 import json
 import os
@@ -16,8 +17,23 @@ import urllib.request
 TIMEOUT = 300
 
 
-def search(site: str, text: str, no_llm: bool = False) -> dict:
-    body = json.dumps({"messages": [{"role": "user", "text": text}]}).encode()
+def search(site: str, text: str, no_llm: bool = False, raw: bool = False) -> dict:
+    if raw:  # (a chat's earlier turns, already as messages)
+        return _stream(site, json.loads(text), no_llm)
+    # "first message >> next message": a chat of several turns, each answered before the next is sent
+    turns = [t.strip() for t in text.split(">>") if t.strip()]
+    messages: list[dict] = []
+    for said in turns[:-1]:
+        messages.append({"role": "user", "text": said})
+        got = search(site, json.dumps(messages, ensure_ascii=False), no_llm, raw=True)["final"]
+        messages.append({"role": "assistant", "text": got.get("question") or got.get("answer") or got.get("understood")
+                         or got.get("summary") or "..."})
+    messages.append({"role": "user", "text": turns[-1] if turns else text})
+    return _stream(site, messages, no_llm)
+
+
+def _stream(site: str, messages: list[dict], no_llm: bool = False) -> dict:
+    body = json.dumps({"messages": messages}).encode()
     headers = {"Content-Type": "application/json", "User-Agent": "dealhunter-live-check"}
     if no_llm:  # the answer the site gives when every model rests (needs our CRON_SECRET)
         headers.update({"x-cron-secret": os.environ.get("CRON_SECRET", ""), "x-no-llm": "1"})
@@ -58,6 +74,9 @@ def report(text: str, got: dict) -> str:
              "25s answer {interim}s ({interim_results}) | full {full}s".format(**{
                  k: s.get(k, "-") for k in ("first_status", "first_partial", "first_partial_results", "interim",
                                             "interim_results", "full")}),
+             f"  said: {(d.get('question') or d.get('answer') or d.get('understood') or '')[:300]}",
+             f"  summary: {(d.get('summary') or '')[:300]}",
+             f"  searched for: {', '.join(d.get('suggested_products') or []) or '-'} | queries: {d.get('queries') or '-'}",
              (f"  action {d.get('action')} | cached {d.get('cached')} | results {len(d.get('results') or [])} | "
               f"checked {d.get('candidates_checked')} | error {s.get('error', '-')}"),
              f"  LLM calls {used.get('calls')}: " + ", ".join(
@@ -75,9 +94,10 @@ def report(text: str, got: dict) -> str:
              "  pages the LLM read: " + (", ".join(d.get("llm_pages") or []) or "-")]
     if d.get("no_llm_funnel"):
         lines.append("  no-model steps: " + ", ".join(f"{k} {v}" for k, v in d["no_llm_funnel"].items()))
-    for p in (d.get("results") or [])[:8]:
+    for p in (d.get("results") or [])[:12]:
         coupon = f" (coupon {p['coupon_price']})" if p.get("coupon_price") else ""
-        lines.append(f"    {p.get('price')}{coupon} | {p.get('store')} | {(p.get('title') or '')[:70]}")
+        tag = (" [alternative]" if p.get("alternative") else "") + (f" [{p['kind']}]" if p.get("kind") else "")
+        lines.append(f"    {p.get('price')}{coupon} | {p.get('store')} | {(p.get('title') or '')[:70]}{tag}")
         lines.append(f"        {p.get('url')}")
         marks = [m for m in (p.get("variant"), "alternative" if p.get("alternative") else "",
                              "best deal" if p.get("best_deal") else "") if m]

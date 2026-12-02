@@ -885,8 +885,10 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
                 "answer": "معلش، الموديلات المجانية مشغولة دلوقتي فمقدرتش أرد على سؤالك. ابعته تاني كمان دقيقة."}
     # no LLM: the earlier request plus the new message; at the start, all their messages (the product is often in
     # the first one and the newest is a tapped option like 'دورلي على طول')
+    # (an earlier message that only asked what to get, "مش عارف أجيب إيه", isn't searched with the product named after)
     request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if turn.request else \
-        agent.plain_request([m["text"] for m in messages if m["role"] == "user"])
+        agent.plain_request([m["text"] for m in messages if m["role"] == "user"
+                             and (m["text"] == newest or not agent.open_request(m["text"]))])
     if rng:  # the range set in the box is the budget: always applied, and part of the request (and its cache key)
         if plan:
             plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
@@ -913,6 +915,10 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         payload = {**await agent.recheck(hit), "cached": True}
     elif failed:  # don't wait for the LLM a second time: simple rules for this turn
         payload = await agent.run_rules(request, note=agent.BUSY_NOTE)
+        if payload.get("ask"):  # what to get is the question, and no model can answer it: ask what they have in mind
+            log.info("=" * 70 + "\n")
+            return {"action": "ask", "question": payload["ask"], "options": [], "outage": True,
+                    "request": turn.request, "results": [], "demo": DEMO, **budget}
         payload.update(query=request, count=len(payload["results"]), cached=False, demo=DEMO)
     else:
         cached = await _db(db.cached_search, db.cache_key(request, market.current().code), CACHE_TTL)
