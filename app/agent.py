@@ -811,8 +811,78 @@ def _partial(data: dict) -> None:
         have = {r.get("url") for r in data.get("results") or []}
         data = {**data, "results": list(data.get("results") or []) + [r for r in shelf if r["url"] not in have]}
         data["count"] = len(data["results"])
+    if (seen := SHOWN.get()) is not None:
+        data = seen.note(data)
     if (show := PARTIAL.get()) is not None:
         show(data)
+
+
+class Shown:
+    """The offers this search already put on the shopper's screen (each checked on its own page just before), and
+    what was proven wrong about any of them since: its page now says sold out / without the asked size, or the judge
+    read it and turned it down. The answer keeps every shown offer that wasn't proven wrong: an offer that appears
+    and then vanishes is worse than one never shown (live 2026-12-02: a fridge shown, then "0 مناسب"; earbuds at
+    832 and 999 shown, then an answer without them)."""
+
+    def __init__(self, wanted: str = ""):
+        self.offers: dict[str, dict] = {}  # page id -> the offer as shown
+        self.gone: set[str] = set()       # its page, opened again, says sold out or without the shopper's option
+        self.refused: set[str] = set()    # the judge read it for this request and said it isn't what was asked
+        self.wanted = wanted              # the request's words (english_words): a title that says it lacks one is
+        # never shown ("Defrost" for "نو فروست")
+
+    def note(self, data: dict) -> dict:
+        results = [r for r in data.get("results") or [] if not self.contradicts(r.get("title") or "")]
+        if len(results) != len(data.get("results") or []):
+            data = {**data, "results": results, "count": len(results)}
+        for r in results:
+            if r.get("url") and isinstance(r.get("price"), (int, float)):
+                self.offers.setdefault(_page_id(r["url"]) or r["url"], dict(r))
+        return data
+
+    def contradicts(self, title: str) -> bool:
+        return bool(self.wanted) and lacks_wanted(title, self.wanted)
+
+    def keep(self, picks: list[Product], minp=None, maxp=None) -> list[Product]:
+        """The shown offers the answer left out, unless proven wrong since (or out of the budget, or the title says
+        it lacks what was asked): added back as they were shown."""
+        have = {_vid(p) for p in picks}
+        out = []
+        for vid, r in self.offers.items():
+            if vid in have or vid in self.gone or vid in self.refused or self.contradicts(r.get("title") or ""):
+                continue
+            p = Product(**{f.name: r[f.name] for f in fields(Product) if f.name in r})
+            if (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
+                out.append(p)
+        return out
+
+    def was_shown(self, p: Product) -> bool:
+        return _vid(p) in self.offers
+
+    def changed(self, wanted: str) -> None:
+        """The shopper changed the request while it ran: what was shown was for the old one."""
+        self.offers.clear()
+        self.refused.clear()
+        self.wanted = wanted
+
+
+def _wanted_words(plan: dict, raw: str) -> str:
+    """The request with its requirements in the English words titles use (for Shown.contradicts)."""
+    reqs = [r for r in plan.get("requirements") or [] if isinstance(r, str)]
+    return english_words(" ".join([raw, str(plan.get("request") or ""), *reqs]))
+
+
+SHOWN: contextvars.ContextVar = contextvars.ContextVar("shown", default=None)
+
+
+def _note_gone(products) -> None:
+    if (seen := SHOWN.get()) is not None:
+        seen.gone.update(_vid(p) for p in products)
+
+
+def _note_refused(products) -> None:
+    if (seen := SHOWN.get()) is not None:
+        seen.refused.update(_vid(p) for p in products)
 
 
 class Steer:
@@ -2455,7 +2525,11 @@ def _shown_varied(picks: list[Product], plan: dict | None) -> list[Product]:
     per: dict[str, int] = {}
     by_brand: dict[str, int] = {}
     out, rest = [], []
+    seen = SHOWN.get()
     for p in picks:
+        if seen is not None and seen.was_shown(p):  # already on the shopper's screen: never taken away for variety
+            out.append(p)
+            continue
         k, b = _model_key(p.title, plan), _brand(p.title)
         per[k] = per.get(k, 0) + 1
         if per[k] > PER_MODEL_SHOWN:
@@ -2574,6 +2648,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         elif v.get("fit"):
             p.note, p.unconfirmed = v.get("note"), not v.get("sure")
             picks.append(p)
+        else:
+            _note_refused([p])
     if isinstance(saved.get("_typical"), dict):
         typical = saved["_typical"].get("price")
     if len(fresh) < len(pool):
@@ -2635,6 +2711,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                     picks.append(p)
                     if not alternatives:
                         fits[id(p)] = p
+            _note_refused(p for p in fresh if id(p) not in fits)  # (an alternative isn't what was asked either)
             if vkey:  # remembered for the next round / the next shopper asking the same
                 new = {_vid(p): {"fit": id(p) in fits, "sure": not p.unconfirmed if id(p) in fits else False,
                                  "note": (p.note or "")[:200] if id(p) in fits else "", "price": _paid(p), "at": now}
@@ -2705,6 +2782,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
 
     TIMES["understand"] = round(time.monotonic() - t0, 1)
+    shown_ledger = Shown(_wanted_words(plan, raw))
+    SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     want = plan.get("request") or raw
     maxp, minp = plan.get("max_price"), plan.get("min_price")
     if not plan.get("budget_ok"):  # (a chat turn settled it already, in main: settle_budget)
@@ -2815,6 +2894,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if steered := _take_steer(plan, searched=True):  # the shopper added to the request while we searched
         plan, raw = steered, steered.get("request") or raw  # (the judge reads the request as it is now)
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
+        shown_ledger.changed(_wanted_words(plan, raw))
         pre = None  # the first round's offers were picked for the old request: judged again with the rest
         _drop(first)
         first = None
@@ -2892,6 +2972,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if steered := _take_steer(plan, searched=True):  # added while the offers were checked: judged again against it
         plan, raw, before = steered, steered.get("request") or raw, options
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
+        shown_ledger.changed(_wanted_words(plan, raw))
         _, picks, summary, _, again = await _judge(picks, plan, raw, minp, maxp, codes, web_queries, vkey)
         follow_ups = again or follow_ups
         picks = list({id(p): p for p in picks}.values())
@@ -2910,19 +2991,6 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None
     if (steer := STEER.get()) is not None:
         steer.closed = True  # the answer is final now: a later addition is the shopper's next turn
-    # the index's preview was already on screen, each offer checked on its own page: an answer with fewer offers
-    # keeps the ones the judge didn't turn down (live 2026-12-02: phones shown, then a final answer with none)
-    if fast and fast.done() and not fast.cancelled() and not fast.exception() and len(picks) < MIN_RESULTS:
-        seen_by_judge = pool + (pre["pool"] if pre else []) + (early["pool"] if early else [])
-        refused = {_vid(p) for p in seen_by_judge} - {_vid(p) for p in picks}
-        have_ids = {_vid(p) for p in picks}
-        kept = [p for p in fast.result() if _vid(p) not in refused and _vid(p) not in have_ids
-                and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)]
-        if kept:
-            was_empty = not picks
-            picks = picks + kept
-            if was_empty:
-                summary = _honest_summary("", picks)
     if shelf_ranked and len(picks) >= MIN_RESULTS and _wants_variety(plan):
         # a choice across brands: our checked price pages' other brands in the budget join an answer of one or two
         try:
@@ -2956,6 +3024,16 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None if was_empty else more
     else:
         _drop(shelf_ranked)
+    # every offer already on the shopper's screen stays, unless its page or the judge proved it wrong since (a judge
+    # that failed or ran out of time proves nothing): live 2026-12-02, a fridge shown then "0 مناسب", earbuds at 832
+    # and 999 shown then an answer without them
+    picks = [p for p in picks if not shown_ledger.contradicts(p.title)]
+    if kept := shown_ledger.keep(picks, minp, maxp):
+        log.info("agent: %d offers already shown kept in the answer", len(kept))
+        was_empty = not picks
+        picks = picks + kept
+        if was_empty:
+            summary = _honest_summary("", picks)
     if not picks:  # the model they named is nowhere: the same brand's other models, marked as alternatives
         try:
             picks = await _other_models_instead(raw, plan.get("request") or raw, minp, maxp, options)
@@ -2963,6 +3041,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             log.warning("agent: other models failed: %s: %s", type(e).__name__, e)
         if picks:
             summary = _honest_summary("", picks)
+    picks = [p for p in picks if not shown_ledger.contradicts(p.title)]  # (the price pages' and other models' too)
     _label_other_models(picks, raw)
     picks, perfume_note = _perfume_line_up(picks, raw, plan)
     if perfume_note and perfume_note not in (summary or ""):
@@ -3466,6 +3545,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     if sold:
         log.info("agent: %d results sold out on their own page: %s", len(sold),
                  [p.store for p in picks if id(p) in sold])
+        _note_gone(p for p in picks if id(p) in sold)
     return [p for p in picks if id(p) not in sold], len(sold)
 
 
