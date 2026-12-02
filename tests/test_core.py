@@ -2505,3 +2505,15 @@ def test_one_offer_per_product_of_a_store():
     assert len(out) == 6 and gray not in out and ar not in out  # colours and two names of one fridge: one offer each
     gray.option_ok = True  # the shopper asked for that colour and its page says it's there: that one is kept
     assert gray in agent._ordered([graphite, gray], "لون Lightgray") and graphite not in agent._ordered([graphite, gray], "Lightgray")
+
+
+def test_one_item_reached_by_two_links_shows_once():
+    from app.models import Product
+    long_link = Product("Amazon.eg", "SHARP Refrigerator Capacity 450 Liter No Frost, Ag+ Nano Deodorizer Fixed Speed", 36660,
+                        "https://www.amazon.eg/-/en/Refrigerator-Deodorizer-Compressor-SJ-58C-BE/dp/B0HP7V4BF8/ref=sr_1_4")
+    short_link = Product("Amazon.eg", "SHARP Refrigerator 450 Liter Beige SJ-58C(BE)", 36660, "https://www.amazon.eg/dp/B0HP7V4BF8")
+    other_item = Product("Amazon.eg", "SHARP Refrigerator 450 Liter Silver SJ-58C(SL)", 36660, "https://www.amazon.eg/dp/B0HP7V4XX1")
+    jumia = Product("Jumia", "Sharp fridge 396 Liter", 32099, "https://www.jumia.com.eg/sharp-fridge-396-liter-133396148.html")
+    jumia_ar = Product("Jumia", "ثلاجة شارب 396 لتر", 32099, "https://www.jumia.com.eg/ar/sharp-fridge-133396148.html")
+    out = agent._ordered([long_link, short_link, other_item, jumia, jumia_ar])
+    assert len(out) == 3 and short_link not in out and jumia_ar not in out

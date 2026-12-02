@@ -2103,6 +2103,16 @@ def _dedupe(products: list[Product]) -> list[Product]:
     return out
 
 
+_ITEM_ID = re.compile(r"(?=[a-z]*\d)(?=\d*[a-z])[a-z0-9]{8,}|\d{6,}")
+
+
+def _item_ids(url: str) -> set[str]:
+    """The item's own number in its link ("B0HP7V4BF8" in amazon.eg/dp/B0HP7V4BF8 and in .../Refrigerator-SJ-58C-BE/dp/
+    B0HP7V4BF8/ref=sr_1_4, "133396148" in jumia's ...-133396148.html): two links of one store sharing it are one item
+    (live 2026-12-02: one Sharp fridge twice, its search link and its short link). Only the path: never the query."""
+    return set(_ITEM_ID.findall(unquote(urlparse(url).path).lower()))
+
+
 _LANG_SEGMENT = re.compile(r"^(?:ar|en|eg|ar-eg|en-eg|eg-ar|eg-en|ar_eg|en_eg|egypt-ar|egypt-en)$", re.I)
 
 
@@ -2302,6 +2312,7 @@ def _one_per_product(picks: list[Product], options: str = "") -> list[Product]:
     """One offer per product of a store: the same item reached twice (its colours at one price, an English and an
     Arabic name, two links to one item) showed twice in a row (live 2026-12-02: a Galaxy A56 twice at Amazon, a Beko
     fridge twice at B.TECH). Same store, same price, and the same page, model code or name but for colour words.
+    Two links to one item: the same page or the same item number in the link (_item_ids).
     The one kept: the one whose page confirmed the size/colour asked for, then the checked one, then the one named
     like the option the shopper asked for, then the first."""
     want = title_words(options) if options else set()
@@ -2312,8 +2323,10 @@ def _one_per_product(picks: list[Product], options: str = "") -> list[Product]:
     out: list[Product] = []
     for p in picks:
         page = _page_id(p.url)
+        ids = _item_ids(p.url)
         twin = next((q for q in out if trust.domain(q.url) == trust.domain(p.url) and round(_paid(q)) == round(_paid(p))
-                     and ((page and _page_id(q.url) == page and q.url != p.url) or same_item(q.title, p.title))), None)
+                     and (q.url != p.url and (page and _page_id(q.url) == page or ids & _item_ids(q.url))
+                          or same_item(q.title, p.title))), None)
         if twin is None:
             out.append(p)
         elif rank(p) > rank(twin):
