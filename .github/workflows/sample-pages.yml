@@ -18,6 +18,6 @@ jobs:
             curl -sSL --compressed -m 30 -A "DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)" -H "Accept-Language: en-US,en;q=0.9,ar;q=0.8" -o pages/p$i.html -w "$u %{http_code} %{size_download}\n" "$u" || true
           done
           ls -la pages
-          mkdir -p debug/sample && mv pages/* debug/sample/
+          mkdir -p sample-pages && mv pages/* sample-pages/
           git config user.name github-actions[bot]; git config user.email 41898283+github-actions[bot]@users.noreply.github.com
-          git add debug/sample && git commit -qm "sample pages" && git push
+          git add sample-pages && git commit -qm "sample pages" && git push
