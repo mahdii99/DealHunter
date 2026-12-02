@@ -167,3 +167,17 @@ def test_a_set_judged_by_no_model_still_shows_its_kinds(monkeypatch):
     _, picks, *_ = asyncio.run(agent._judge(items, plan, "اكسسوارات لبدلة كحلي", None, None, [],
                                             ["كرافتة رجالي كلاسيك", "حزام جلد رجالي"]))
     assert sorted(p.price for p in picks) == [450, 600] and all(p.unconfirmed for p in picks)
+
+
+def test_a_sets_cheap_kind_is_not_taken_for_a_wrong_price():
+    picks = [_p("Navy tie", 150, 0, "necktie"), _p("Silk tie", 180, 1, "necktie"),
+             _p("Tie gift set with cufflinks", 1800, 2, "tie set"), _p("Leather belt", 600, 3, "belt")]
+    groups: dict = {}
+    for p in picks:
+        groups.setdefault(p.kind, []).append(p)
+    for g in groups.values():
+        agent._flag_price_outliers(g)
+    assert sum(len(g) for g in groups.values()) == 4
+    whole = list(picks)
+    agent._flag_price_outliers(whole, 1800)  # what one typical price for the whole set would do
+    assert len(whole) < 4

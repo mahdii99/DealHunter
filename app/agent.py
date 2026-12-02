@@ -2682,7 +2682,7 @@ VERDICT_PRICE_MOVE = 0.15  # ... unless its price moved more than this since (a 
 _VERDICTS: dict[str, dict] = {}  # verdict key -> {page id: verdict}, also kept in the database (see _verdicts)
 
 
-VERDICTS_VERSION = "__verdicts3__:"  # a new judge prompt: verdicts the older one gave aren't reused
+VERDICTS_VERSION = "__verdicts4__:"  # a new judge prompt: verdicts the older one gave aren't reused
 
 
 def verdict_key(plan: dict, raw: str, options: str = "") -> str:
@@ -2808,9 +2808,12 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 raw=raw, req=json.dumps(plan.get("requirements", []), ensure_ascii=False),
                 avoid=json.dumps(plan.get("avoid", []), ensure_ascii=False), minp=minp, maxp=maxp, items=items,
                 codes=json.dumps(codes, ensure_ascii=False), known=known_text, can_do=CAN_DO,
-                kinds=(f"The shopper wants a SET of different kinds: {json.dumps(set_kinds(plan))}. Any good item of "
-                       "any of these kinds fits; return the fitting ones of EVERY kind (the best few of each), not "
-                       "just one kind.\n") if set_kinds(plan) else "",
+                kinds=(f"The shopper wants a SET of different kinds: {json.dumps(set_kinds(plan))}. Judge each "
+                       "candidate on its own: ONE good item of any of these kinds fits (a single tie, a single belt); "
+                       "the shopper buys the pieces separately, so never require one product that has every kind, "
+                       "and requirements about the set as a whole (matching, one style) only rule out items that "
+                       "clash with it. Return the fitting ones of EVERY kind (the best few of each), not just one "
+                       "kind, and typical_price null.\n") if set_kinds(plan) else "",
                 suggested=json.dumps(plan.get("suggested_products") or [], ensure_ascii=False))
             verdict = await llm.ask_json(prompt, timeout=min(20, budget or 20),
                                          budget=budget or plan.get("judge_budget") or JUDGE_BUDGET, prefer="strong",
@@ -3209,7 +3212,17 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     picks, perfume_note = _perfume_line_up(picks, raw, plan)
     if perfume_note and perfume_note not in (summary or ""):
         summary += perfume_note
-    _flag_price_outliers(picks, typical)
+    if set_kinds(plan):
+        # a set's kinds cost very different amounts (a 150 EGP tie, a 1,800 EGP gift set): each kind is compared
+        # with itself only, and no one typical price applies (live 2026-12-02: one result for suit accessories)
+        groups: dict[str, list[Product]] = {}
+        for p in picks:
+            groups.setdefault(p.kind or "", []).append(p)
+        for g in groups.values():
+            _flag_price_outliers(g)
+        picks = [p for g in groups.values() for p in g]
+    else:
+        _flag_price_outliers(picks, None if fit_order(plan) else typical)
     picks, over = _keep_budget(picks, minp, maxp)
     picks = _shown_varied(_ordered(picks, options), plan)
     if (line := _budget_line(picks)) and line not in (summary or ""):

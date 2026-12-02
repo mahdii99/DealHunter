@@ -107,7 +107,7 @@ app = FastAPI(title="Easy Found", lifespan=_lifespan)
 # Same request again within this time = answered from the price database (instant, saves the free quotas).
 CACHE_TTL = float(os.getenv("CACHE_HOURS", "6")) * 3600
 PLAN_TTL = 24 * 3600  # how long the plan of a first message is reused for the same words
-PLAN_VERSION = "__plan2__:"  # a new planner prompt: plans the older one made aren't reused
+PLAN_VERSION = "__plan3__:"  # a new planner prompt: plans the older one made aren't reused
 # New searches per visitor per day (each costs ~7 web searches and many LLM calls from the shared free quotas).
 # 0 = no limit (e.g. on your own PC). Searches answered from the cache don't count.
 DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "0"))
