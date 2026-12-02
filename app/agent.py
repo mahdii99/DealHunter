@@ -46,6 +46,7 @@ from .utils import drop_blocks, first_block, normalize, strip_tags
 log = logging.getLogger("uvicorn.error")
 MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = more tokens per search
 PER_MODEL_FIRST = 3  # for a need: each model's cheapest offers reach the judge before more colors of one model
+PER_BRAND_SHOWN = 3  # ... and at most this many of one brand when other brands were found
 PER_MODEL_SHOWN = 2  # ... and are shown before a third color/store of the same model
 PER_STORE_FIRST = 8  # candidates from one store before other stores get their turn (more stores reach the judge)
 JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all marked "check it"
@@ -2186,7 +2187,21 @@ def _model_key(title: str, plan: dict | None = None) -> str:
 def _wants_variety(plan: dict | None) -> bool:
     """The shopper described a need ("موبايل كاميرته حلوة"), not one product: they came to see their choices."""
     plan = plan or {}
-    return bool(plan.get("need_based")) or len(plan.get("suggested_products") or []) >= 2
+    if plan.get("need_based") or len(plan.get("suggested_products") or []) >= 2:
+        return True
+    # a kind of product with no brand and no model ("تلاجة كويسة في حدود 20 ألف"): their choice across brands too
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    return bool(str(want.get("kind") or "").strip()) and not any(str(want.get(k) or "").strip() for k in
+                                                                    ("brand", "model")) \
+        and not plan.get("model_codes")
+
+
+def _brand(title: str) -> str:
+    """The brand a title names (one of query.BRANDS, as a whole word), or ''."""
+    words = re.findall(r"[a-z0-9]+", _fold(title))
+    arabic = [AR_WORDS.get(w, "") for w in (title or "").split()]  # "ثلاجة توشيبا" -> "toshiba"
+    return next((w for w in words + arabic if w in BRANDS), "") or next(
+        (b for b, names in BRAND_ALIASES.items() if b in BRANDS and any(_fold(n) in _fold(title) for n in names)), "")
 
 
 def _varied(products: list[Product], plan: dict | None, per_model: int) -> list[Product]:
@@ -2348,14 +2363,21 @@ def _shown_varied(picks: list[Product], plan: dict | None) -> list[Product]:
     first): the shopper sees their real choice. With one model only, all its offers stay (one result is worse)."""
     if not _wants_variety(plan) or len({_model_key(p.title, plan) for p in picks}) < 2:
         return picks
+    several_brands = len({_brand(p.title) for p in picks} - {""}) >= 2
     per: dict[str, int] = {}
-    out = []
+    by_brand: dict[str, int] = {}
+    out, rest = [], []
     for p in picks:
-        k = _model_key(p.title, plan)
+        k, b = _model_key(p.title, plan), _brand(p.title)
         per[k] = per.get(k, 0) + 1
-        if per[k] <= PER_MODEL_SHOWN:
-            out.append(p)
-    return out
+        if per[k] > PER_MODEL_SHOWN:
+            continue
+        by_brand[b] = by_brand.get(b, 0) + 1
+        # one brand doesn't fill the list when others were found (live 2026-12-02: six Toshiba fridges)
+        (rest if several_brands and b and by_brand[b] > PER_BRAND_SHOWN else out).append(p)
+    if len(out) < MIN_RESULTS:  # never fewer offers for the sake of variety
+        out += rest[:MIN_RESULTS - len(out)]
+    return _ordered(out) if rest else out
 
 
 def _discount(p: Product) -> int | None:
@@ -2812,7 +2834,25 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             picks = picks + kept
             if was_empty:
                 summary = _honest_summary("", picks)
-    if shelf_ranked and len(picks) < MIN_RESULTS:  # never an empty or thin answer while /p has fitting products
+    if shelf_ranked and len(picks) >= MIN_RESULTS and _wants_variety(plan):
+        # a choice across brands: our checked price pages' other brands in the budget join an answer of one or two
+        try:
+            shelf = await shelf_ranked
+        except Exception:  # (cancelled) as they were
+            shelf = shelf_all[:SHELF_MAX]
+        brands = {_brand(p.title) for p in picks}
+        add, seen_brands = [], set()
+        for p in shelf:
+            b = _brand(p.title)
+            if b and b not in brands and b not in seen_brands and p.url not in {q.url for q in picks} \
+                    and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
+                seen_brands.add(b)
+                add.append(p)
+        if add and len(brands - {""}) < 3:
+            add = add[:VARIETY_ADD]
+            picks = picks + add
+            summary += " " + _shelf_note(len(add), minp, maxp)
+    elif shelf_ranked and len(picks) < MIN_RESULTS:  # never an empty or thin answer while /p has fitting products
         try:
             shelf = await shelf_ranked
         except Exception:  # (cancelled) as they were
@@ -2873,6 +2913,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     }
 
 
+VARIETY_ADD = 4  # other brands' offers from our price pages added to an answer of one or two brands
 SHELF_MAX = 8  # offers of our checked product pages added to an answer with a budget
 SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when a model can)
 

@@ -155,3 +155,49 @@ def test_offers_already_shown_stay_in_a_thinner_final_answer(monkeypatch):
     out = asyncio.run(agent.run("موبايل حلو للالعاب في حدود 25 الف", plan=plan))
     assert [r["title"] for r in out["results"]] == ["Samsung Galaxy A37 256GB 8GB"]
     assert out["suggested_products"] == ["Samsung Galaxy A37"]  # not the planner's old model nobody sells now
+
+
+def test_a_kind_with_no_brand_shows_several_brands(monkeypatch):
+    """Live 2026-12-02: "تلاجة كويسة في حدود 20 الف" showed six Toshiba fridges, mostly one model."""
+    from app import websearch
+    for slug, name, price, brand in [("sharp-sj-48c", "Sharp NoFrost Refrigerator 385L SJ-48C", 18999, "Sharp"),
+                                     ("beko-rdne", "Beko NoFrost Refrigerator 400L RDNE448", 19500, "Beko"),
+                                     ("lg-gr-b", "LG Refrigerator 395L GR-B", 21500, "LG")]:
+        _page(slug, name, price, brand, category="fridges")
+    toshiba = [agent.Product("Jumia", f"Toshiba Refrigerator 338L GR-RT468WE-PMN({c}) {color}", p,
+                             f"https://jumia.com.eg/t{i}") for i, (c, color, p) in enumerate(
+        [("49", "Grey", 19249), ("57", "Silver", 19301), ("58", "Black", 19999), ("Pro", "Grey", 20999),
+         ("44", "White", 20999), ("59", "Beige", 21176)])]
+    toshiba += [agent.Product("B.TECH", "Toshiba NoFrost Refrigerator 355 Liter GR-RT565", 21999, "https://btech.com/t9")]
+
+    async def found(queries, seed=None, famous=None, want="", named=None):
+        return list(toshiba), {}
+
+    async def judge(products, plan, raw, minp, maxp, codes, web_queries, vkey, known=None, **kw):
+        if kw.get("step") == "shelf_rank" or "Pick the" in str(products):
+            return {"order": []}
+        return products, list(products), "", None, []
+
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True, **kw):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+
+    async def busy(prompt, **kw):
+        raise llm.LLMError(details="busy")
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(agent, "_web_find", found)
+    monkeypatch.setattr(agent, "_judge", judge)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", busy)
+    plan = {"action": "search", "request": "تلاجة كويسة في حدود 20 الف", "simple": True,
+            "product": {"kind": "refrigerator"}, "min_price": 14000, "max_price": 23000, "budget_ok": True,
+            "web_queries": ["تلاجة نوفروست 20 الف"]}
+    out = asyncio.run(agent.run("تلاجة كويسة في حدود 20 الف", plan=plan))
+    brands = [r["title"].split()[0] for r in out["results"]]
+    assert brands.count("Toshiba") <= 3 and {"Sharp", "Beko", "LG"} <= set(brands)
+    assert [r["price"] for r in out["results"]] == sorted(r["price"] for r in out["results"])
+    # a brand asked for: all of it
+    assert len(agent._shown_varied(toshiba, {"product": {"kind": "refrigerator", "brand": "toshiba"}})) == 7
