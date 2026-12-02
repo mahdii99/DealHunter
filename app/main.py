@@ -1158,10 +1158,19 @@ THUMB_MAX_PIXELS = 25_000_000  # a 5000x5000 photo; a bigger one is sent as it i
 _decoding = threading.BoundedSemaphore(2)  # pictures decoded at the same time: each can take tens of MB
 
 
+class BlankPicture(ValueError):
+    """A lazy-load placeholder (a 1x1 pixel and the like), not a product photo: shown, it leaves the card blank."""
+
+
+BLANK_PX = 16  # a picture this small on both sides is a placeholder
+
+
 def _thumbnail(data: bytes) -> tuple[bytes, str]:
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = 50_000_000  # bigger than this is a decompression bomb, not a product photo
     with _decoding, Image.open(io.BytesIO(data)) as im:
+        if im.width < BLANK_PX and im.height < BLANK_PX:
+            raise BlankPicture(f"{im.width}x{im.height}")
         if im.width * im.height > THUMB_MAX_PIXELS:
             raise ValueError("picture too big to shrink")
         im.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # JPEGs decode straight at a smaller size: much faster
@@ -1224,6 +1233,9 @@ async def _thumb(u: str) -> tuple[bytes, str]:
         raise HTTPException(404, "image not found")
     try:
         body, ctype = await asyncio.to_thread(_thumbnail, r.content)
+    except BlankPicture as e:  # the page goes on to the store's own copy or the placeholder instead of a blank box
+        log.info("img %s is a placeholder (%s)", u, e)
+        raise HTTPException(404, "no picture")
     except Exception as e:  # SVG, a broken file, a format Pillow can't read: send it as it is
         log.info("img %s not shrunk: %s", u, type(e).__name__)
         body = r.content
