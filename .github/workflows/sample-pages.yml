@@ -13,7 +13,7 @@ jobs:
       - run: |
           mkdir pages; i=0
           for u in https://www.amazon.eg/dp/B0HC4G1HY5 https://www.amazon.eg/dp/B0FR62YJKG https://www.amazon.eg/dp/B0FHQCYCNW https://www.amazon.eg/dp/B0DBHY3WVH \
-                   https://www.jumia.com.eg/mobile-phones/ https://www.amazon.eg/s?k=toshiba+washing+machine&language=en_AE; do
+                   https://www.jumia.com.eg/mobile-phones/ "https://www.amazon.eg/s?k=toshiba+washing+machine&language=en_AE"; do
             i=$((i+1)); sleep 3
             curl -sSL --compressed -m 30 -A "DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)" -H "Accept-Language: en-US,en;q=0.9,ar;q=0.8" -o pages/p$i.html -w "$u %{http_code} %{size_download}\n" "$u" || true
           done
