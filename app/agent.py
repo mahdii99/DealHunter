@@ -1410,6 +1410,19 @@ PAGE_REUSE_SECONDS = 90       # a store page opened this recently (in this searc
 PAGE_REUSE_CHARS = 2_000_000  # all pages kept for that together (memory: the free server has 512 MB)
 _PAGES_KEPT: "OrderedDict[str, tuple[float, list[Product], str]]" = OrderedDict()
 _PAGES_OPENING: dict[tuple[int, str], asyncio.Task] = {}
+_PAGE_WAITERS: dict[asyncio.Task, int] = {}  # callers still waiting for each page being opened
+PARSE_PARALLEL = 2  # store pages parsed at the same time: the free server has a tenth of a CPU, so more threads only
+# fight over Python's lock (the event loop with them: Render's 5 s health check missed, server restarted)
+_PARSE_SEMS: dict[int, asyncio.Semaphore] = {}
+
+
+def _parse_sem() -> asyncio.Semaphore:
+    key = id(asyncio.get_running_loop())
+    if key not in _PARSE_SEMS:
+        if len(_PARSE_SEMS) > 50:
+            _PARSE_SEMS.clear()
+        _PARSE_SEMS[key] = asyncio.Semaphore(PARSE_PARALLEL)
+    return _PARSE_SEMS[key]
 
 
 def _kept_page(url: str) -> tuple[list[Product], str] | None:
@@ -1451,13 +1464,27 @@ async def _fetch_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: st
             if not t.cancelled() and t.exception() is None:
                 _keep_page(url, *t.result())
         task.add_done_callback(done)
+    _PAGE_WAITERS[task] = _PAGE_WAITERS.get(task, 0) + 1
     try:
         products, html = await asyncio.shield(task)  # (one caller giving up doesn't stop the others' page)
+    except asyncio.CancelledError:
+        # the last caller gave up (its deadline): the page is stopped too. Left running, it was still fetched and
+        # parsed after every step had moved on, on the free server's small CPU (live 2026-12-02: "pages" 30 s, the
+        # health check missed and the server restarted mid-search)
+        if _PAGE_WAITERS.get(task, 0) <= 1 and not task.done():
+            task.cancel()
+        raise
     except (RuntimeError, httpx.TransportError):
         if mine:
             raise
         # the page was being opened with another step's connection, closed when that step ended: open it ourselves
         return await _open_page(client, sem, url, timeout, even_slow)
+    finally:
+        left = _PAGE_WAITERS.get(task, 1) - 1
+        if left > 0:
+            _PAGE_WAITERS[task] = left
+        else:
+            _PAGE_WAITERS.pop(task, None)
     return copy.deepcopy(products), html
 
 
@@ -1495,7 +1522,8 @@ async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str
     host["opened"], host["slow_until"] = True, 0.0  # it answered in time: no longer a slow site
     # reading a page is CPU work: in a worker thread, so the server keeps answering (Render's health check gives
     # 5 s; 20 pages parsed on the event loop of a free instance's slow CPU went past that, live 2026-11-28)
-    return await asyncio.to_thread(_parse_page, url, r)
+    async with _parse_sem():  # (a page whose caller gave up while it waited here is never parsed)
+        return await asyncio.to_thread(_parse_page, url, r)
 
 
 # Parts of a page no reader looks at: style sheets, comments, drawings, and scripts that are only code (no product
