@@ -778,6 +778,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
             <span class="badge store">${esc(p.store)}</span>
             ${p.alternative ? `<span class="badge warn" title="${p.note && !p.other_model ? esc(p.note) : L('مش نفس الموديل اللي طلبته، معروض كبديل قريب', 'Not the model you asked for, shown as a close alternative')}">${p.other_version ? L('نوع تاني', 'Other version') : L('بديل', 'Alternative')}</span>` : ''}
             ${i === 0 && !p.alternative ? `<span class="badge ok">${t('cheap')}</span>` : ''}
+            ${p.above_budget ? `<span class="badge warn" title="${L(`ميزانيتك في حدود ${fmt(p.above_budget)}، وده أغلى منها بـ ${fmt((p.coupon_price || p.price) - p.above_budget)}`, `Your budget is about ${fmt(p.above_budget)}; this costs ${fmt((p.coupon_price || p.price) - p.above_budget)} more`)}">${L('أغلى شوية من ميزانيتك', 'A bit over your budget')}</span>` : ''}
             ${p.discount_pct && !(p.old_price > p.price) ? `<span class="badge deal">${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}</span>` : ''}
             ${p.best_deal ? `<span class="badge deal">${L('أحسن عرض', 'Best deal')}</span>` : ''}
             ${p.variant ? `<span class="badge" title="${L('النوع ده مكتوب في اسم المنتج على المتجر', 'As the store names this product')}">${esc(p.variant)}</span>` : ''}

@@ -24,7 +24,9 @@ STOPWORDS = {
     "علي", "لو", "سمحت", "ممكن", "يا", "ال", "the", "a", "an", "i", "want", "need", "cheap", "cheapest",
     "best", "for", "with", "please", "find", "me", "جنيه", "ج", "egp", "le",
 }
-AROUND_LOW, AROUND_HIGH = 0.7, 1.15  # "في حدود 500": what a shopper still calls "around" that amount
+# "في حدود 500": what a shopper still calls "around" that amount. Over it only a little (live 2026-12-02: 33,100 and
+# 34,444 for "في حدود 30 ألف" read as over budget), and such an offer is marked "a bit over your budget"
+AROUND_LOW, AROUND_HIGH = 0.7, 1.05
 # a budget the shopper wrote, read with no model. An amount is a number with its thousands word ("15 ألف", "15k")
 # and maybe its currency; the words before it say how it limits the price
 _AMOUNT = r"(\d[\d,]*(?:\.\d+)?)\s*(الف|ألف|آلاف|الاف|k(?![a-z]))?\s*(?:جنيه|جنية|جنيهات|ج\.?\s?م|egp|le(?![a-z])|pounds?)?"
@@ -93,6 +95,25 @@ def budget_in(text: str) -> tuple[float | None, float | None, list[str]]:
     if lo and hi and lo > hi:
         lo, hi = hi, lo
     return lo, hi, said
+
+
+def around_amount(lo: float | None, hi: float | None) -> float | None:
+    """The amount a band for "في حدود X" was made from (lo = 70% of X, hi = 105% of X), or None for any other range
+    ("تحت 1500", "من 9 لـ 12 ألف"). An offer above it is in the band but over what the shopper said: marked so."""
+    if not lo or not hi:
+        return None
+    x = hi / AROUND_HIGH
+    return round(x) if abs(lo - x * AROUND_LOW) <= max(2.0, x * 0.002) else None
+
+
+def latest_budget(said: str) -> tuple[float | None, float | None, list[str]]:
+    """The budget in the shopper's newest message that states one (messages joined with " | "): a later budget
+    replaces an earlier one, never mixes with it ("تحت 1500" then "فوق 1000" is not 1000-1500)."""
+    for part in reversed((said or "").split(" | ")):
+        lo, hi, phrases = budget_in(part)
+        if phrases:
+            return lo, hi, phrases
+    return None, None, []
 
 
 def without_budget(text: str) -> str:
