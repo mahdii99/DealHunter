@@ -44,6 +44,9 @@ def search(site: str, text: str, no_llm: bool = False) -> dict:
                 final = e.get("data") or {}
             elif kind == "error":
                 seen["error"] = e.get("status")
+            seen["lines"] = seen.get("lines", 0) + 1
+    if final is None and "error" not in seen:  # the stream ended with no answer: the server likely restarted
+        seen["error"] = f"stream ended after {round(time.monotonic() - start, 1)}s with no answer ({seen.get('lines', 0)} lines)"
     return {"seen": seen, "final": final or {}}
 
 
@@ -62,6 +65,7 @@ def report(text: str, got: dict) -> str:
              "  failed models: " + ("; ".join(f"{k}: " + ", ".join(f"{m} x{n}" for m, n in v["fails"].items())
                                           for k, v in (used.get("by_step") or {}).items() if v.get("fails")) or "-"),
              "  time per step: " + ", ".join(f"{k} {v}" for k, v in (d.get("timings") or {}).items()),
+             "  server: " + (", ".join(f"{k} {v}" for k, v in (d.get("server") or {}).items()) or "-"),
              "  web searches: " + (", ".join(f"{k} {v}" for k, v in (d.get("web_searches") or {}).items()) or "-"),
              f"  store errors: {d.get('store_errors') or '-'}",
              "  store pages read: %s without the LLM, %s by the LLM" % (
