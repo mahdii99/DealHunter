@@ -152,3 +152,18 @@ def test_the_product_named_after_an_open_request_is_searched_alone(monkeypatch):
         {"role": "user", "text": "اختي فرحها قرب وعايز اجيبلها هديه بس مش عارف اجيب ايه"},
         {"role": "assistant", "text": "اكتبلي نوع الحاجة"}, {"role": "user", "text": "برفان حريمي"}]})
     assert seen == ["برفان حريمي"]
+
+
+def test_a_set_judged_by_no_model_still_shows_its_kinds(monkeypatch):
+    async def busy(prompt, **kw):
+        raise llm.LLMError(details="busy")
+    monkeypatch.setattr(llm, "ask_json", busy)
+    items = [_p("Classic Navy Silk Necktie for Men", 450), _p("Men Formal Leather Belt Black", 600),
+             _p("Kitchen knife set", 300)]
+    for p in items:
+        p.trusted, p.trust_score = True, 100
+    plan = {"requirements": [], "need_based": True, "kinds": ["necktie", "leather belt"],
+            "suggested_products": ["Men formal leather belt (black)"]}
+    _, picks, *_ = asyncio.run(agent._judge(items, plan, "اكسسوارات لبدلة كحلي", None, None, [],
+                                            ["كرافتة رجالي كلاسيك", "حزام جلد رجالي"]))
+    assert sorted(p.price for p in picks) == [450, 600] and all(p.unconfirmed for p in picks)
