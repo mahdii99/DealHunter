@@ -38,8 +38,10 @@ APP_TITLE = "DealHunter"
 KEENABLE_TEXT = 3000          # characters of each result's page text
 KEENABLE_FRESH = 3 * 86400    # its page copy is used (when we can't open the page) only if crawled this lately  # keenable's keyless search asks callers to name themselves
 # The same search (words + sites) is answered from the database for a while: shoppers ask for the same products,
-# and a chat's next turns repeat its searches. Store pages found are opened and their prices checked live anyway.
-CACHE_TTL = float(os.getenv("SEARCH_CACHE_HOURS", "12")) * 3600
+# and a chat's next turns repeat its searches. Store pages found are opened and their prices checked live anyway, so
+# a day-old list of links is as good as a fresh one. An empty answer is kept shorter: a store may list it later today.
+CACHE_TTL = float(os.getenv("SEARCH_CACHE_HOURS", "24")) * 3600
+EMPTY_TTL = min(CACHE_TTL, 12 * 3600)
 CACHE_PREFIX = "__web__:"
 CACHE_TEXT = 6000      # page text kept per cached result (the database is small)
 CACHE_PRUNE_EVERY = 3600
@@ -444,13 +446,15 @@ def _cache_key(query: str, n: int, include, exclude, only) -> str:
 
 
 def _cached(key: str) -> list[dict] | None:
-    if (hit := _CACHE.get(key)) and time.time() - hit[0] < CACHE_TTL:
+    if (hit := _CACHE.get(key)) and time.time() - hit[0] < (CACHE_TTL if hit[1] else EMPTY_TTL):
         return hit[1]
     if not PERSIST or CACHE_TTL <= 0:
         return None
     try:
         from . import db
         got = db.cached_search(key, CACHE_TTL)
+        if got is not None and not got.get("hits"):
+            got = db.cached_search(key, EMPTY_TTL)
     except Exception as e:  # database down: search again
         log.warning("search cache: could not read: %s", e)
         return None
