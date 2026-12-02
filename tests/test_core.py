@@ -2390,8 +2390,8 @@ def test_light_steps_use_small_models_anywhere_before_gemini(monkeypatch):
 
 def test_budget_around_becomes_a_band_near_it():
     plan = {"max_price": 500, "budget_kind": "around"}
-    assert agent.settle_budget(plan, "عايز هديه لصاحبي في حدود 500 جنيه") == (350, 575)
-    assert plan["budget_ok"] and plan["min_price"] == 350 and plan["max_price"] == 575
+    assert agent.settle_budget(plan, "عايز هديه لصاحبي في حدود 500 جنيه") == (350, 525)
+    assert plan["budget_ok"] and plan["min_price"] == 350 and plan["max_price"] == 525
     # "ب 500" is a budget too; the planner's own band is kept as it gave it
     assert agent.settle_budget({"min_price": 400, "max_price": 600, "budget_kind": "around"}, "هديه ب 500") == (400, 600)
     # "under" keeps no floor
@@ -2434,9 +2434,9 @@ def test_chat_budget_filters_results_and_carries_to_the_next_turn(monkeypatch):
     monkeypatch.setattr(main, "_search", fake_search)
     d = TestClient(main.app).post("/api/chat", json={
         "messages": [{"role": "user", "text": "عايز هديه لصاحبي في حدود 500 جنيه"}]}).json()
-    assert (seen["minp"], seen["maxp"]) == (350, 575) and d["min_price"] == 350
+    assert (seen["minp"], seen["maxp"]) == (350, 525) and d["min_price"] == 350
     # the budget is in the request (its cache key), so another budget never gets this answer
-    assert "350" in seen["q"] and "575" in seen["q"]
+    assert "350" in seen["q"] and "525" in seen["q"]
 
     async def plan_without_budget(messages, current="", shown=None, price=(None, None), hits=None, hits_for=""):
         return {"action": "ask", "question": "لونه إيه؟", "options": ["أسود"], "suggestions": []}

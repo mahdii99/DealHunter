@@ -32,7 +32,8 @@ from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
 from .query import (CONCENTRATION_LABEL, concentration, is_perfume, other_concentration)
-from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
+from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
+                    latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words, wanted_sizes,
                     wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind)
@@ -114,9 +115,9 @@ A budget the shopper gave anywhere in the chat (or the price range set below) st
 recommendation until they change it: put it in max_price/min_price again each time.
 Read the budget the way a shopper means it, and say which kind it is in budget_kind:
 - "around": "في حدود 500", "حوالي 500", "ب 500", "around 500", "بـ 500 كده" = roughly that amount, not far below
-  or far above: min_price about 70% of it and max_price about 115% (e.g. 350 and 575). Something for 70 is not
+  or far above: min_price about 70% of it and max_price about 105% (e.g. 350 and 525). Something for 70 is not
   "in the range of 500", and neither is something for 10,000.
-- "under": "تحت 8000", "أقل من", "مش أكتر من", "max": max_price only (a gift or need "under X" should still be
+- "under": "تحت 8000", "أقل من", "مش أكتر من", "max": max_price only, exactly that amount (never more) (a gift or need "under X" should still be
   worth that money: suggest things near the top of the range, not the cheapest junk).
 - "over": "فوق 3000", "أكتر من": min_price only. "between": "من 400 لـ 600": both.
 - "cheaper": the shopper wants cheaper than the results on screen ("أرخص من كده", "فيه أرخص؟"): max_price just
@@ -2120,6 +2121,13 @@ def settle_budget(plan: dict, said: str, shown_prices: list[float] | None = None
     Sets plan max_price / min_price / budget_ok and returns (min, max)."""
     lo, hi = _amount(plan.get("min_price")), _amount(plan.get("max_price"))
     kind = str(plan.get("budget_kind") or "").lower().strip()
+    w_lo, w_hi, phrases = latest_budget(said)
+    if phrases and kind != "cheaper" and not plan.get("budget_cleared"):
+        # the budget the shopper wrote, read the same way every time: "تحت 1500" is 1500 at most, never a band the
+        # planner made of it (live 2026-12-02: 1,545 shown for "تحت 1500"), "في حدود 30 ألف" the same band always
+        if (w_lo, w_hi) != (lo, hi):
+            log.info("agent: budget %s-%s as written (planner read %s-%s, %s)", w_lo, w_hi, lo, hi, kind or "-")
+        lo, hi, kind = w_lo, w_hi, ""
     earlier = (_amount(earlier[0]), _amount(earlier[1]))
     cheapest = min((p for p in (shown_prices or []) if _amount(p)), default=None)
     if kind == "cheaper" and cheapest:
@@ -2804,7 +2812,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # a budget and no exact model: our checked price pages in the budget, shown right away and kept for the answer
     shelf_all = await asyncio.to_thread(budget_shelf, plan, raw, minp, maxp)
     if shelf_all:
-        firsts = _shown_varied(_ordered(_label_other_models(shelf_all[:SHELF_MAX], raw)), plan)
+        firsts = _shown_varied(_ordered(_label_other_models(_keep_budget(shelf_all[:SHELF_MAX], minp, maxp)[0], raw)),
+                               plan)
         SHELF_SHOWN.set(None)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
@@ -2831,7 +2840,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     covered = {trust.domain(p.url) for p in stocked}
     judged: dict = {}
     quick = indexed or _shelf_firsts(stocked, raw, plan, minp, maxp)
-    fast = asyncio.create_task(_index_first(quick, options, raw, plan, judged)) if quick and VERIFY_PICKS else None
+    fast = asyncio.create_task(_index_first(quick, options, raw, plan, judged, minp, maxp)) if quick and VERIFY_PICKS else None
     # the big stores' own search pages, side by side with the web search: no LLM call, every product they sell
     # (not only the ones on our price list's category pages)
     direct = asyncio.create_task(_store_search(queries + web_queries)) if websearch.available() else None
@@ -3057,7 +3066,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if perfume_note and perfume_note not in (summary or ""):
         summary += perfume_note
     _flag_price_outliers(picks, typical)
+    picks, over = _keep_budget(picks, minp, maxp)
     picks = _shown_varied(_ordered(picks, options), plan)
+    if (line := _budget_line(picks)) and line not in (summary or ""):
+        summary = (summary or "") + line
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
@@ -3089,6 +3101,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "options": options,
         "max_price": maxp, "min_price": minp,
         "summary": summary,
+        "over_budget": over[:4],  # left out after their page showed a price over the budget (named on the page)
         "suggestions": follow_ups,
         "candidates_checked": pool_size,
         "sold_out_dropped": gone,
@@ -3262,6 +3275,7 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
     log.info("agent: %d first results from our price list in %.1fs", len(shown), time.monotonic() - t)
     if judged is not None:
         judged["sent"] = True  # the index-only preview (if still running) must not replace this
+    shown = _keep_budget(shown, minp, maxp)[0]
     if shown:
         firsts = _shown_varied(_ordered(_label_other_models(list(shown), raw), options), plan)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
@@ -3733,7 +3747,7 @@ async def recheck(payload: dict) -> dict:
     extra = {id(p): {k: v for k, v in r.items() if k not in names} for p, r in zip(picks, rows)}
     shown, unchecked, gone = await checked_only(picks, payload.get("options") or "")
     lo, hi = _amount(payload.get("min_price")), _amount(payload.get("max_price"))
-    shown = [p for p in shown if (hi is None or _paid(p) <= hi) and (lo is None or p.price >= lo)]  # price moved
+    shown, over = _keep_budget(shown, lo, hi)  # its price moved since
     asked = payload.get("query") or payload.get("request") or ""
     _label_other_models(shown, asked)  # (answers saved before)
     # a perfume's other line, edition or concentration goes from an answer saved before that check too
@@ -3743,7 +3757,7 @@ async def recheck(payload: dict) -> dict:
         summary += perfume_note
     return {**payload, "results": [extra[id(p)] | p.to_dict() for p in _ordered(shown, payload.get("options") or "")],
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
-            "count": len(shown), "summary": summary,
+            "count": len(shown), "summary": summary, "over_budget": over[:4] or payload.get("over_budget") or [],
             "sold_out_dropped": (payload.get("sold_out_dropped") or 0) + gone}
 
 
@@ -3939,13 +3953,15 @@ def _is_product(title: str, name: str) -> bool:
     return all(c in have for c in codes) and sum(w in have for w in words) >= max(1, round(len(words) * 0.7))
 
 
-async def _index_first(found: list[Product], options: str, raw: str, plan: dict, judged: dict) -> list[Product]:
+async def _index_first(found: list[Product], options: str, raw: str, plan: dict, judged: dict,
+                       minp=None, maxp=None) -> list[Product]:
     """The index's offers, checked on their own pages, sent to the shopper right away (before any judge). The judge
     still sees them with the rest: the next answer replaces these if it drops one."""
     t = time.monotonic()
     shown, _, _ = await checked_only([Product(**{f.name: getattr(p, f.name) for f in fields(p)}) for p in found],
                                      options, quick=True)
     TIMES["index_first"] = round(time.monotonic() - t, 1)
+    shown = _keep_budget(shown, minp, maxp)[0]  # the price on its page just now must be in the budget
     log.info("agent: %d of %d index offers checked in %.1fs", len(shown), len(found), time.monotonic() - t)
     if shown and not judged.get("sent"):
         firsts = _shown_varied(_ordered(_label_other_models(list(shown), raw), options), plan)
@@ -4296,6 +4312,34 @@ def describes(word: str) -> bool:
     return w in _DESCRIBING or bool(re.fullmatch(r"[\u0600-\u06ff]{3,}(?:ته|تها|تهم)", w))
 
 
+def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]]:
+    """The last word on the budget, with each offer's price as its page showed it just now (a price moves between
+    our list or the search and the check: live 2026-12-02, 1,499 became 1,545 and was shown for "تحت 1500"). Over the
+    top of the range: left out, and named in the answer. In range but over the amount of "في حدود X": kept and marked
+    "a bit over your budget". Cheaper than the range after the check: kept (a price that fell is good news).
+    Returns (kept, names of the ones left out)."""
+    hi, lo = _amount(hi), _amount(lo)
+    said = around_amount(lo, hi)
+    kept, over = [], []
+    for p in picks:
+        if hi is not None and _paid(p) > hi:
+            over.append(p.title[:60])
+            continue
+        p.above_budget = said if said and _paid(p) > said else None
+        kept.append(p)
+    return kept, over
+
+
+def _budget_line(picks: list[Product]) -> str:
+    """One line on the offers marked "a bit over your budget", so the list doesn't read as all inside it."""
+    said = next((p.above_budget for p in picks if p.above_budget), None)
+    if not said:
+        return ""
+    n = sum(1 for p in picks if p.above_budget)
+    return (f" {'واحد منهم' if n == 1 else f'{n} منهم'} سعره فوق الـ {said:,.0f} ج.م بحاجة بسيطة، ومتعلم عليه "
+            f"\"أغلى شوية من ميزانيتك\".")
+
+
 def _budget_text(lo: float | None, hi: float | None) -> str:
     """The budget in the shopper's words, for the answer: "من 10,500 لـ 17,250 ج.م"."""
     if lo and hi:
@@ -4343,8 +4387,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
                  and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX]
     shown, unchecked, gone = await checked_only(picks, quick=True) if picks else ([], [], 0)
     # the price on its page just now, not the one in our list, must be in the budget
-    over = [p for p in shown if not fits(p)]
-    shown = [p for p in shown if fits(p)]
+    shown, over = _keep_budget([p for p in shown if not (lo and _paid(p) < lo)], lo, hi)
     for p in shown:
         p.unconfirmed = True  # no model compared them to the request: "check the model"
     # a budget and no exact model: our checked price pages in the budget too, so the answer is never empty or thin
@@ -4358,7 +4401,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         have_urls = {p.url for p in shown}
         on_pages = [p for p in await asyncio.to_thread(budget_shelf, {"product": want, "need_based": True}, raw, lo,
                                                        hi) if p.url not in have_urls][:SHELF_MAX - len(shown)]
-        shown = shown + on_pages
+        shown = _keep_budget(shown + on_pages, lo, hi)[0]
     # how many offers each step kept, for the live check: where a request with no model ends with too few
     funnel = {"understood": eng, "price_list": len(shelf), "store_search": len(found), "store_fitting": len(fitting),
               "matched": len(picks), "checked": len(shown), "sold_out": gone, "budget": [lo, hi],
@@ -4394,7 +4437,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     return {
         "mode": "rules", "source": "catalog", "outage": True, "deals_link": True, "timings": dict(TIMES),
         "understood": note, "request": raw, "suggested_products": [], "queries": [request], "requirements": [],
-        "max_price": hi, "min_price": lo, "summary": summary, "candidates_checked": len(picks),
+        "max_price": hi, "min_price": lo, "summary": summary + _budget_line(shown), "over_budget": over[:4],
+        "candidates_checked": len(picks),
         "sold_out_dropped": gone, "results": [p.to_dict() for p in _ordered(shown, "")], "unchecked": unchecked,
         "store_errors": errors or {}, "no_llm_funnel": funnel,
     }

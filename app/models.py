@@ -32,6 +32,8 @@ class Product:
     option: Optional[str] = None  # the option the shopper asked for and the price is for, e.g. "مقاس 46"
     option_ok: Optional[bool] = None  # True = its page says that option is in stock; None = the page doesn't say
     checked_at: Optional[float] = None  # when its own page last showed this price (unix time), shown as "checked X ago"
+    above_budget: Optional[float] = None  # "في حدود X" and this costs a bit more than X: X, shown as "a bit over your
+    # budget" (never for "تحت X": nothing over X is shown then)
     variant: Optional[str] = None  # what makes this offer differ from others of the same name, shown on its card,
     # e.g. a perfume's concentration "EDT" / "EDP" when the results mix them
 

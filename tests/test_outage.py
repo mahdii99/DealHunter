@@ -128,9 +128,9 @@ def test_no_model_never_shows_another_kind_or_a_brand_inside_a_model_code():
 def test_budget_read_with_no_model():
     """The shopper's budget as they write it, never a model number: "في حدود 15 ألف" is about 15,000 EGP."""
     from app.query import budget_in, parse_query, without_budget
-    assert budget_in("موبايل كاميرته حلوة في حدود 15 ألف")[:2] == (10500, 17250)
-    assert budget_in("موبايل 15k")[:2] == (10500, 17250)
-    assert budget_in("لابتوب ب 30 الف")[:2] == (21000, 34500)
+    assert budget_in("موبايل كاميرته حلوة في حدود 15 ألف")[:2] == (10500, 15750)
+    assert budget_in("موبايل 15k")[:2] == (10500, 15750)
+    assert budget_in("لابتوب ب 30 الف")[:2] == (21000, 31500)
     assert budget_in("غسالة من 9 لـ 12 ألف")[:2] == (9000, 12000)
     assert budget_in("تلاجة تحت 20000")[:2] == (None, 20000)
     assert budget_in("شاشة 55 بوصة فوق 10 الاف")[:2] == (10000, None)
@@ -170,7 +170,7 @@ def test_every_model_resting_keeps_to_the_budget(monkeypatch):
     raw = "موبايل كاميرته حلوة في حدود 15 ألف"
     out = asyncio.run(agent._outage_answer(raw, agent.plain_request([agent._without_budget(raw)]), None, ""))
     assert [r["price"] for r in out["results"]] == [12500]
-    assert (out["min_price"], out["max_price"]) == (10500, 17250)
+    assert (out["min_price"], out["max_price"]) == (10500, 15750)
     assert "10,500" in out["summary"] and "كاميرته حلوة" in out["summary"]
     assert out["no_llm_funnel"]["out_of_budget"] == 1
 
