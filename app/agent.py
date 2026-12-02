@@ -1407,7 +1407,7 @@ def _note_unreadable(domains: set[str], worked: set[str]) -> None:
 
 
 PAGE_REUSE_SECONDS = 90       # a store page opened this recently (in this search) is used again, not opened again
-PAGE_REUSE_CHARS = 5_000_000  # all pages kept for that together (memory: the free server has 512 MB)
+PAGE_REUSE_CHARS = 2_000_000  # all pages kept for that together (memory: the free server has 512 MB)
 _PAGES_KEPT: "OrderedDict[str, tuple[float, list[Product], str]]" = OrderedDict()
 _PAGES_OPENING: dict[tuple[int, str], asyncio.Task] = {}
 
@@ -1422,7 +1422,7 @@ def _kept_page(url: str) -> tuple[list[Product], str] | None:
 def _keep_page(url: str, products: list[Product], html: str) -> None:
     now = time.monotonic()
     _PAGES_KEPT.pop(url, None)
-    _PAGES_KEPT[url] = (now, copy.deepcopy(products), html)
+    _PAGES_KEPT[url] = (now, products, html)  # (the opening's own result: every caller gets a copy of it)
     size = sum(len(h) for _, _, h in _PAGES_KEPT.values())
     while _PAGES_KEPT and (size > PAGE_REUSE_CHARS or now - next(iter(_PAGES_KEPT.values()))[0] > PAGE_REUSE_SECONDS):
         _, (_, _, h) = _PAGES_KEPT.popitem(last=False)

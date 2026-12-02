@@ -559,6 +559,9 @@ async def chat_stream(turn: ChatTurn, request: Request):
             queue.put_nowait({"type": "done", "data": d})
             # on its own: the stream ends right after "done" and cancels this task, which would lose the count
             _later(_track_turn(request, turn.messages[-1].text, d))
+            # a search parses many big store pages: what it freed goes back to the system, so the next search or
+            # background job doesn't start from this one's peak on the 512 MB server
+            _later(asyncio.to_thread(give_back_memory))
         except HTTPException as e:
             queue.put_nowait({"type": "error", "status": e.status_code})
         except Exception as e:  # the page shows a friendly error; the details are in the server log and /admin
@@ -729,6 +732,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     d["page_reads"] = agent.page_reads()
     d["web_searches"] = websearch.usage()  # this turn's web searches per service (the live check prints them)
     d["llm_pages"] = agent.llm_pages()  # (the live check shows which store pages still needed an LLM read)
+    d["server"] = server_state()  # the live check prints it: a restart (memory, health check) shows as a small uptime
     if user:
         await asyncio.to_thread(_personalize, d, user)
     return d
@@ -2441,6 +2445,23 @@ few dozen pages per store per day).</li><li>It never signs in, never adds to car
 def _page_title(html: str) -> str:
     m = re.search(r"<title[^<>]*>(.*?)</title>", html, re.S | re.I)
     return " ".join(m.group(1).split())[:60] if m else "-"
+
+
+_STARTED = time.monotonic()
+
+
+def server_state() -> dict:
+    """This server's memory (MB in use now, and its peak) and how long it has run: the live check prints it, so a
+    search that ran the free 512 MB server out of memory, or a restart, can be seen without Render's logs."""
+    state = {"up_s": round(time.monotonic() - _STARTED)}
+    try:
+        with open("/proc/self/status") as f:
+            for row in f:
+                if row.startswith(("VmRSS:", "VmHWM:")):
+                    state["rss_mb" if row.startswith("VmRSS") else "peak_mb"] = round(int(row.split()[1]) / 1024)
+    except OSError:  # not Linux
+        pass
+    return state
 
 
 @app.api_route("/health", methods=["GET", "HEAD"])  # uptime monitors (UptimeRobot) ask with HEAD

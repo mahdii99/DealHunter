@@ -104,3 +104,10 @@ def test_a_slow_web_search_does_not_hold_back_the_planner(monkeypatch):
     t = time.monotonic()
     assert asyncio.run(agent.shopper_hits("ريلمي 12 برو")) == []
     assert time.monotonic() - t < 0.5
+
+
+def test_answers_say_the_servers_memory_and_uptime():
+    """The live check prints it: a search that runs the 512 MB server out of memory shows as a restart."""
+    from app import main
+    state = main.server_state()
+    assert state["up_s"] >= 0 and state.get("rss_mb", 1) > 0
