@@ -2867,6 +2867,13 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None if was_empty else more
     else:
         _drop(shelf_ranked)
+    if not picks:  # the model they named is nowhere: the same brand's other models, marked as alternatives
+        try:
+            picks = await _other_models_instead(raw, plan.get("request") or raw, minp, maxp, options)
+        except Exception as e:  # never costs the answer
+            log.warning("agent: other models failed: %s: %s", type(e).__name__, e)
+        if picks:
+            summary = _honest_summary("", picks)
     _label_other_models(picks, raw)
     picks, perfume_note = _perfume_line_up(picks, raw, plan)
     if perfume_note and perfume_note not in (summary or ""):
@@ -2924,6 +2931,27 @@ Pick the {n} that best give what the shopper asked for (camera, battery, screen,
 knowledge of these models, best first. Never mention prices.
 Reply JSON: {{"order": [numbers of the products, best first], "why": {{"number": "one short Egyptian Arabic line on
 what it gives this shopper"}}}}"""
+
+
+OTHER_MODELS_MAX = 6  # other models offered when the one named is nowhere
+
+
+async def _other_models_instead(raw: str, request: str, minp, maxp, options: str = "") -> list[Product]:
+    """The shopper named a model code ("Galaxy A15") and no store had it at a price we could check: our price list's
+    other models of the same brand and kind ("A16", "A07"), each opened on its page just now, marked as alternatives.
+    An empty answer leaves the shopper with nothing (live 2026-12-02: 16 products checked, 0 shown, no alternative).
+    Only for a model code with a letter: any other request has nothing to fall back on here."""
+    eng = english_words(_without_budget(request))
+    if not eng or not other_variant("", eng, codes_only=True):  # no model code named
+        return []
+    fits = lambda p: (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)  # noqa: E731
+    near = [p for p in await asyncio.to_thread(_shelf_offers, raw, request, False)
+            if other_variant(p.title, eng, codes_only=True) and why_not(p.title, eng, model=False) is None and fits(p)]
+    if not near:
+        return []
+    _progress("الموديل ده مش لاقيينه بسعر مؤكد، فبتأكد من أسعار أقرب موديلات ليه من نفس الماركة...")
+    shown, _, _ = await checked_only(near[:OUTAGE_MAX], options, quick=True)
+    return [_mark_other_model(p) for p in shown if fits(p)][:OTHER_MODELS_MAX]
 
 
 def _found_suggestions(plan: dict, picks: list[Product]) -> list[str]:
