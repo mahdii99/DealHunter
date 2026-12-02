@@ -1077,9 +1077,37 @@ async def admin_stats(request: Request, days: int = Query(7, ge=1, le=db.EVENTS_
         stats["search_limits"] = await asyncio.to_thread(websearch.quota_report, live)
     except Exception:
         log.exception("admin: search use failed")
+    try:  # when each scheduled job last ran, and which are late
+        stats["jobs"] = await asyncio.to_thread(job_freshness)
+    except Exception:
+        log.exception("admin: scheduled jobs failed")
     for row in stats.get("stores", []):  # which stores can pay us for these clicks (AFFILIATE_TAGS)
         row["affiliate"] = affiliate.store_has_code(row.get("store") or "")
     return JSONResponse(stats, headers=NO_INDEX)
+
+
+# A scheduled job is late once its last run is this many hours old: its schedule plus the delay GitHub often adds
+# (runs started up to ~8 h late, live 2026-12-01). Late jobs show in red on /admin.
+JOBS_LATE_HOURS = {"prices": 20, "deals": 2 * deals.REFRESH_HOURS, "pages": pages.SHOW_HOURS, "watches": 14}
+
+
+def job_freshness(now: float | None = None) -> list[dict]:
+    """The owner's /admin page: when the price list, the deals list, the product pages and the followed prices were
+    last updated, and whether that's later than it should be."""
+    now = now or time.time()
+    mk = market.current().code
+    runs = db.last_job_runs(mk)
+    saved = db.cached_search(db.cache_key(deals.KEY, mk), 365 * 86400) or {}
+    runs["deals"] = saved.get("checked_at")
+    out = []
+    for job in ("prices", "deals", "pages", "watches"):
+        at = runs.get(job)
+        if job == "watches" and not at:
+            continue  # nobody follows a price yet
+        late = JOBS_LATE_HOURS[job]
+        out.append({"job": job, "last": at, "late_after_hours": late,
+                    "late": not at or now - at > late * 3600})
+    return out
 
 
 class CouponIn(BaseModel):
