@@ -2097,13 +2097,16 @@ def _deals_html(got: dict, site: str) -> str:
         dom = coupons.domain_of(d["url"])
         stores[dom] = coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]
         cats[d["category"]] = deals.category_name(d["category"])
-        why = ("أرخص سعر ليه في 30 يوم" if d["kind"] == "drop" else
+        ours = d.get("was_from") == "ours"  # the store shows no "before" price: ours isn't crossed out as if it were
+        why = (f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)" if ours else
+               "أرخص سعر ليه في 30 يوم" if d["kind"] == "drop" else
                "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else "خصم المتجر نفسه")
         save = max(0, d["was"] - d["price"])
         checked = (f'<span class="chk" data-ago="{d["checked_at"]:.0f}"></span>' if d.get("checked_at") else "")
         img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"))
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
+        strike = "" if ours else f"<s>{_money(d['was'])}</s>"
         fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
@@ -2111,7 +2114,8 @@ def _deals_html(got: dict, site: str) -> str:
                 f'📈 تاريخ السعر</button>')
         # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
         words = " ".join(d["title"].split()[:5])
-        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} بدل {_money(d["was"])} (-{d["pct"]}%) في {stores[dom]}\n'
+        was_said = f'أقل سعر ليه في 30 يوم ({_money(d["was"])})' if ours else f'بدل {_money(d["was"])}'
+        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said} (-{d["pct"]}%) في {stores[dom]}\n'
                f'{site}/deals?q={quote(words)}')
         hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/?text={quote(msg)}" target="_blank" '
                 f'rel="noopener" aria-label="ابعته لحد على واتساب" title="ابعته على واتساب">{WA_ICON}</a></div>')
@@ -2125,7 +2129,7 @@ def _deals_html(got: dict, site: str) -> str:
             f'<b class="pct">-{d["pct"]}%</b>{"<b class=nw>📉 نزل النهارده</b>" if fresh else ""}'
             f'<span class="ok">✓ السعر متأكد منه</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
-            f'<span class="p">{_money(d["price"])}</span><s>{_money(d["was"])}</s>'
+            f'<span class="p">{_money(d["price"])}</span>{strike}'
             f'{f"<span class=save>توفّر {_money(save)}</span>" if save >= 1 else ""}'
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
@@ -2186,9 +2190,13 @@ def _coupons_html(rows: list[dict], site: str) -> str:
             'التسويق الرسمية بتاعته، عشان كل كود تلاقيه يكون شغال فعلاً. بص على <a href="/deals">عروض النهارده</a>.</p>')
     note = ('<p class="when">كل كود هنا جاي من المتجر نفسه أو من شبكة التسويق الرسمية بتاعته (مكتوب تحت كل كود). '
             'المتجر ممكن يوقف الكود قبل ميعاده أو يحط له شروط، فاقرا الشروط في صفحة الدفع.</p>' if cards else "")
-    return (_shell("coupons", site).replace("{TITLE}", "أكواد خصم شغالة لنون وأمازون وجوميا | Easy Found")
-            .replace("{DESC}", "أكواد خصم وكوبونات من المتاجر نفسها أو شبكاتها الرسمية: نون وأمازون مصر وجوميا وغيرهم. "
-                               "مفيش كود منتهي.")
+    # the title names only the stores the page really has codes for (it promised noon/Amazon/Jumia with one Kimo code)
+    names = [v for _, v in sorted(stores.items(), key=lambda x: x[1])][:4]
+    where = (" و".join(["، ".join(names[:-1]), names[-1]]) if len(names) > 1 else names[0]) if names else ""
+    return (_shell("coupons", site).replace("{TITLE}", (f"أكواد خصم شغالة من {where}" if where else
+                                                        "أكواد خصم من المتاجر نفسها") + " | Easy Found")
+            .replace("{DESC}", (f"أكواد خصم من {where}: " if where else "أكواد خصم ") +
+                     "جاية من المتجر نفسه أو شبكته الرسمية بس، ومفيش كود منتهي.")
             .replace("{H1}", "أكواد الخصم")
             .replace("{LEAD}", "انسخ الكود وافتح المتجر، وحطه في صفحة الدفع.")
             .replace("{BODY}", note + _chips("store", "المتجر", sorted(stores.items(), key=lambda x: x[1])) + body))

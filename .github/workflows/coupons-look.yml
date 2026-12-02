@@ -1,0 +1,31 @@
+# Temporary: reads codes from a few Jumia product pages (removed before merge).
+name: coupons look
+on:
+  push:
+    branches: [fix/coupons-deals-strike]
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13"}
+      - run: pip install -q -r requirements.txt
+      - run: |
+          python - <<'PY'
+          import re, httpx
+          from app import coupons
+          from app.catalog import BOT_HEADERS
+          c = httpx.Client(headers=BOT_HEADERS, follow_redirects=True, timeout=30)
+          urls = []
+          for cat in ("air-conditioning", "home-office-appliances", "mobile-phones", "televisions"):
+              r = c.get(f"https://www.jumia.com.eg/{cat}/")
+              print(cat, r.status_code)
+              urls += list(dict.fromkeys(re.findall(r'href="(/[a-z0-9-]+-\d+\.html)"', r.text)))[:4]
+          for u in urls:
+              r = c.get("https://www.jumia.com.eg" + u)
+              got = coupons.codes_on_page(r.text, str(r.url))
+              hint = [r.text[max(0, m.start()-150):m.end()+200] for m in re.finditer(r"(?i)use code", r.text)][:2]
+              print(r.status_code, u[:60], [(g["code"], g["title"]) for g in got])
+              for h in hint: print("    raw:", re.sub(r"\s+", " ", h))
+          PY

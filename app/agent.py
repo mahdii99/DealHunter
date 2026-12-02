@@ -25,7 +25,7 @@ import httpx
 
 from . import buybox, pricemodel
 from . import cards as cards_mod
-from . import catalog, db, fetchers, llm, market, noon_index, recipes, trust, websearch
+from . import catalog, coupons, db, fetchers, llm, market, noon_index, recipes, trust, websearch
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
@@ -2795,6 +2795,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                     retry.append(p)
                     continue
                 products, html = res
+                coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
                 pid = _page_id(p.url)
                 by_link = [q for q in products if _page_id(q.url) == pid]
                 same = by_link or (products if len(products) == 1 else [])

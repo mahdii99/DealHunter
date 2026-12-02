@@ -154,3 +154,20 @@ def test_store_codes_are_replaced_each_run_and_shown_with_their_source(monkeypat
     assert [c["code"] for c in shown] == ["FIRST"] and "موقع المتجر نفسه" in shown[0]["from"]
     assert shown[0]["store_name"] == "كيمو ستور"
     assert "FIRST" in TestClient(main.app).get("/coupons").text
+
+
+def test_codes_printed_on_product_pages_are_noted_and_kept_a_day(monkeypatch):
+    coupons._NOTED.clear()
+    page = ('<div>Promotions</div><div>EGP 19,599</div><p>Use code: OHJBF : Get EGP 30 OFF on all Home items</p>'
+            '<p>Free delivery on Jumia Express items</p>')
+    coupons.note_page(page, "https://www.jumia.com.eg/midea-ac.html")
+    coupons.note_page("<p>no codes here</p>", "https://www.jumia.com.eg/other.html")
+    assert coupons.save_noted() == {"jumia.com.eg": 1}
+    shown = coupons.current()
+    assert [(c["code"], c["title"], c["store_name"]) for c in shown] == [("OHJBF", "Get EGP 30 OFF on all Home items", "جوميا")]
+    assert "صفحات منتجات المتجر" in shown[0]["from"]
+    coupons.note_page(page.replace("OHJBF", "NEW20"), "https://www.jumia.com.eg/fan.html")
+    coupons.save_noted()  # the next run's code joins; yesterday's stays until it's a day and a bit old
+    assert {c["code"] for c in coupons.current()} == {"OHJBF", "NEW20"}
+    html = TestClient(main.app).get("/coupons").text
+    assert "أكواد خصم شغالة من جوميا" in html and "نون وأمازون" not in html
