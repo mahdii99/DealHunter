@@ -352,8 +352,8 @@ def test_the_web_offers_are_judged_while_the_first_offers_are_still_checked(monk
         return out
 
     async def check(picks, options="", quick=False, **kw):
-        if quick:  # the first round's page checks: done only after the web offers were judged
-            seen["waited"] = await asyncio.wait_for(judged_web.wait(), 5)
+        if not any("2b.com.eg" in p.url for p in picks):  # the first round's page checks: done only after the web
+            seen["waited"] = await asyncio.wait_for(judged_web.wait(), 5)  # offers were judged
         return await real_check(picks, options, quick=quick, **kw)
     monkeypatch.setattr(llm, "ask_json", ask)
     monkeypatch.setattr(agent, "checked_only", check)
