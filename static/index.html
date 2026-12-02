@@ -773,6 +773,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
           ${p.old_price && p.old_price > p.price ? `<span class="save">${L(`وفّر ${fmt(p.old_price - p.price)}`, `Save ${fmt(p.old_price - p.price)}`)}${p.discount_pct ? ` · ${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}` : ''}</span>` : ''}
           ${p.checked_at ? `<span class="chk">✓ ${L('اتشيّك', 'Checked')} ${ago(p.checked_at * 1000)}</span>` : ''}
           ${histLine(p)}
+          ${p.other_sellers_from ? `<span class="coupon" title="${L('مكتوب في نفس صفحة المنتج: بياعين تانيين على نفس المتجر بيبيعوه أرخص', 'Shown on the same product page: other sellers on this store sell it for less')}">${L(`بياعين تانيين على نفس الصفحة من ${fmt(p.other_sellers_from)}`, `Other sellers on this page from ${fmt(p.other_sellers_from)}`)}</span>` : ''}
           ${p.coupon_price ? `<span class="coupon">${L(`${fmt(p.coupon_price)} بعد كوبون ${fmt(p.price - p.coupon_price)} عند الدفع`, `${fmt(p.coupon_price)} after a ${fmt(p.price - p.coupon_price)} coupon at checkout`)}</span>` : ''}
           <span class="badges">
             <span class="badge store">${esc(p.store)}</span>
@@ -947,7 +948,7 @@ function lastResults() {  // the results on screen now, so a question about them
   const d = [...shown].reverse().find(x => x.action === 'search' && x.results && x.results.length);
   return d ? d.results.slice(0, 12).map(p => ({title: p.title, price: p.price, old_price: p.old_price ?? null, discount_pct: p.discount_pct ?? null,
     store: p.store || '', trusted: !!p.trusted, trust_score: p.trust_score ?? null, verified: p.verified ?? null, condition: p.condition || null,
-    unconfirmed: !!p.unconfirmed, option: p.option || null, option_ok: p.option_ok ?? null, variant: p.variant || null, lowest_seen: p.lowest_seen ?? null, previous_price: p.previous_price ?? null, note: p.note || null,
+    unconfirmed: !!p.unconfirmed, option: p.option || null, option_ok: p.option_ok ?? null, variant: p.variant || null, other_sellers_from: p.other_sellers_from ?? null, lowest_seen: p.lowest_seen ?? null, previous_price: p.previous_price ?? null, note: p.note || null,
     real_discount: p.price_verdict ? p.price_verdict.kind : null})) : [];
 }
 // the search running now: what the shopper writes meanwhile is added to it (steer), like telling a salesperson

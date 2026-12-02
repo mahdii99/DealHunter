@@ -2597,3 +2597,27 @@ def test_a_narrower_kind_not_asked_for_is_labelled_and_shown_after_the_plain_one
     face = Product("Jumia", "CeraVe Moisturising Cream 177ml", 650, "https://www.jumia.com.eg/c.html")
     shown = agent._ordered(agent._label_other_models([hand, face], "كريم مرطب سيرافي"))
     assert [p.url for p in shown] == [face.url, hand.url] and hand.variant == "كريم إيدين" and face.variant is None
+
+
+BTECH_OTHER_SELLERS = (
+    '<html><head><title>HONOR X5c Plus</title></head><body><h1>HONOR X5c Plus 128GB Ocean Cyan</h1>'
+    '<span>8,999<!-- --> <!-- -->LE</span><span>Sold by</span><span>VOOC</span>'
+    '<button><div><span>Prices from other sellers</span></div><div class="min-w-0"><span class="flex">'
+    '<span class="typo">From</span><span class="hl">8,600<!-- --> <!-- -->LE</span><img alt="" src="/c.svg"/>'
+    '</span></div></button><section><h2>Specifications</h2></section>'
+    '<script>self.__next_f.push([1,"{\\"marketplace_other_offers_body\\":\\"Prices from other sellers 5\\"}"])</script>'
+    '</body></html>')
+
+
+def test_a_lower_price_of_other_sellers_on_the_same_page_is_named_not_shown_as_the_price():
+    from app import agent, extract
+    from app.models import Product
+    assert extract.other_sellers_from(BTECH_OTHER_SELLERS) == 8600
+    assert extract.other_sellers_from("<p>Prices from other sellers</p><p>Specifications 5260 mAh</p>") is None
+    assert extract.other_sellers_from("<p>عروض بائعين آخرين تبدأ من 1,270 ج.م</p>") == 1270
+    p = Product("B.TECH", "HONOR X5c Plus 128GB", 8999, "https://btech.com/en/p/x?offering_id=1")
+    agent._note_other_sellers(p, BTECH_OTHER_SELLERS)
+    assert p.other_sellers_from == 8600 and p.price == 8999
+    q = Product("B.TECH", "Anker R50i", 832, "https://btech.com/en/p/y")  # others dearer (From 999): nothing to say
+    agent._note_other_sellers(q, BTECH_OTHER_SELLERS.replace("8,600", "999"))
+    assert q.other_sellers_from is None

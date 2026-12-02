@@ -37,6 +37,8 @@ class Product:
     fit_rank: Optional[int] = None  # for a need, a gift or a set: the judge's place for it, best fit for this shopper
     # first (the list then shows best fit first, with a "cheapest" sort on the page), else None (cheapest first)
     kind: Optional[str] = None  # the kind of product the judge says it is ("necktie"): a set's kinds take turns
+    other_sellers_from: Optional[float] = None  # the page itself shows other sellers of this product from this lower
+    # price ("Prices from other sellers From 8,600 LE"): named on the card, never shown as this offer's price
     variant: Optional[str] = None  # what makes this offer differ from others of the same name, shown on its card,
     # e.g. a perfume's concentration "EDT" / "EDP" when the results mix them
 

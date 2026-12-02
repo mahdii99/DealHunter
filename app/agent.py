@@ -3510,6 +3510,16 @@ INDEX_NOTE = "دي أول عروض لقيناها في فهرس الأسعار �
 MORE_NOTE = "دي العروض اللي اتأكدنا من سعرها لحد دلوقتي، ولسه بتأكد من الباقي..."
 
 
+def _note_other_sellers(p: Product, html: str) -> None:
+    """The page names a lower price of this product from other sellers on it (live 2026-12-02: B.TECH's "Prices
+    from other sellers From 8,600 LE" next to an 8,999 buy box): kept for its card, never as this offer's price."""
+    try:
+        low = extract_mod.other_sellers_from(html)
+    except Exception:  # never let it cost the page check
+        low = None
+    p.other_sellers_from = low if low and low < _paid(p) - 1 and low > _paid(p) * 0.5 else None
+
+
 def _hand(future: asyncio.Future | None, value) -> None:
     """Gives a waiting step its value once (later calls do nothing)."""
     if future is not None and not future.done():
@@ -3727,6 +3737,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 # the page's own data says this price for this product (a single product on the page must
                 # also show it: it may be the page's main item or something else)
                 p.verified = abs(q.price - p.price) < 1 and (bool(by_link) or shows(_shown_numbers(html), p.price))
+                _note_other_sellers(p, html)
                 if options and p.verified and q.in_stock is True and _size_option_shown(options, q.title, html):
                     # the shopper's option is a size (256 GB, 55 inch, 10 kg) that this page's own product is: its
                     # name says so and the page has no choices of its own, so its in-stock price is that option's
