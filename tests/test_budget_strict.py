@@ -55,7 +55,7 @@ def test_outage_answer_marks_a_bit_over(monkeypatch):
     db.save_understood([(u, json.dumps({"kind": "phone"}), "موبايل") for u in (
         "https://www.jumia.com.eg/redmi-note-14.html", "https://www.amazon.eg/dp/B0A56A56A5")])
 
-    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True, **kw):
         for p in picks:
             p.verified = True
         return picks, [], 0
@@ -71,7 +71,7 @@ def test_outage_answer_marks_a_bit_over(monkeypatch):
 
 
 def test_saved_answer_rechecked_drops_a_price_that_went_over(monkeypatch):
-    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True, **kw):
         for p in picks:
             p.verified = True
             p.price = 1545 if "NC" in p.title else p.price
@@ -95,7 +95,7 @@ def test_search_answer_keeps_to_the_budget_after_each_page_check(monkeypatch):
     async def fake_ask(prompt, **kw):
         return {"matches": [{"id": i, "sure": True} for i in range(prompt.count("| Anker"))], "summary": "s"}
 
-    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True, **kw):
         for p in picks:
             p.verified = True
             p.price = 1545 if "NC" in p.title else p.price
