@@ -3792,3 +3792,56 @@ async def probe_pages(urls: list[str]) -> dict:
     async with httpx.AsyncClient() as client:
         rows = await asyncio.gather(*(one(client, u) for u in urls))
     return {"pages": list(rows)}
+
+
+async def probe_load(n: int = 12, together: bool = True) -> dict:
+    """For the store pages check: open `n` recent Amazon and Jumia product pages from our price list the way a search
+    does (all at once, or one by one), timing each one's download, text decoding and reading, and how late the
+    server's event loop ran meanwhile (a slow free CPU shows as lag). Nothing is saved."""
+    since = time.time() - 3 * 86400
+    rows = await asyncio.to_thread(_db_safe, db.catalog_since, market.current().code, since)
+    by_store: dict[str, list[str]] = {}
+    for r in rows or []:
+        u = r.get("url") or ""
+        d = trust.domain(u)
+        if d in ("amazon.eg", "jumia.com.eg") and _page_id(u):
+            by_store.setdefault(d, []).append(u)
+    urls = [u for pair in zip(*(v[-n:] for v in by_store.values())) for u in pair][:n]
+    lag = [0.0]
+    stop = asyncio.Event()
+
+    async def watch():
+        while not stop.is_set():
+            t = time.monotonic()
+            await asyncio.sleep(0.1)
+            lag[0] = max(lag[0], time.monotonic() - t - 0.1)
+
+    async def one(client, sem, url):
+        row: dict = {"url": url}
+        t0 = time.monotonic()
+        try:
+            async with sem:
+                t1 = time.monotonic()
+                r = await asyncio.wait_for(_get_page(client, url, _host(url), 30), timeout=30)
+            row.update(wait=round(t1 - t0, 1), download=round(time.monotonic() - t1, 1), status=r.status_code,
+                       bytes=len(r.content), charset_header="charset" in r.headers.get("content-type", "").lower())
+            t2 = time.monotonic()
+            await asyncio.to_thread(lambda: r.text)
+            row["decode"] = round(time.monotonic() - t2, 2)
+            t3 = time.monotonic()
+            products, _ = await asyncio.to_thread(_parse_page, url, r)
+            row.update(read=round(time.monotonic() - t3, 2), products=len(products))
+        except Exception as e:
+            row["error"] = type(e).__name__
+        row["total"] = round(time.monotonic() - t0, 1)
+        return row
+
+    watcher = asyncio.create_task(watch())
+    t = time.monotonic()
+    async with httpx.AsyncClient() as client:
+        sem = asyncio.Semaphore(MAX_PAGES if together else 1)
+        out = await asyncio.gather(*(one(client, sem, u) for u in urls))
+    stop.set()
+    await watcher
+    return {"pages": list(out), "together": together, "seconds": round(time.monotonic() - t, 1),
+            "max_loop_lag": round(lag[0], 2), "found": {d: len(v) for d, v in by_store.items()}}

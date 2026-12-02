@@ -3,6 +3,8 @@
 #   SITE_URL     e.g. https://dealhunter-opk9.onrender.com
 #   CRON_SECRET  the same value as CRON_SECRET on the server
 name: check followed prices
+# GitHub often skips or delays scheduled runs (some days this ran once), so price-pages.yml and scrape-prices.yml
+# call the same check at the end of their runs too: the server opens only the pages not checked for ~5 hours.
 on:
   schedule:
     - cron: "17 */6 * * *"   # every 6 hours
