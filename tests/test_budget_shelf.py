@@ -115,3 +115,43 @@ def test_a_search_with_a_budget_never_ends_empty_while_the_price_pages_have_some
     assert sorted(r["price"] for r in out["results"]) == [10599, 11999, 12499, 13999]
     assert "صفحات الأسعار" in out["summary"] and not out["more_stores"]
     assert shown and len(shown[0]["results"]) == 4  # on screen right away, before the web search
+
+
+def test_offers_already_shown_stay_in_a_thinner_final_answer(monkeypatch):
+    """Live 2026-12-02: phones from our index were shown (checked on their pages), then the final answer had none.
+    Offers the judge didn't turn down stay; ones it turned down go."""
+    import json as _json
+    from app import websearch
+    rows = [{"url": f"https://www.jumia.com.eg/phone-{i}.html", "store": "Jumia", "title": t, "price": pr}
+            for i, (t, pr) in enumerate([("Samsung Galaxy A37 256GB 8GB", 24399), ("Honor X9d 256GB", 22988)])]
+    db.save_catalog(rows, "EG", "phones")
+    db.save_understood([(r["url"], _json.dumps({"kind": "smartphone", "brand": r["title"].split()[0]}), "موبايل")
+                        for r in rows])
+
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True, **kw):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+
+    async def nothing_found(queries, seed=None, famous=None, want="", named=None):
+        return [], {}
+
+    async def judged(products, plan, raw, minp, maxp, codes, web_queries, vkey, known=None, **kw):
+        refused = [p for p in products if "Honor" in p.title]
+        return refused, [], "", None, []  # the judge turned the Honor down and didn't see the Samsung
+
+    async def no_widen(*a, **kw):
+        return [], [], 0, 0
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(agent, "_web_find", nothing_found)
+    monkeypatch.setattr(agent, "_judge", judged)
+    monkeypatch.setattr(agent, "_widen", no_widen)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    plan = {"action": "recommend", "request": "موبايل حلو للالعاب في حدود 25 الف", "simple": True, "need_based": True,
+            "product": {"kind": "smartphone"}, "min_price": 17500, "max_price": 28750, "budget_ok": True,
+            "suggested_products": ["Xiaomi Redmi Note 13 Pro (108MP)"], "web_queries": ["موبايل للالعاب"]}
+    out = asyncio.run(agent.run("موبايل حلو للالعاب في حدود 25 الف", plan=plan))
+    assert [r["title"] for r in out["results"]] == ["Samsung Galaxy A37 256GB 8GB"]
+    assert out["suggested_products"] == ["Samsung Galaxy A37"]  # not the planner's old model nobody sells now
