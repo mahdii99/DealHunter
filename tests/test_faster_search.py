@@ -111,3 +111,45 @@ def test_answers_say_the_servers_memory_and_uptime():
     from app import main
     state = main.server_state()
     assert state["up_s"] >= 0 and state.get("rss_mb", 1) > 0
+
+
+def test_a_page_every_caller_gave_up_on_is_stopped_not_parsed(monkeypatch):
+    """Left running after the deadline, pages were still fetched and parsed while the search moved on (live
+    2026-12-02: "pages" 30 s on the server's tenth of a CPU, health check missed, server restarted)."""
+    parsed = []
+    real = agent._parse_page
+    monkeypatch.setattr(agent, "_parse_page", lambda url, r: parsed.append(url) or real(url, r))
+
+    async def handler(request):
+        await asyncio.sleep(0.3)
+        return httpx.Response(200, text=PAGE)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            sem, url = asyncio.Semaphore(4), "https://shop.test/p/slow"
+            got = await agent._within(0.05, [agent._fetch_page(c, sem, url), agent._fetch_page(c, sem, url)])
+            await asyncio.sleep(0.5)
+            return got
+    got = asyncio.run(go())
+    assert all(isinstance(g, TimeoutError) for g in got)
+    assert parsed == [] and agent._PAGES_KEPT == {} and agent._PAGE_WAITERS == {}
+
+
+def test_store_pages_are_parsed_a_few_at_a_time(monkeypatch):
+    running, most = [0], [0]
+    real = agent._parse_page
+
+    def parse(url, r):
+        running[0] += 1
+        most[0] = max(most[0], running[0])
+        time.sleep(0.05)
+        running[0] -= 1
+        return real(url, r)
+    monkeypatch.setattr(agent, "_parse_page", parse)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, text=PAGE))) as c:
+            sem = asyncio.Semaphore(20)
+            await asyncio.gather(*(agent._fetch_page(c, sem, f"https://shop{i}.test/p/{i}") for i in range(8)))
+    asyncio.run(go())
+    assert most[0] <= agent.PARSE_PARALLEL
