@@ -112,3 +112,18 @@ def test_search_answer_keeps_to_the_budget_after_each_page_check(monkeypatch):
     out = asyncio.run(agent.run(raw, plan=plan))
     assert (out["min_price"], out["max_price"]) == (None, 1500)
     assert [r["price"] for r in out["results"]] == [1055]
+
+
+def test_a_resolution_is_not_a_budget():
+    """Live 2026-12-02: "شاشة LG 55 4K" was searched at 2,800-4,200 EGP (4K read as 4,000)."""
+    from app.query import without_budget
+    for text in ("شاشة LG 55 4K", "كاميرا 8k", "شاشة سامسونج 65 بوصة 8K", "شاشة 2K للجيمنج"):
+        assert budget_in(text) == (None, None, []), text
+    assert without_budget("شاشة LG 55 4K").lower().endswith("4k")
+    assert agent.settle_budget({"min_price": 2800, "max_price": 4200, "budget_kind": "around"}, "شاشة LG 55 4K") \
+        == (None, None)
+    # a real budget next to it still counts, and "15k" or "5k جنيه" are money
+    assert budget_in("شاشة 4k تحت 20 الف")[:2] == (None, 20000)
+    assert budget_in("شاشة 4K 15k")[:2] == (10500, 15750)
+    assert budget_in("موبايل 5k جنيه")[:2] == (3500, 5250)
+    assert budget_in("تحت 4k")[:2] == (None, 4000)

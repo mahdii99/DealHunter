@@ -64,6 +64,23 @@ def _is_price(text: str, m: re.Match, *amounts: float) -> bool:
     return bool(_MONEY_WORD.search(m.group(0))) or all(n >= 100 for n in amounts)
 
 
+# "4K", "8K": a screen's or camera's resolution, not 4,000 EGP (live 2026-12-02: "شاشة LG 55 4K" was searched at
+# 2,800-4,200). A bare "Nk" with one of these numbers and no money word after it is never a budget
+_RESOLUTION_K = {"1", "2", "3", "4", "5", "6", "8", "10", "12", "16"}
+_CURRENCY = re.compile(r"جنيه|جنية|ج\.?\s?م|egp|le(?![a-z])|pound", re.I)
+
+
+def _bare_price(text: str) -> re.Match | None:
+    """The first amount with a money word next to it ("موبايل 15 ألف", "15k", "بـ 9000 جنيه"), skipping a
+    resolution ("4K", "8k") written with no currency."""
+    for m in _BARE.finditer(text):
+        thousands = (m.group(2) or "").lower()
+        if thousands == "k" and m.group(1) in _RESOLUTION_K and not _CURRENCY.search(m.group(0)):
+            continue
+        return m
+    return None
+
+
 def budget_in(text: str) -> tuple[float | None, float | None, list[str]]:
     """The price range the shopper wrote, read with no model, as (min, max, the phrases that say it):
     "تحت 2000" -> (None, 2000), "فوق 10 الاف" -> (10000, None), "من 9 لـ 12 ألف" -> (9000, 12000), and "في حدود
@@ -88,7 +105,7 @@ def budget_in(text: str) -> tuple[float | None, float | None, list[str]]:
             lo = n
         else:
             lo, hi = round(n * AROUND_LOW), round(n * AROUND_HIGH)
-    if not said and (m := _BARE.search(text)) and (n := _money(m.group(1), m.group(2))) and n >= 50 \
+    if not said and (m := _bare_price(text)) and (n := _money(m.group(1), m.group(2))) and n >= 50 \
             and _is_price(text, m, n):
         lo, hi = round(n * AROUND_LOW), round(n * AROUND_HIGH)
         said.append(m.group(0))
