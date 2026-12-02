@@ -34,6 +34,9 @@ class Product:
     checked_at: Optional[float] = None  # when its own page last showed this price (unix time), shown as "checked X ago"
     above_budget: Optional[float] = None  # "في حدود X" and this costs a bit more than X: X, shown as "a bit over your
     # budget" (never for "تحت X": nothing over X is shown then)
+    fit_rank: Optional[int] = None  # for a need, a gift or a set: the judge's place for it, best fit for this shopper
+    # first (the list then shows best fit first, with a "cheapest" sort on the page), else None (cheapest first)
+    kind: Optional[str] = None  # the kind of product the judge says it is ("necktie"): a set's kinds take turns
     variant: Optional[str] = None  # what makes this offer differ from others of the same name, shown on its card,
     # e.g. a perfume's concentration "EDT" / "EDP" when the results mix them
 

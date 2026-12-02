@@ -102,7 +102,20 @@ Choose ONE action for the newest message:
   checked on the store page. Asking the price of something not shown, or where to buy it, is a "search". If a price looks too low for that product, say it
   may be a mistake, a different variant or a used/refurbished listing and how to check; if a store is unverified, say so.
 
-Understand the need before you offer anything. Work out what this use really requires (e.g. local AI work needs a
+Understand the need before you offer anything: bring what this shopper really needs, not just the cheapest thing
+that shares a word with the request. Read the WHOLE message for who it's for, the occasion and the use:
+- A request for several DIFFERENT kinds of products that go together ("اكسسوارات لبدلة", "حاجات للمطبخ الجديد",
+  "هدية" when you suggest a mix of gift ideas) is a set: fill "kinds" with 2-5 of those kinds and give ONE web query
+  per kind, so the shopper gets a varied set (e.g. for a navy suit: tie, pocket square, belt, cufflinks), never one
+  item of one kind. "دوّرلي على طول" / "اختارلي" after you listed several kinds = search ALL of them.
+- A gift: think about the person (sister, mother, friend...), the occasion (wedding, birthday, graduation) and what
+  people really give for it in Egypt (quality, nice to receive, worth the money), not the cheapest trinket. If you
+  know neither what she likes nor a budget, "ask" one short question about that; otherwise suggest a varied set.
+- A product that must fit something (a car, a phone, a device, a room): stores list such items by the spec that
+  makes them fit (car size class like "sedan / large car", dimensions, compatible models, a universal size), so
+  turn the shopper's car/device into that spec in requirements and in the searches (e.g. an old Mercedes W123 is a
+  large sedan, about 4.7 m long: 'غطاء عربية سيدان كبيرة', 'car cover sedan large waterproof'), not only its name.
+Work out what this use really requires (e.g. local AI work needs a
 strong NVIDIA GPU with plenty of VRAM and RAM; a gym earbud needs a secure fit and sweat resistance; a gift needs to
 know who it's for), and what products that meet it cost in Egypt TODAY (new or imported, as the shopper says). Price
 ranges you offer as tap answers and products you suggest must come from that: a range nobody can buy the needed
@@ -171,6 +184,8 @@ Reply JSON (in this order):
   "request": "the full standalone request in Egyptian Arabic built from the whole conversation, e.g.
               'موبايل سامسونج سعره مش غالي وبطاريته كبيرة تكمل يومين'",
   "need_based": true if the shopper described a need/use rather than naming a specific product,
+  "kinds": ["for a set of different kinds of products (see above): 2-5 kinds in short English, e.g. 'necktie',
+     'pocket square', 'leather belt', 'cufflinks'; [] for one kind of product"],
   "suggested_products": ["if need_based: 3-6 specific products sold in Egypt now that fit the need, with the
      spec that makes them fit, e.g. 'Samsung Galaxy A16 (5000 mAh)', 'Xiaomi Redmi 14C (5160 mAh)'. Names and
      specs only, NEVER prices (you don't know today's prices); else []"],
@@ -180,7 +195,8 @@ Reply JSON (in this order):
   "shopper_stores": ["domains of the stores the shopper names anywhere in the chat (e.g. 'جوميا' -> 'jumia.com.eg',
      'من نون' -> 'noon.com'), so those stores are searched on their own too; else []"],
   "web_queries": ["2 web search queries, or 3 when the shopper names or needs several brands/products (one query
-     per brand family); each runs once on the well-known stores and once on smaller shops:
+     per brand family), or one per kind (up to 4) when "kinds" is set; each runs once on the well-known stores and
+     once on smaller shops:
      (1) how Egyptian shoppers search in Arabic, e.g. 'سعر سخان اوليمبيك هيرو 50 لتر ميكانيكي' or for a need
          'تيشرت قطن سادة اسود رقبة دائرية رجالي';
      (2) precise English: the official model/part number if you know it, e.g. 'Olympic Electric Hero 50L
@@ -523,6 +539,9 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     # names only: a price the LLM guessed would mislead the shopper and the judge
     plan["suggested_products"] = [_PRICE_TAIL.sub("", x).strip() for x in plan.get("suggested_products") or []
                                   if isinstance(x, str) and x.strip()]
+    plan["kinds"] = set_kinds(plan)
+    if plan["kinds"]:
+        plan["need_based"] = True  # a set of kinds: the shopper's choice across them, never one item
     reply = plan.get("reply") if isinstance(plan.get("reply"), str) else ""
     reply = reply.strip() or str(plan.get("question") or plan.get("answer") or "").strip()  # older field names
     if plan.get("action") != "answer":  # (an answer naming unchecked prices becomes a search, in main)
@@ -555,6 +574,16 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["pick_options"] = [o for o in _strs(plan.get("pick_options"), 4, 60) if shopper_named(o, said)]
     log.info("agent: plan %s -> %r", plan["action"], reply if plan["action"] != "search" else plan["request"])
     return plan
+
+
+MAX_KINDS = 4  # kinds of a set searched (one web query each: 2 searches per kind)
+
+
+def set_kinds(plan: dict) -> list[str]:
+    """The different kinds of products a shopper wants together ("اكسسوارات لبدلة كحلي": tie, pocket square, belt),
+    as the planner listed them: 2 or more, else [] (one kind of product is an ordinary search)."""
+    kinds = list(dict.fromkeys(k.lower() for k in _strs(plan.get("kinds"), MAX_KINDS + 1, 40)))[:MAX_KINDS]
+    return kinds if len(kinds) >= 2 else []
 
 
 def _named_product_search(plan: dict) -> bool:
@@ -671,7 +700,7 @@ JUDGE_PROMPT = """You are the judge of a price-comparison agent for Egypt. Shopp
 Requirements: {req}
 Model numbers of the requested product (from the planner, may be incomplete): {codes}
 Products the planner thinks fit the shopper's need (examples, NOT a complete list): {suggested}
-Avoid: {avoid}
+{kinds}Avoid: {avoid}
 Budget (EGP): min {minp}, max {maxp} (every candidate is inside it already; for a need or a gift, things worth
 about the budget fit better than the cheapest trinkets)
 {known}Candidates (id, store, store trust 0-100 with the signals found on its site, condition if not new,
@@ -684,7 +713,9 @@ candidate against EVERY requirement one by one (brand, quality, size, type, spec
 one, drop it (e.g. a no-name item when the shopper wants well-known brands).
 A candidate fits when it (1) is what the shopper asked for. When the shopper described a need (e.g. "battery lasts
 two days"), any product that meets the requirements fits, not only the suggested ones; judge from the title/specs
-and your knowledge of that model. Variants of one product line are DIFFERENT products
+and your knowledge of that model. An item that must fit something (a car, a device) fits when its size class,
+dimensions or compatibility fit it, even if the title doesn't name the shopper's car/device ("sure": false, the note
+says what to check). Variants of one product line are DIFFERENT products
 (e.g. knob/mechanical vs digital, Hero vs Hero Plus/Turbo/Lite, 50L vs 30L): drop any candidate whose title, model
 number or link shows the wrong variant. Use model numbers in the title or link (e.g. 945105411 = Hero 50L mechanical)
 to confirm. Store titles are often short: if nothing shows the variant either way, KEEP it with "sure": false and
@@ -707,14 +738,21 @@ is another product unless they named it, and a makeup item in another shade than
 Egypt today (your market knowledge + the other candidates): a price far below it (e.g. an 18 ft fridge for 2,000 EGP)
 is a wrong currency, a monthly installment, a deposit or an accessory, so drop it. Drop used / refurbished / open-box items unless the shopper
 asked for them. Real discounts are a plus. Reply JSON:
-{{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check"}}],
-  "alternatives": [{{"id": <id>, "note": "..."}}],  // ONLY if matches is empty: closest good options from legit stores,
-                                                  // e.g. used/refurbished from a real shop, or a close spec
+{{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check",
+                 "kind": "what kind of product it is, in 1-3 English words (e.g. 'necktie', 'car cover')"}}],
+             // for a need, a gift or a set: best for THIS shopper first (fit to the need and the occasion, quality,
+             // value, a trusted store), not cheapest first; otherwise any order
+  "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if matches is empty: the closest good
+             // options from legit stores that are STILL the kind of product asked for (e.g. used/refurbished from a
+             // real shop, another size or brand of the same thing). Another kind of product is never an alternative
+             // (a keychain or rust paint is not a car cover, a ring box is not a necklace): when no candidate is
+             // the kind asked for, return [] and say so in the summary
   "typical_price": <what ONE genuine, new unit of the requested product usually costs in Egypt today in EGP, from
                     the big/official stores among the candidates and your own market knowledge; null when the shopper
                     described a need that many different products fit, or you really can't tell>,
   "best_deal_id": <id of the best value-for-money pick: low price + real discount + trustworthy shop, or null>,
-  "summary": "1-2 Egyptian Arabic sentences: the best cheap option from a trusted store and any useful advice
+  "summary": "1-2 Egyptian Arabic sentences: the best cheap option from a trusted store (for a need, a gift or a
+              set: the pick that suits this shopper best and why, not just the cheapest) and any useful advice
               (name stores and prices, never the candidate ids; if the cheapest offer looks too cheap to be genuine,
               say so)",
   "suggestions": ["0-4 short Egyptian Arabic next messages the shopper may want to tap after seeing these results,
@@ -951,7 +989,7 @@ STEER: contextvars.ContextVar = contextvars.ContextVar("steer", default=None)
 # the plan fields an addition changes; the search fields only while nothing was searched yet
 STEER_FIELDS = ("request", "understood", "requirements", "pick_options", "product", "avoid", "max_price", "min_price",
                 "budget_kind", "budget_ok", "budget_cleared", "model_codes", "need_based", "suggested_products",
-                "need_specs")
+                "need_specs", "kinds")
 STEER_SEARCH_FIELDS = ("web_queries", "queries", "stores", "shopper_stores")
 STEER_WAIT = 12  # seconds the answer waits for an addition the planner is still reading
 
@@ -2377,10 +2415,38 @@ def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
 
 
 def _show_order(picks: list[Product]) -> list[Product]:
-    """Cheapest first, always: a shopper reads the list as sorted by price (live 2026-11-28: discounts moved ahead and
+    """Cheapest first: a shopper reads the list as sorted by price (live 2026-11-28: discounts moved ahead and
     one store's run broken up looked like an unsorted list). A discount, a size to check... show as badges. Only
-    alternatives (another model than the one asked for) come after every exact offer, cheapest first among them."""
+    alternatives (another model than the one asked for) come after every exact offer, cheapest first among them.
+    For a need, a gift or a set the judge ranked (fit_rank), best fit first instead (the page says "الأنسب" and has a
+    "cheapest" sort): the cheapest trinket isn't what a gift needs (mahdy, 2026-12-02)."""
+    if any(p.fit_rank is not None for p in picks if not p.alternative):
+        return _fit_order(picks)
     return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _paid(p)))
+
+
+def _fit_order(picks: list[Product]) -> list[Product]:
+    """Best fit first by the judge's ranks; for a set of kinds, the kinds take turns (tie, pocket square, belt, tie,
+    ...) so the first screen shows the whole set. Offers with no rank (shown before the judge) follow cheapest first,
+    then narrower kinds and alternatives as usual."""
+    main = [p for p in picks if not p.alternative and p.variant not in NARROWER_LABELS]
+    ranked = sorted((p for p in main if p.fit_rank is not None), key=lambda p: (p.fit_rank, _paid(p)))
+    by_kind: dict[str, list[Product]] = {}
+    for p in ranked:
+        by_kind.setdefault(p.kind or "", []).append(p)
+    turns = []
+    for i in range(max((len(v) for v in by_kind.values()), default=0)):
+        turns += [v[i] for v in by_kind.values() if i < len(v)]
+    rest = sorted((p for p in picks if not any(p is q for q in turns)),
+                  key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _paid(p)))
+    return turns + rest
+
+
+def fit_order(plan: dict | None) -> bool:
+    """The shopper described a need, a gift or a set (not one product they named): the list shows what fits them
+    best first, as the judge ranks it, not the cheapest first."""
+    plan = plan or {}
+    return bool(plan.get("need_based") or set_kinds(plan))
 
 
 NARROWER_LABELS = {label for _, label in SUBTYPES}
@@ -2616,7 +2682,7 @@ VERDICT_PRICE_MOVE = 0.15  # ... unless its price moved more than this since (a 
 _VERDICTS: dict[str, dict] = {}  # verdict key -> {page id: verdict}, also kept in the database (see _verdicts)
 
 
-VERDICTS_VERSION = "__verdicts2__:"  # a new judge prompt: verdicts the older one gave aren't reused
+VERDICTS_VERSION = "__verdicts3__:"  # a new judge prompt: verdicts the older one gave aren't reused
 
 
 def verdict_key(plan: dict, raw: str, options: str = "") -> str:
@@ -2699,6 +2765,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     for p in pool:
         p.discount_pct = _discount(p)
     pool = _candidates(pool, plan)
+    fit_first = fit_order(plan)
 
     picks, summary, typical, follow_ups = [], "", None, []
     saved = await asyncio.to_thread(_verdicts, vkey) if vkey else {}  # the database: off the event loop
@@ -2709,6 +2776,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             fresh.append(p)
         elif v.get("fit"):
             p.note, p.unconfirmed = v.get("note"), not v.get("sure")
+            if fit_first and isinstance(v.get("rank"), int):
+                p.fit_rank, p.kind = v["rank"], v.get("kind") or None
             picks.append(p)
         else:
             _note_refused([p])
@@ -2739,6 +2808,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 raw=raw, req=json.dumps(plan.get("requirements", []), ensure_ascii=False),
                 avoid=json.dumps(plan.get("avoid", []), ensure_ascii=False), minp=minp, maxp=maxp, items=items,
                 codes=json.dumps(codes, ensure_ascii=False), known=known_text, can_do=CAN_DO,
+                kinds=(f"The shopper wants a SET of different kinds: {json.dumps(set_kinds(plan))}. Any good item of "
+                       "any of these kinds fits; return the fitting ones of EVERY kind (the best few of each), not "
+                       "just one kind.\n") if set_kinds(plan) else "",
                 suggested=json.dumps(plan.get("suggested_products") or [], ensure_ascii=False))
             verdict = await llm.ask_json(prompt, timeout=min(20, budget or 20),
                                          budget=budget or plan.get("judge_budget") or JUDGE_BUDGET, prefer="strong",
@@ -2757,12 +2829,19 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 fresh[best].best_deal = True
             # alternatives only when nothing at all fits (not when earlier offers already do)
             alternatives = not verdict.get("matches") and not picks and not known
-            chosen = verdict.get("matches") or (verdict.get("alternatives") if alternatives else None) or []
-            now, fits = time.time(), {}
-            for m in chosen:
+            # an alternative is still the kind of product asked for (live 2026-12-02: a keychain and rust paint
+            # offered for a car cover): one the judge doesn't say is, isn't shown
+            chosen = verdict.get("matches") or ([a for a in verdict.get("alternatives") or []
+                                                 if isinstance(a, dict) and a.get("same_kind") is True]
+                                                if alternatives else None) or []
+            now, fits, ranked_before = time.time(), {}, len(picks)
+            for place, m in enumerate(chosen):
                 i = m.get("id") if isinstance(m, dict) else None
                 if isinstance(i, int) and 0 <= i < len(fresh):
                     p = fresh[i]
+                    if fit_first and not alternatives:  # the judge's order: best fit for this shopper first
+                        p.fit_rank = ranked_before + place
+                        p.kind = str(m.get("kind") or "").strip().lower()[:40] or None
                     p.note = m.get("note")
                     p.unconfirmed = m.get("sure") is False
                     if p.unconfirmed and _names_code(p, codes):
@@ -2776,7 +2855,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             _note_refused(p for p in fresh if id(p) not in fits)  # (an alternative isn't what was asked either)
             if vkey:  # remembered for the next round / the next shopper asking the same
                 new = {_vid(p): {"fit": id(p) in fits, "sure": not p.unconfirmed if id(p) in fits else False,
-                                 "note": (p.note or "")[:200] if id(p) in fits else "", "price": _paid(p), "at": now}
+                                 "note": (p.note or "")[:200] if id(p) in fits else "", "price": _paid(p), "at": now,
+                                 **({"rank": p.fit_rank, "kind": p.kind} if id(p) in fits and p.fit_rank is not None
+                                    else {})}
                        for p in fresh}
                 if typical:
                     new["_typical"] = {"price": typical, "at": now}
@@ -2839,10 +2920,14 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if (steer := STEER.get()) is not None:
         steer.request, steer.product = plan.get("request") or raw, plan.get("product")
     plan = _take_steer(plan, searched=False) or plan  # added before anything was searched: searched as one request
-    if websearch.available() and llm.available() and not plan.get("simple") and not plan.get("checked"):
+    kinds = set_kinds(plan)
+    # a set of kinds is searched kind by kind as the planner wrote it: checking "the product" against the web would
+    # narrow it to one of them
+    if websearch.available() and llm.available() and not plan.get("simple") and not plan.get("checked") and not kinds:
         plan, seed = await _check_plan(plan, plan.get("request") or raw)
     queries = [q for q in plan.get("queries", []) if isinstance(q, str) and q.strip()][:2] or [raw]
-    web_queries = [q for q in plan.get("web_queries", []) if isinstance(q, str) and q.strip()][:MAX_WEB_QUERIES] or queries
+    web_queries = [q for q in plan.get("web_queries", []) if isinstance(q, str) and q.strip()
+                   ][:max(MAX_WEB_QUERIES, len(kinds))] or queries
     codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
 
     TIMES["understand"] = round(time.monotonic() - t0, 1)
@@ -4220,7 +4305,7 @@ async def run_rules(raw: str, note: str) -> dict:
         # no model could plan it, though some aren't resting: they're failing or slow now (live 2026-11-25: 141 s,
         # then nothing). The quick answer first; the slow search only when it found nothing
         quick = await _outage_answer(raw, q, wait, note)
-        if quick["results"]:
+        if quick["results"] or quick.get("ask"):
             return quick
         lo, hi, _ = budget_in(raw)
         out = await run(q, plan={"action": "search", "request": q, "queries": [q], "web_queries": [q],
@@ -4482,6 +4567,29 @@ def _budget_text(lo: float | None, hi: float | None) -> str:
     return f"من {lo:,.0f} ج.م وطالع" if lo else ""
 
 
+# the shopper asks for advice on what to get rather than naming it: "مش عارف اجيب ايه", "رشحلي", "هدية"...
+_ADVICE = re.compile(r"مش\s+عارف|مش\s+عارفه|مش\s+متاكد|رشح|اقترح|انصح|ساعدني|اختارلي|اجيب\s+(?:ايه|اي)\b|"
+                     r"(?:ايه|اي)\s+(?:احسن|افضل)|هدي[هة]|هدايا|\bgifts?\b|\brecommend|\bsuggest|\bideas?\b", re.I)
+
+
+def open_request(text: str) -> bool:
+    """With no model: the shopper asks what to get ("اختي فرحها قرب وعايز اجيبلها هديه"; "رشحلي اكسسوارات لبدلة")
+    and names no product we can search for: no kind, brand or model number. Searching such words as they are brings
+    whatever shares a word with them (live 2026-12-02: a 200 EGP necklace and a ring box for a sister's wedding gift),
+    so the answer asks what they have in mind instead."""
+    folded = _fold(_without_budget(text or ""))
+    if not _ADVICE.search(folded):
+        return False
+    eng = english_words(_without_budget(text or ""))
+    return not (kinds_in(eng) or _brands_in(text or "") or any(re.search(r"[a-z]", w) and re.search(r"\d", w)
+                                                               for w in eng.split()))
+
+
+OPEN_ASK = ("الموديلات الذكية مشغولة دلوقتي، وطلب زي ده محتاج أفهمه كويس عشان أجيبلك حاجة تناسبك فعلاً، مش أدوّر "
+            "بالكلام زي ما هو وأجيبلك حاجات ملهاش علاقة. اكتبلي نوع الحاجة اللي في بالك (وماركتها وميزانيتك لو "
+            "تعرفهم) وأنا أدورلك عليها دلوقتي، أو ابعت طلبك تاني {later} وأنا أفهمه وأرشحلك.")
+
+
 def _wait_text(wait: float | None) -> str:
     if wait is None or wait > 3 * 3600:
         return "بعد شوية"
@@ -4495,6 +4603,12 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     price (no model guesses anything), marked "check the model" since no model compared them to the request; with
     none, an honest message and today's deals."""
     t0 = time.monotonic()
+    if open_request(raw):  # what to get is the question: no model can answer it, word matches would only mislead
+        log.info("agent: every model resting and %r names no product: asking what they have in mind", raw[:80])
+        return {"mode": "rules", "source": "catalog", "outage": True, "ask": OPEN_ASK.format(later=_wait_text(wait)),
+                "understood": note, "request": raw, "suggested_products": [], "queries": [], "requirements": [],
+                "max_price": None, "min_price": None, "summary": "", "candidates_checked": 0, "results": [],
+                "unchecked": [], "store_errors": {}, "no_llm_funnel": {"open_request": True}}
     _progress("الموديلات الذكية مشغولة دلوقتي، فبدورلك في فهرس الأسعار بتاعنا وبتأكد من كل سعر من صفحة المتجر...")
     lo, hi, said = budget_in(raw)  # the budget as the shopper wrote it ("في حدود 15 ألف": about 10,500-17,250)
     if not said:

@@ -567,7 +567,7 @@ const T = {
     askLabel: 'اكتب طلبك', placeholder: 'اكتب طلبك أو عدّل على اللي فات...', send: 'ابعت',
     disclaimer: 'الأسعار بتتجاب لحظيًا من المتاجر، اتأكد من السعر النهائي في صفحة المتجر.',
     links: 'روابط', footerNote: 'الموقع مجاني ومش تبع أي متجر.', affNote: 'بعض لينكات المتاجر فيها كود شراكة بتاعنا: لو اشتريت ممكن ناخد عمولة صغيرة من المتجر، والسعر عليك هو هو.',
-    cheap: 'الأرخص', trust: 'الأعلى ثقة', deals: 'عليها خصم', sortLabel: 'ترتيب النتايج', noDeals: 'مفيش نتايج عليها خصم في الطلب ده.',
+    fit: 'الأنسب', cheap: 'الأرخص', trust: 'الأعلى ثقة', deals: 'عليها خصم', sortLabel: 'ترتيب النتايج', noDeals: 'مفيش نتايج عليها خصم في الطلب ده.',
     open: 'افتح في المتجر', save: 'احفظ', savedOne: 'اتحفظ', share: 'شارك', copied: 'اتنسخ الرابط', report: 'النتيجة دي غلط؟',
     thanks: 'شكرًا، هنراجعها ونصلحها.', understanding: 'بفهم طلبك...', steering: 'بضيف كلامك للطلب...',
     addMore: 'ضيف تفاصيل لطلبك وأنا بدور...', stopped: 'وقفت البحث ده عشان طلبك الجديد.',
@@ -602,7 +602,7 @@ const T = {
     askLabel: 'Type your request', placeholder: 'Type a request or refine the last one...', send: 'Send',
     disclaimer: 'Prices are fetched live from stores. Check the final price on the store’s page.',
     links: 'Links', footerNote: 'Free to use, not owned by any store.', affNote: 'Some store links carry our affiliate code: we may earn a small commission if you buy, at no extra cost to you.',
-    cheap: 'Cheapest', trust: 'Most trusted', deals: 'On sale', sortLabel: 'Sort results', noDeals: 'No discounted results for this request.',
+    fit: 'Best fit', cheap: 'Cheapest', trust: 'Most trusted', deals: 'On sale', sortLabel: 'Sort results', noDeals: 'No discounted results for this request.',
     open: 'Open in store', save: 'Save', savedOne: 'Saved', share: 'Share', copied: 'Link copied', report: 'Wrong result?',
     thanks: 'Thanks, we’ll review and fix it.', understanding: 'Understanding your request...', steering: 'Adding this to your request...',
     addMore: 'Add details to your request while I search...', stopped: 'Stopped this search for your new request.',
@@ -810,8 +810,11 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
 }
 const shown = [];  // every turn's answer, so a report knows which result and which request it is about
 const SPARK = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>';
+function fitFirst(d) { return (d.results || []).some(p => p.fit_rank != null && !p.alternative); }
 function ordered(d) {  // the results as the chosen sort shows them, each with its place in the agent's list
   const list = d.results.map((p, i) => ({p, i}));
+  // a need, a gift or a set comes best fit first (the agent's order): "cheapest" then sorts by price here
+  if (d.sort === 'cheap' && fitFirst(d)) list.sort((x, y) => ((x.p.coupon_price || x.p.price) - (y.p.coupon_price || y.p.price)) || (x.i - y.i));
   if (d.sort === 'trust') list.sort((x, y) => (y.p.trusted - x.p.trusted) || ((y.p.trust_score ?? 0) - (x.p.trust_score ?? 0)) || (x.i - y.i));
   const shown = d.sort === 'deals' ? list.filter(x => x.p.discount_pct || (x.p.old_price && x.p.old_price > x.p.price)) : list;
   // alternatives (another model than the one asked for) always after the exact offers, whatever the sort
@@ -847,14 +850,14 @@ function render(d, turn) {  // one assistant turn
   if (d.action === 'ask') {
     return `<div class="und">${esc(d.question)}</div>` +
       `<div class="chips">${(d.options || []).map(o => `<button class="chip" type="button">${esc(o)}</button>`).join('')}` +
-      `<button class="chip next" type="button">${t('searchNow')}</button></div>`;
+      (d.outage ? '' : `<button class="chip next" type="button">${t('searchNow')}</button>`) + '</div>';
   }
   // pages we couldn't open: only shown with ?debug=1 in the address (kept out of the normal page)
   const errs = new URLSearchParams(location.search).has('debug') ? Object.keys(d.store_errors || {}) : [];
   const alts = d.results.filter(p => p.alternative).length, exact = d.results.length - alts;
   const alt = alts && !exact;  // no exact match at all: the answer says so first
   const otherModel = d.results.some(p => p.other_model);
-  const list = ordered(d), sort = d.sort || 'cheap';
+  const list = ordered(d), sort = d.sort || (fitFirst(d) ? 'fit' : 'cheap');
   return (d.demo ? `<div class="err">${L('وضع تجريبي: نتايج من صفحات عينة مش أسعار حقيقية', 'Demo mode: results from sample pages, not real prices')}</div>` : '') +
     (d.region_note ? `<div class="err">${esc(d.region_note)}</div>` : '') +
     (d.understood ? `<div class="und">${esc(d.understood)}</div>` : '') +
@@ -862,7 +865,7 @@ function render(d, turn) {  // one assistant turn
     `<div class="meta">${alts ? L(`راجعنا ${d.candidates_checked} منتج ولقينا ${exact} مطابق و${alts} بديل`, `Checked ${d.candidates_checked} products, ${exact} match, ${alts} alternatives`)
       : L(`راجعنا ${d.candidates_checked} منتج ولقينا ${d.count} مناسب`, `Checked ${d.candidates_checked} products, ${d.count} match`)}` + (d.min_price && d.max_price ? ` · ${L('من', 'from')} ${fmt(d.min_price)} ${L('لحد', 'to')} ${fmt(d.max_price)}`
       : d.max_price ? ` · ${L('تحت', 'under')} ${fmt(d.max_price)}` : d.min_price ? ` · ${L('فوق', 'over')} ${fmt(d.min_price)}` : '') + '</div>' +
-    (d.results.length > 1 ? `<div class="sorts" role="group" aria-label="${t('sortLabel')}">${['cheap', 'trust', 'deals'].map(k =>
+    (d.results.length > 1 ? `<div class="sorts" role="group" aria-label="${t('sortLabel')}">${(fitFirst(d) ? ['fit', 'cheap', 'trust', 'deals'] : ['cheap', 'trust', 'deals']).map(k =>
       `<button class="sort" type="button" data-sort="${k}" aria-pressed="${sort === k}">${t(k)}</button>`).join('')}</div>` : '') +
     (d.summary ? `<div class="sum">${SPARK}<span>${esc(d.summary)}</span></div>` : '') +
     (d.pending ? `<div class="hint-line pending">${L('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.', 'Still searching other stores; more offers will appear here by themselves.')}</div>` : '') +

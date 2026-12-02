@@ -2449,7 +2449,7 @@ def test_chat_budget_filters_results_and_carries_to_the_next_turn(monkeypatch):
 
 def test_suggestions_are_limited_to_what_the_agent_can_do():
     for prompt in (agent.UNDERSTAND_PROMPT, agent.JUDGE_PROMPT.format(
-            raw="", req="", avoid="", minp=None, maxp=None, items="", codes="", known="", suggested="",
+            raw="", req="", avoid="", minp=None, maxp=None, items="", codes="", known="", suggested="", kinds="",
             can_do=agent.CAN_DO)):
         assert "Offer ONLY what this site" in prompt and "cheaper offers of the same exact model" in prompt
     assert "أرخص من كده'" not in agent.JUDGE_PROMPT
