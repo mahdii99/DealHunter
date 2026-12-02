@@ -100,7 +100,8 @@ def report(text: str, got: dict) -> str:
         lines.append(f"    {p.get('price')}{coupon} | {p.get('store')} | {(p.get('title') or '')[:70]}{tag}")
         lines.append(f"        {p.get('url')}")
         marks = [m for m in (p.get("variant"), "alternative" if p.get("alternative") else "",
-                             "best deal" if p.get("best_deal") else "") if m]
+                             "best deal" if p.get("best_deal") else "",
+                             f"other sellers from {p['other_sellers_from']:g}" if p.get("other_sellers_from") else "") if m]
         if marks or p.get("note"):
             lines.append(f"        [{', '.join(marks)}] {(p.get('note') or '')[:120]}")
     if d.get("summary"):
