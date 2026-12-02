@@ -29,6 +29,7 @@ from . import catalog, db, fetchers, llm, market, noon_index, recipes, trust, we
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
+from .query import (CONCENTRATION_LABEL, concentration, is_perfume, other_concentration)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     other_variant, parse_query, phrased, same_kind, shows_size, wanted_sizes, wants_accessory, why_not,
@@ -2083,6 +2084,43 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     return picks
 
 
+PERFUME_KINDS = ("perfume", "fragrance", "cologne", "parfum", "eau de", "عطر", "برفان")
+MIXED_CONCENTRATIONS = (" النتايج فيها {kinds} لنفس البرفان، ودول مختلفين في الثبات والسعر: النوع مكتوب على كل عرض.")
+
+
+def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = None) -> tuple[list[Product], str]:
+    """A perfume request: offers of another edition or line ("Eau Sauvage" for "Sauvage", its Elixir), another
+    concentration than the one named (EDP for "او دو تواليت") or another bottle size go, whatever let them through;
+    every offer whose title says its concentration shows it on its card, and the answer says when they're mixed
+    (live 2026-12-02: "ديور سوفاج 100 مل" mixed Sauvage EDT, EDP and Eau Sauvage). Returns (offers, note)."""
+    plan = plan or {}
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    kind = str(product.get("kind") or "").lower()
+    # the shopper's words, plus the planner's English name of the product (Arabic names like "سوفاج" we don't know)
+    terms = " ".join([english_words(without_budget(request or ""))]
+                     + [str(q) for q in (plan.get("queries") or [])[:1]]
+                     + [str(product.get(k) or "") for k in ("brand", "model")]).lower()
+    if not (is_perfume(terms) or any(w in kind for w in PERFUME_KINDS)):
+        return picks, ""
+    terms = terms if is_perfume(terms) else terms + " perfume"
+    said = english_words(without_budget(request or ""))  # a concentration or size only the shopper's own words set
+    sizes = [n for n, u in wanted_sizes(said) if u == "ml"]
+    out = []
+    for p in picks:
+        title_ml = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*ml(?![a-z])", _fold(p.title))
+        why = ("edition" if other_edition(p.title, terms) else "concentration" if other_concentration(p.title, said + " perfume")
+               else "size" if sizes and title_ml and not set(sizes) & set(title_ml) else None)
+        if why and not p.alternative:
+            log.info("agent: perfume %s left out (%s): %s", p.store, why, p.title[:80])
+            continue
+        if c := concentration(p.title):
+            p.variant = CONCENTRATION_LABEL[c]
+        out.append(p)
+    kinds = sorted({p.variant for p in out if p.variant})
+    note = MIXED_CONCENTRATIONS.format(kinds=" و".join(kinds)) if len(kinds) > 1 else ""
+    return out, note
+
+
 def _mark_other_model(p: Product) -> Product:
     if not p.other_model:
         p.alternative = p.other_model = True
@@ -2530,6 +2568,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if (steer := STEER.get()) is not None:
         steer.closed = True  # the answer is final now: a later addition is the shopper's next turn
     _label_other_models(picks, raw)
+    picks, perfume_note = _perfume_line_up(picks, raw, plan)
+    if perfume_note and perfume_note not in summary:
+        summary += perfume_note
     _flag_price_outliers(picks, typical)
     picks = _shown_varied(_ordered(picks, options), plan)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
@@ -2661,6 +2702,7 @@ async def more_stores(ctx: dict) -> dict:
                                                   ctx.get("codes") or [])
     TIMES["widen"] = round(time.monotonic() - t, 1)
     _label_other_models(picks, ctx.get("raw") or "")
+    picks, _ = _perfume_line_up(picks, ctx.get("raw") or "", plan)
     _flag_price_outliers(found + picks)
     picks = _ordered(picks, options)
     used = llm.usage()
@@ -3301,6 +3343,15 @@ UNIT_ERROR = 10     # over 10x the typical price of the other matches: a listing
 TOO_CHEAP = 0.5      # under half of what the judge says a genuine new one costs: likely a copy or a listing mistake
 
 
+TOO_DEAR = 1.8  # over 1.8x the middle price of the other stores for the same item: said on its card
+
+
+def _same_item(p: Product, q: Product) -> bool:
+    """Two offers that can be priced against each other: not a perfume's EDT against its EDP."""
+    a, b = concentration(p.title), concentration(q.title)
+    return not (a and b and a != b)
+
+
 def _flag_price_outliers(picks: list[Product], typical: float | None = None) -> None:
     """Safety net after the judge: an offer far below what every other store asks for the same product (or, with
     few offers, far below what the judge says a genuine new one costs in Egypt) is usually a copy, a listing
@@ -3327,11 +3378,20 @@ def _flag_price_outliers(picks: list[Product], typical: float | None = None) -> 
             log.info("agent: dropped %s at %s (about %s elsewhere): wrong unit", p.store, _paid(p), ref)
     if not picks:
         return
-    prices = sorted(_paid(p) for p in same)
     for p in picks:
-        others = [x for x in prices if x != _paid(p)] or prices
+        # the same item only: a perfume's EDT isn't priced like its EDP
+        alike = [q for q in same if _same_item(p, q)]
+        others = sorted(_paid(q) for q in alike if q is not p) or sorted(_paid(q) for q in alike)
         median = others[len(others) // 2] if others else None
-        if len(same) >= 3 and not p.alternative and _paid(p) < OUTLIER_RATIO * median:
+        if len(alike) >= 3 and not p.alternative and median and _paid(p) > TOO_DEAR * median:
+            # far dearer than every other store for the same item (live 2026-12-02: Sauvage 100 ml at 19,200 where
+            # others ask 7,000-9,000): its price is real (checked on its page), so it stays, said plainly, never a deal
+            p.best_deal = False
+            p.note = (f"السعر أعلى بكتير من نفس المنتج في المتاجر التانية هنا (حوالي {median:,.0f} ج.م)، ممكن يكون "
+                      "حجم أو إصدار مختلف أو سعر مبالغ فيه. قارن قبل ما تشتري.")
+            log.info("agent: dear outlier %s %s (others about %s)", p.store, _paid(p), median)
+            continue
+        if len(alike) >= 3 and not p.alternative and _paid(p) < OUTLIER_RATIO * median:
             ref, where = median, "المتاجر التانية هنا"  # the other offers' prices were checked on their pages
         elif typical and _paid(p) < TOO_CHEAP * typical and not p.other_model:
             ref, where = typical, ""  # the judge's estimate: never shown as a price
@@ -3656,6 +3716,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     else:
         summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش ألاقي عروض {budget + ' ' if budget else ''}اتأكدنا من "
                    f"سعرها. جرب تاني {later}، ولحد ساعتها شوف عروض النهارده اللي اتأكدنا من أسعارها.")
+    shown, perfume_note = _perfume_line_up(shown, raw)
+    summary += perfume_note
     TIMES.clear()
     TIMES["outage"] = round(time.monotonic() - t0, 1)
     log.info("agent: every model resting (free in %s s): %d of %d offers from our price list checked in %.1fs",
