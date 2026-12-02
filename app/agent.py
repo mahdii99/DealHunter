@@ -2185,7 +2185,9 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
     terms = " ".join([english_words(without_budget(request or ""))]
                      + [str(q) for q in (plan.get("queries") or [])[:1]]
                      + [str(product.get(k) or "") for k in ("brand", "model")]).lower()
-    if not (is_perfume(terms) or any(w in kind for w in PERFUME_KINDS)):
+    # (an answer saved without its plan: the offers themselves say they're perfumes)
+    titled = sum("perfume" in kinds_in(p.title) for p in picks)
+    if not (is_perfume(terms) or any(w in kind for w in PERFUME_KINDS) or picks and titled * 2 > len(picks)):
         return picks, ""
     terms = terms if is_perfume(terms) else terms + " perfume"
     said = english_words(without_budget(request or ""))  # a concentration or size only the shopper's own words set
@@ -2716,7 +2718,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         _drop(shelf_ranked)
     _label_other_models(picks, raw)
     picks, perfume_note = _perfume_line_up(picks, raw, plan)
-    if perfume_note and perfume_note not in summary:
+    if perfume_note and perfume_note not in (summary or ""):
         summary += perfume_note
     _flag_price_outliers(picks, typical)
     picks = _shown_varied(_ordered(picks, options), plan)
@@ -3352,10 +3354,16 @@ async def recheck(payload: dict) -> dict:
     shown, unchecked, gone = await checked_only(picks, payload.get("options") or "")
     lo, hi = _amount(payload.get("min_price")), _amount(payload.get("max_price"))
     shown = [p for p in shown if (hi is None or _paid(p) <= hi) and (lo is None or p.price >= lo)]  # price moved
-    _label_other_models(shown, payload.get("query") or payload.get("request") or "")  # (answers saved before)
+    asked = payload.get("query") or payload.get("request") or ""
+    _label_other_models(shown, asked)  # (answers saved before)
+    # a perfume's other line, edition or concentration goes from an answer saved before that check too
+    shown, perfume_note = _perfume_line_up(shown, asked, {"queries": payload.get("queries") or []})
+    summary = _honest_summary(payload.get("summary") or "", shown)
+    if perfume_note and perfume_note not in summary:
+        summary += perfume_note
     return {**payload, "results": [extra[id(p)] | p.to_dict() for p in _ordered(shown, payload.get("options") or "")],
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
-            "count": len(shown), "summary": _honest_summary(payload.get("summary", ""), shown),
+            "count": len(shown), "summary": summary,
             "sold_out_dropped": (payload.get("sold_out_dropped") or 0) + gone}
 
 

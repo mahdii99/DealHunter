@@ -2,6 +2,7 @@
 online most. Live 2026-11-27 with no model: "برفان لانكوم لافي ايبل 100 مل", "سيروم فيتامين سي للبشرة" and
 "روج ميبلين سوبر ستاي" found nothing (the words weren't understood), "شامبو بانتين 400 مل" showed a Kamena kids
 shampoo, and "مكواة شعر فيليبس" showed Philips steam irons for clothes."""
+import asyncio
 import json
 
 import pytest
@@ -183,3 +184,18 @@ def test_perfume_lines_concentrations_and_far_off_prices():
     agent._flag_price_outliers(edt + [edp])
     assert "أعلى بكتير" in (edt[3].note or "") and not edt[3].best_deal
     assert not any("أعلى" in (p.note or "") for p in edt[:3] + [edp])  # the EDP isn't compared with the EDTs
+
+
+def test_answers_saved_before_get_the_perfume_check_too(monkeypatch):
+    # live 2026-12-02: the same request served from the day's saved answer still showed "Eau Sauvage"
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    rows = [P("Jumia", "Dior Sauvage - For Men - EDT - 100ml", 7360, "https://j/1").to_dict(),
+            P("Amazon.eg", "Dior eau sauvage eau de parfum for men, 100 ml", 8950, "https://a/1").to_dict(),
+            P("jmaloo.com", "Dior Sauvage Eau de Parfum 100ml", 19200, "https://m/1").to_dict()]
+    out = asyncio.run(agent.recheck({"query": "ديور سوفاج 100 مل", "queries": ["Dior Sauvage 100ml"],
+                                     "results": rows, "summary": "دي العروض."}))
+    assert [(r["price"], r["variant"]) for r in out["results"]] == [(7360, "EDT"), (19200, "EDP")]
+    assert "EDT" in out["summary"] and "EDP" in out["summary"]
