@@ -238,3 +238,27 @@ def test_perfume_with_no_concentration_named_shows_the_main_one_first():
     more = [P("X", "Dior Sauvage EDP 100ml", 10500, "https://x/1")]
     more_got, _ = agent._perfume_line_up(more, "ديور سوفاج 100 مل", plan, shown=got)
     assert more_got[0].alternative and more_got[0].other_version
+
+
+def test_arabic_names_we_dont_know_are_heard_in_the_titles():
+    # live 2026-12-02: with every model resting, "برفان بلو دي شانيل 100 مل" showed Chance and No. 5 ("بلو" unknown)
+    from app.query import heard_name, unknown_names
+    assert unknown_names("برفان بلو دي شانيل 100 مل") == ["بلو"]
+    assert unknown_names("عايز ديور سوفاج 100 ملي") == ["سوفاج"]
+    assert "الف" not in unknown_names("تلاجة في حدود 20 الف")
+    assert [heard_name(t, a) for t, a in (("Dior Sauvage EDT", "سوفاج"), ("Bleu de Chanel EDP", "بلو"),
+                                          ("Versace Eros EDT", "اروس"), ("Gucci Bloom EDP", "بلوم"),
+                                          ("Lancome La Vie Est Belle", "لافي"), ("Dior Eau Sauvage", "سوفاج"),
+                                          ("Chance by Chanel", "بلو"), ("Dior Homme Intense", "سوفاج"))] == \
+        ["sauvage", "bleu", "eros", "bloom", "la vie", "sauvage", None, None]
+    offers = [P("a", "Chanel Chance EDT 100ml", 9728, "https://a/1"),
+              P("b", "Bleu de Chanel Eau de Parfum 100ml", 11000, "https://b/1"),
+              P("c", "Chanel No. 5 EDP 100ml", 9928, "https://c/1")]
+    got, heard = agent._heard_first(offers, "برفان بلو دي شانيل 100 مل")
+    assert [p.store for p in got] == ["b"] and heard == ["bleu"]
+    # a word no title says changes nothing
+    assert agent._heard_first(offers, "برفان شانيل حلو اوي")[0] == offers
+    # no plan (no model): the heard name tells "Sauvage" from "Eau Sauvage"
+    dior = [P("a", "Dior Sauvage EDT 100ml", 7000, "https://a/2"), P("b", "Dior Eau Sauvage EDT 100ml", 6000, "https://b/2")]
+    got, _ = agent._perfume_line_up(dior, "ديور سوفاج 100 مل")
+    assert [p.store for p in got] == ["a"]

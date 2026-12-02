@@ -31,7 +31,7 @@ from . import catalog, coupons, db, fetchers, llm, market, noon_index, recipes, 
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
-from .query import (CONCENTRATION_LABEL, concentration, is_perfume, other_concentration)
+from .query import (CONCENTRATION_LABEL, concentration, heard_name, is_perfume, other_concentration, unknown_names)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
                     latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
@@ -2394,6 +2394,19 @@ def _mark_unsure_size(p: Product) -> Product:
     return p
 
 
+def _heard_first(picks: list[Product], raw: str) -> tuple[list[Product], list[str]]:
+    """With no model to translate them, the Arabic names in the request we don't know ("ديور سوفاج", "بلو دي شانيل")
+    are heard in the titles (query.heard_name): when some offers say a name, the others go. A word no title says
+    ("كويسة") changes nothing. Returns (offers, the Latin names heard)."""
+    heard = []
+    for name in unknown_names(raw):
+        hits = [(p, n) for p in picks if (n := heard_name(p.title, name))]
+        if hits:
+            picks = [p for p, _ in hits]
+            heard.append(max({n for _, n in hits}, key=[n for _, n in hits].count))
+    return picks, heard
+
+
 PERFUME_KINDS = ("perfume", "fragrance", "cologne", "parfum", "eau de", "عطر", "برفان")
 MIXED_CONCENTRATIONS = (" النتايج فيها {kinds} لنفس البرفان، ودول مختلفين في الثبات والسعر: النوع مكتوب على كل عرض.")
 # the shopper named no concentration and the stores sell it as several: the one most stores sell comes first, the
@@ -2435,7 +2448,9 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
     # the shopper's words, plus the planner's English name of the product (Arabic names like "سوفاج" we don't know)
     terms = " ".join([english_words(without_budget(request or ""))]
                      + [str(q) for q in (plan.get("queries") or [])[:1]]
-                     + [str(product.get(k) or "") for k in ("brand", "model")]).lower()
+                     + [str(product.get(k) or "") for k in ("brand", "model")]
+                     # with no plan (no model), the Arabic name heard in the titles: "سوفاج" is "sauvage"
+                     + [heard_name(p.title, n) or "" for n in unknown_names(request or "") for p in picks]).lower()
     # (an answer saved without its plan: the offers themselves say they're perfumes)
     titled = sum("perfume" in kinds_in(p.title) for p in picks)
     if not (is_perfume(terms) or any(w in kind for w in PERFUME_KINDS) or picks and titled * 2 > len(picks)):
@@ -2747,7 +2762,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             eng = english_words(raw)
             guess = [p for p in _fitting(fresh, eng) if _matches_request(p, eng)] if eng else []
             guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries)
-                               if _matches_request(p, eng)])[:JUDGE_DOWN_RESULTS]
+                               if _matches_request(p, eng)])
+            guess = _heard_first(guess, raw)[0][:JUDGE_DOWN_RESULTS]
             for p in guess:
                 p.unconfirmed = True
             picks += guess
@@ -3925,6 +3941,7 @@ def _shelf_firsts(stocked: list[Product], raw: str, plan: dict, minp=None, maxp=
            and (maxp is None or p.price <= maxp) and (minp is None or p.price >= minp)]
     if plan.get("need_based"):
         out = [p for p in out if _suggested(p.title, plan)]
+    out, _ = _heard_first(out, raw)
     by_store: dict[str, int] = {}
     picked = []
     for p in _varied(sorted(out, key=_paid), plan, PER_MODEL_SHOWN):
@@ -4373,7 +4390,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
                                                   _store_search([eng]) if eng else _nothing())
     have = {p.url for p in shelf}
     fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
-    pool = _without_cheap_parts(shelf + fitting[:OUTAGE_MAX])
+    pool, _ = _heard_first(_without_cheap_parts(shelf + fitting[:OUTAGE_MAX]), request)
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
     if len(picks) < NEAR_SIZE_UNDER:

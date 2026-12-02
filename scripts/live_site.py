@@ -77,6 +77,12 @@ def report(text: str, got: dict) -> str:
         coupon = f" (coupon {p['coupon_price']})" if p.get("coupon_price") else ""
         lines.append(f"    {p.get('price')}{coupon} | {p.get('store')} | {(p.get('title') or '')[:70]}")
         lines.append(f"        {p.get('url')}")
+        marks = [m for m in (p.get("variant"), "alternative" if p.get("alternative") else "",
+                             "best deal" if p.get("best_deal") else "") if m]
+        if marks or p.get("note"):
+            lines.append(f"        [{', '.join(marks)}] {(p.get('note') or '')[:120]}")
+    if d.get("summary"):
+        lines.append(f"  summary: {d['summary'][-300:]}")
     noon = d.get("noon") or []
     lines.append(f"  noon links (no price): {len(noon)}")
     for n in noon:
