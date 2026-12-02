@@ -2249,7 +2249,8 @@ def _coupons_html(rows: list[dict], site: str) -> str:
                 '<span class="nocode">من غير كود: الخصم بيتطبق من اللينك</span>')
         cards.append(
             f'<div class="coupon" data-store="{e(c["store"])}"><div class="ch"><b>{e(c["store_name"])}</b>{ends}</div>'
-            f'<p class="t" dir="auto">{e(c["title"])}</p>{code}'
+            f'<p class="t" dir="auto">{e(c["title"])}</p>'
+            + (f'<p class="bank">💳 الكود ده لكروت {e(c["bank"])} بس</p>' if c.get("bank") else "") + f'{code}'
             f'<a class="go" href="{e(c["link"])}" target="_blank" rel="noopener nofollow sponsored">افتح {e(c["store_name"])}</a>'
             f'<span class="src">{e(c["from"])}</span></div>')
     body = (f'<div class="cgrid">{"".join(cards)}</div>' if cards else
@@ -2310,7 +2311,7 @@ h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12
 .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
 .coupon{display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px dashed var(--accent);border-radius:14px;padding:14px}
 .ch{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted)}.ch b{color:var(--text);font-size:16px}
-.coupon .t{margin:0;-webkit-line-clamp:3}.code{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--ink);padding:8px 12px;font:700 17px/1.2 ui-monospace,monospace;cursor:pointer}
+.coupon .t{margin:0;-webkit-line-clamp:3}.coupon .bank{margin:0;font-size:13px;font-weight:600;color:var(--ink)}.code{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--ink);padding:8px 12px;font:700 17px/1.2 ui-monospace,monospace;cursor:pointer}
 .code small{font:600 13px "IBM Plex Sans Arabic",system-ui,sans-serif}.nocode{font-size:13px;color:var(--muted)}
 .go{text-align:center;background:var(--accent);color:var(--on);padding:8px;border-radius:10px;text-decoration:none;font-weight:600}.src{font-size:12px;color:var(--muted)}
 .empty{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}a{color:var(--accent)}[hidden]{display:none!important}
