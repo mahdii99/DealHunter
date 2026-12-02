@@ -2304,13 +2304,39 @@ def _mark_unsure_size(p: Product) -> Product:
 
 PERFUME_KINDS = ("perfume", "fragrance", "cologne", "parfum", "eau de", "عطر", "برفان")
 MIXED_CONCENTRATIONS = (" النتايج فيها {kinds} لنفس البرفان، ودول مختلفين في الثبات والسعر: النوع مكتوب على كل عرض.")
+# the shopper named no concentration and the stores sell it as several: the one most stores sell comes first, the
+# others below it as another version of the same perfume (live 2026-12-02 evening: "ديور سوفاج 100 مل" showed an
+# EDP at 11,300 among the EDTs, which read as an odd price for the same bottle)
+MAIN_CONCENTRATION = (" معروض الأول الـ {main} عشان ده اللي أغلب المتاجر بتبيعه، وتحته الـ {others} كنوع تاني لنفس "
+                      "البرفان (مختلف في الثبات والسعر). لو عايز نوع معين اكتبه، مثلاً \"{example}\".")
+CONCENTRATION_ASK = {"edp": "او دو بارفان", "edt": "او دو تواليت", "edc": "او دو كولون", "parfum": "بارفان"}
+OTHER_VERSION_NOTE = "نفس البرفان بس {got} مش {main}: نوع تاني، مختلف في الثبات والسعر"
+UNNAMED_CONCENTRATION_NOTE = "اسمه على المتجر مش مكتوب فيه النوع ({kinds})، اتأكد منه في صفحة المتجر قبل الشراء"
+LINK_SAYS_OTHER_NOTE = ("الاسم في رابط المنتج على المتجر مختلف عن عنوانه (ممكن يكون إصدار أو نوع تاني)، "
+                        "اتأكد من اسم الزجاجة في صفحة المتجر قبل الشراء")
 
 
-def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = None) -> tuple[list[Product], str]:
+def _add_note(p: Product, note: str) -> None:
+    if note not in (p.note or ""):
+        p.note = note + (f". {p.note}" if p.note else "")
+
+
+def _link_words(url: str) -> str:
+    """The words of a product link's path ("/ar/eau-sauvage-edt-for-men-100ml-dior-mpg41781.html")."""
+    path = urlparse(url or "").path
+    return re.sub(r"\.html?$|[-_/+]+", " ", path).strip()
+
+
+def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = None,
+                     shown: list[Product] | None = None) -> tuple[list[Product], str]:
     """A perfume request: offers of another edition or line ("Eau Sauvage" for "Sauvage", its Elixir), another
     concentration than the one named (EDP for "او دو تواليت") or another bottle size go, whatever let them through;
-    every offer whose title says its concentration shows it on its card, and the answer says when they're mixed
-    (live 2026-12-02: "ديور سوفاج 100 مل" mixed Sauvage EDT, EDP and Eau Sauvage). Returns (offers, note)."""
+    every offer whose title says its concentration shows it on its card.
+    No concentration named and the stores sell several: the one most of the offers are (then the cheaper one) is the
+    answer, the others stay below it as another version of the same perfume (alternatives), offers whose title names
+    none say so, and the note says which one comes first. An offer whose link names another line or concentration
+    than its title is never the best deal and says so. `shown`: offers already on screen (the "more stores" search),
+    counted when choosing the main concentration. Returns (offers, note)."""
     plan = plan or {}
     product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
     kind = str(product.get("kind") or "").lower()
@@ -2330,14 +2356,49 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
         title_ml = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*ml(?![a-z])", _fold(p.title))
         why = ("edition" if other_edition(p.title, terms) else "concentration" if other_concentration(p.title, said + " perfume")
                else "size" if sizes and title_ml and not set(sizes) & set(title_ml) else None)
-        if why and not p.alternative:
+        if why and (not p.alternative or p.other_version):  # (another version shown below: not when one is named)
             log.info("agent: perfume %s left out (%s): %s", p.store, why, p.title[:80])
             continue
         if c := concentration(p.title):
             p.variant = CONCENTRATION_LABEL[c]
+        # the store's own link names another line or concentration than its title (live 2026-12-02: Jumia's
+        # "Dior Sauvage - EDT" at /eau-sauvage-edt-...): which bottle it is can't be told from here
+        link = _link_words(p.url)
+        lc = concentration(link)
+        if other_edition(link, terms) and not other_edition(p.title, terms) or lc and c and lc != c:
+            p.best_deal = False
+            _add_note(p, LINK_SAYS_OTHER_NOTE)
         out.append(p)
-    kinds = sorted({p.variant for p in out if p.variant})
-    note = MIXED_CONCENTRATIONS.format(kinds=" و".join(kinds)) if len(kinds) > 1 else ""
+    if asked := concentration(said):
+        for p in out:
+            if not concentration(p.title) and not p.alternative:  # may be the one asked for or not
+                p.best_deal = False
+                _add_note(p, UNNAMED_CONCENTRATION_NOTE.format(kinds=f"{CONCENTRATION_LABEL[asked]} ولا نوع تاني"))
+        kinds = sorted({p.variant for p in out if p.variant})
+        return out, MIXED_CONCENTRATIONS.format(kinds=" و".join(kinds)) if len(kinds) > 1 else ""
+    # no concentration named: the one most offers are is the answer, the others another version below it
+    pool = [p for p in (shown or []) + out if not p.alternative or p.other_version]
+    count: dict[str, list[float]] = {}
+    for p in pool:
+        if c := concentration(p.title):
+            count.setdefault(c, []).append(_paid(p))
+    if len(count) < 2:
+        return out, ""
+    main = max(count, key=lambda c: (len(count[c]), -min(count[c])))
+    label = CONCENTRATION_LABEL[main]
+    others = sorted(CONCENTRATION_LABEL[c] for c in count if c != main)
+    for p in out:
+        c = concentration(p.title)
+        if c and c != main and (not p.alternative or p.other_version):
+            p.alternative = p.other_version = True
+            p.best_deal = False
+            _add_note(p, OTHER_VERSION_NOTE.format(got=CONCENTRATION_LABEL[c], main=label))
+        elif not c and not p.alternative:
+            p.best_deal = False  # may be either: never "the best deal" next to offers that say what they are
+            _add_note(p, UNNAMED_CONCENTRATION_NOTE.format(kinds=" ولا ".join([label] + others)))
+    second = max((c for c in count if c != main), key=lambda c: (len(count[c]), -min(count[c])))
+    note = MAIN_CONCENTRATION.format(main=label, others=" و".join(others),
+                                     example=f"{(request or '').strip()} {CONCENTRATION_ASK[second]}".strip())
     return out, note
 
 
@@ -3162,7 +3223,7 @@ async def more_stores(ctx: dict) -> dict:
                                                   ctx.get("codes") or [])
     TIMES["widen"] = round(time.monotonic() - t, 1)
     _label_other_models(picks, ctx.get("raw") or "")
-    picks, _ = _perfume_line_up(picks, ctx.get("raw") or "", plan)
+    picks, _ = _perfume_line_up(picks, ctx.get("raw") or "", plan, found)
     _flag_price_outliers(found + picks)
     picks = _ordered(picks, options)
     used = llm.usage()

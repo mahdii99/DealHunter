@@ -26,6 +26,8 @@ class Product:
     alternative: bool = False  # not an exact match: offered because nothing exact was found, or another model
     # than the one the shopper named (shown after the exact ones, marked as an alternative)
     other_model: bool = False  # the shopper named a model ("Galaxy A15") and this is another one ("A16")
+    other_version: bool = False  # the same product in another version than the one shown first (a perfume's EDP
+    # below its EDT when the shopper named none), shown after the exact ones like an alternative
     coupon_price: Optional[float] = None  # lower price after a store coupon applied at checkout
     option: Optional[str] = None  # the option the shopper asked for and the price is for, e.g. "مقاس 46"
     option_ok: Optional[bool] = None  # True = its page says that option is in stock; None = the page doesn't say

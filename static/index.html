@@ -776,7 +776,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
           ${p.coupon_price ? `<span class="coupon">${L(`${fmt(p.coupon_price)} بعد كوبون ${fmt(p.price - p.coupon_price)} عند الدفع`, `${fmt(p.coupon_price)} after a ${fmt(p.price - p.coupon_price)} coupon at checkout`)}</span>` : ''}
           <span class="badges">
             <span class="badge store">${esc(p.store)}</span>
-            ${p.alternative ? `<span class="badge warn" title="${p.note && !p.other_model ? esc(p.note) : L('مش نفس الموديل اللي طلبته، معروض كبديل قريب', 'Not the model you asked for, shown as a close alternative')}">${L('بديل', 'Alternative')}</span>` : ''}
+            ${p.alternative ? `<span class="badge warn" title="${p.note && !p.other_model ? esc(p.note) : L('مش نفس الموديل اللي طلبته، معروض كبديل قريب', 'Not the model you asked for, shown as a close alternative')}">${p.other_version ? L('نوع تاني', 'Other version') : L('بديل', 'Alternative')}</span>` : ''}
             ${i === 0 && !p.alternative ? `<span class="badge ok">${t('cheap')}</span>` : ''}
             ${p.discount_pct && !(p.old_price > p.price) ? `<span class="badge deal">${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}</span>` : ''}
             ${p.best_deal ? `<span class="badge deal">${L('أحسن عرض', 'Best deal')}</span>` : ''}
@@ -869,7 +869,7 @@ function render(d, turn) {  // one assistant turn
     (alt ? `<div class="err">${otherModel ? L('مفيش تطابق مؤكد للموديل ده. دي بدائل قريبة (موديلات تانية) متعلم على كل واحدة إنها بديل:', 'No confirmed match for this model. These are close alternatives (other models), each marked as one:')
       : L('مالقيناش المطلوب بالظبط، ودي أقرب بدائل من متاجر حقيقية:', 'We didn’t find exactly that; these are the closest alternatives from real stores:')}</div>` : '') +
     `<div class="grid">${list.length ? list.map((x, rank) => (x.p.alternative && !alt && (rank === 0 || !list[rank - 1].p.alternative)
-      ? `<div class="alt-head">${L('بدائل قريبة: مش نفس الموديل اللي طلبته', 'Close alternatives: not the model you asked for')}</div>` : '') + card(x.p, x.i, rank, turn)).join('') : d.outage ? '' : `<div class="hint-line">${d.results.length ? t('noDeals') : L('ملقيناش عرض نقدر نتأكد من سعره من صفحة المتجر دلوقتي. جرّب تكتب الطلب بشكل تاني.', 'No offer whose price we could confirm on the store page right now. Try wording it differently.')}</div>`}</div>` +
+      ? `<div class="alt-head">${list.slice(rank).every(y => !y.p.alternative || y.p.other_version) ? L('نفس المنتج بنوع تاني (مختلف في المواصفات والسعر)', 'The same product in another version (other specs and price)') : L('بدائل قريبة: مش نفس الموديل اللي طلبته', 'Close alternatives: not the model you asked for')}</div>` : '') + card(x.p, x.i, rank, turn)).join('') : d.outage ? '' : `<div class="hint-line">${d.results.length ? t('noDeals') : L('ملقيناش عرض نقدر نتأكد من سعره من صفحة المتجر دلوقتي. جرّب تكتب الطلب بشكل تاني.', 'No offer whose price we could confirm on the store page right now. Try wording it differently.')}</div>`}</div>` +
     noonBox(d) +
     (d.deals_link ? `<div class="chips"><a class="deals-btn" href="/deals">${esc(t('dealsBtn'))}</a></div>` : '') +
     (d.more_stores && d.results.length && !d.pending ? `<div class="chips"><button class="chip more" type="button" data-more="1">${t('moreStores')}</button></div>` : '') +

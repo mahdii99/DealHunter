@@ -199,3 +199,42 @@ def test_answers_saved_before_get_the_perfume_check_too(monkeypatch):
                                      "results": rows, "summary": "دي العروض."}))
     assert [(r["price"], r["variant"]) for r in out["results"]] == [(7360, "EDT"), (19200, "EDP")]
     assert "EDT" in out["summary"] and "EDP" in out["summary"]
+
+
+def test_perfume_with_no_concentration_named_shows_the_main_one_first():
+    # live 2026-12-02 evening: "ديور سوفاج 100 مل" listed an EDP at 11,300 among the EDTs as if the same bottle,
+    # one offer named no concentration, and Jumia's "Dior Sauvage - EDT" sits at an /eau-sauvage-edt-... link
+    plan = {"queries": ["Dior Sauvage 100ml"], "product": {"kind": "perfume", "brand": "Dior"}}
+    offers = [P("Jumia", "Dior Sauvage - For  Men - EDT - 100ml", 7360,
+                "https://www.jumia.com.eg/ar/eau-sauvage-edt-for-men-100ml-dior-mpg41781.html"),
+              P("Amazon.eg", "Dior sauvage f068524009 eau de toilette for men (100ml)", 8180, "https://www.amazon.eg/dp/B0177IZKUC"),
+              P("Amazon.eg", "Sauvage by Dior for Men 100ml", 9480, "https://www.amazon.eg/dp/B08YLCRW1Z"),
+              P("Amazon.eg", "Dior Sauvage EDT for Men 100ml", 9985, "https://www.amazon.eg/dp/B0923585ML"),
+              P("Amazon.eg", "Sauvage by dior for men - edp 100 ml", 11300, "https://www.amazon.eg/dp/B079TQS99Q"),
+              P("Bloom Pharmacy", "Dior Sauvage EDT For Men - 100ml", 11555,
+                "https://www.bloompharmacy.com/products/dior-sauvage-edt-for-men-100ml")]
+    for p in offers:
+        p.best_deal = True
+    got, note = agent._perfume_line_up(offers, "ديور سوفاج 100 مل", plan)
+    assert len(got) == 6
+    edp = got[4]
+    assert edp.alternative and edp.other_version and not edp.best_deal and "EDP مش EDT" in edp.note
+    assert not any(p.alternative for p in got[:4] + got[5:])
+    assert not got[2].best_deal and "مش مكتوب فيه النوع" in got[2].note  # names no concentration
+    assert not got[0].best_deal and "رابط" in got[0].note  # the link says "Eau Sauvage"
+    assert got[1].best_deal and got[3].best_deal and not got[1].note
+    assert "الـ EDT" in note and "الـ EDP" in note and "او دو بارفان" in note
+    # the order: every EDT (cheapest first), then the EDP below them
+    assert [p.price for p in agent._show_order(got)] == [7360, 8180, 9480, 9985, 11555, 11300]
+    # served again (a saved answer): same answer, notes not doubled
+    again, note2 = agent._perfume_line_up(got, "ديور سوفاج 100 مل", plan)
+    assert note2 == note and again[4].alternative and again[0].note.count("رابط") == 1
+    # the shopper then names the EDP: it stays, and the offer naming none says so; every EDT goes
+    fresh = [P(p.store, p.title, p.price, p.url) for p in offers]
+    edp_only, _ = agent._perfume_line_up(fresh, "ديور سوفاج او دو بارفان 100 مل", plan)
+    assert [p.price for p in edp_only] == [9480, 11300]
+    assert "EDP ولا نوع تاني" in edp_only[0].note and not edp_only[1].alternative
+    # the "more stores" search counts the offers already shown when choosing the main one
+    more = [P("X", "Dior Sauvage EDP 100ml", 10500, "https://x/1")]
+    more_got, _ = agent._perfume_line_up(more, "ديور سوفاج 100 مل", plan, shown=got)
+    assert more_got[0].alternative and more_got[0].other_version
