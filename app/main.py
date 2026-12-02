@@ -2,6 +2,7 @@ import asyncio
 import faulthandler
 from concurrent.futures import ThreadPoolExecutor
 import calendar
+import copy
 import hashlib
 import hmac
 import io
@@ -245,6 +246,55 @@ async def _db(fn, *args, default=None, **kwargs):
         return default
 
 
+class _Flight:
+    """A search running now that other visitors asking the very same request wait for (single flight): one search's
+    LLM and web-search quota for everyone who asked it at the same moment (a popular product on launch day).
+    The visitors waiting see its progress lines and first offers too."""
+
+    def __init__(self):
+        self.done: asyncio.Future = asyncio.get_running_loop().create_future()  # its answer, or None: search yourself
+        self.listeners: list[tuple] = []  # (progress, partial) callbacks of the visitors waiting for it
+        self.said: str | None = None      # its last progress line and first offers, for a visitor who joins late
+        self.early: dict | None = None
+
+
+_FLIGHTS: dict[tuple, _Flight] = {}
+
+
+async def _join(flight: _Flight) -> dict | None:
+    """Waits for the same search another visitor started: its answer, or None when this visitor must search
+    themselves (that search stopped, became another request, or this shopper added to their own request)."""
+    steer = agent.STEER.get()
+    if steer is not None and steer.waiting():
+        return None
+    say, show = agent.PROGRESS.get(), agent.PARTIAL.get()
+    if say and flight.said:
+        say(flight.said)
+    if show and flight.early:
+        show(flight.early)
+    me = (say, show)
+    flight.listeners.append(me)
+    try:
+        while not flight.done.done():
+            if steer is None:
+                await asyncio.shield(flight.done)  # (shield: this visitor leaving doesn't stop the others' answer)
+                break
+            steer.changed.clear()
+            added = asyncio.ensure_future(steer.changed.wait())
+            try:
+                await asyncio.wait([flight.done, added], return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                added.cancel()
+            if steer.waiting():  # this shopper added to their request: it's no longer the same search
+                return None
+    finally:
+        flight.listeners.remove(me)
+    if flight.done.result() is None:
+        return None
+    log.info("same request already being searched for another visitor: their answer")
+    return copy.deepcopy(flight.done.result())
+
+
 async def _search(q: str, plan: dict | None = None, budget_text: str | None = None) -> dict:
     mk = market.current().code
     key = db.cache_key(q, mk)
@@ -252,6 +302,42 @@ async def _search(q: str, plan: dict | None = None, budget_text: str | None = No
         log.info("served from cache (prices checked again on the store pages)")
         log.info("=" * 70 + "\n")
         return {**await agent.recheck(hit), "cached": True}
+    same = (key, budget_text or "", bool(agent.NO_LLM.get()))
+    if not DEMO and (running := _FLIGHTS.get(same)) is not None and (shared := await _join(running)) is not None:
+        log.info("=" * 70 + "\n")
+        return shared
+    if DEMO or same in _FLIGHTS:  # (a visitor who stopped waiting to search their own way doesn't replace it)
+        return await _search_now(q, mk, key, plan, budget_text)
+    flight = _FLIGHTS[same] = _Flight()
+    say, show = agent.PROGRESS.get(), agent.PARTIAL.get()
+
+    def progress(text: str) -> None:
+        flight.said = text
+        for f in [say] + [p for p, _ in flight.listeners]:
+            if f:
+                f(text)
+
+    def partial(data: dict) -> None:
+        flight.early = data
+        for f in [show] + [e for _, e in flight.listeners]:
+            if f:
+                f(data)
+    tokens = agent.PROGRESS.set(progress), agent.PARTIAL.set(partial)
+    answer = None
+    try:
+        payload = await _search_now(q, mk, key, plan, budget_text)
+        if not payload.get("steered"):  # an answer to another request is no answer for the others
+            answer = copy.deepcopy(payload)
+        return payload
+    finally:
+        agent.PARTIAL.reset(tokens[1])
+        agent.PROGRESS.reset(tokens[0])
+        if _FLIGHTS.get(same) is flight:
+            del _FLIGHTS[same]
+        flight.done.set_result(answer)
+
+
+async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text: str | None) -> dict:
     t = time.monotonic()
     payload = await agent.run(q, plan=plan, budget_text=budget_text)
     if payload.get("steered"):  # the shopper added to it while it ran: saved as the request it became

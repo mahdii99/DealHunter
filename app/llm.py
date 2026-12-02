@@ -197,6 +197,12 @@ SLOW_FORGET = 3600      # a timeout this long after the last one starts a new st
 HEDGE_MIN = 4           # a model that hasn't answered after this long (or 40% of its timeout): ask the next one too,
 HEDGE_SHARE = 0.4       # and take whichever answers first, so one slow model can't use up the whole budget
 MAX_PARALLEL = 3        # at most this many models asked at once for one call
+# A hedge (a second model asked while the first is still answering) is only worth it when someone is waiting, and
+# the loser's request still counts on its provider's quota even when we cancel it. So background work (deals, the
+# price list, nightly checks) never hedges, and a hedge never goes to a model with a small free daily quota
+# (gemini flash 20/day, flash-lite 500/day, openrouter 50/day): those are kept for the calls that need them, and
+# are still asked when the models before them fail.
+SCARCE_DAILY = 1000
 STRONG_WAIT = 15         # the judge waits up to this for a strong model to free up before using a weaker one (planning: 3 s)
 STATE_FILE = Path(__file__).resolve().parent.parent / "debug" / "llm_state.json"
 
@@ -308,6 +314,11 @@ def calls_today(provider: str, model: str) -> tuple[int, int | None]:
     else:
         used = sum(v[0] for (d, m, _), v in _DAY.items() if d == day and m == model)
     return used, (lim[1] if lim else None)
+
+
+def scarce(provider: str, model: str) -> bool:
+    """A model with a small free daily quota (SCARCE_DAILY): never asked only as a hedge."""
+    return (entry := _limit_entry(provider, model)) is not None and entry[2] < SCARCE_DAILY
 
 
 def over_budget(provider: str, model: str, background: bool) -> bool:
@@ -987,8 +998,16 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             return budget_s - (time.monotonic() - start)
 
         async def choose(idle: bool):
-            """The next model to try, or None. Waits for a resting model only when nothing else is running."""
+            """The next model to try, or None. Waits for a resting model only when nothing else is running.
+            A hedge (idle False: another model is still answering) skips the models with a small daily quota."""
             left = left_now()
+            if queue and not idle:
+                plenty = next((x for x in queue if not scarce(x[0], x[1])), None)
+                if plenty is None:
+                    return None
+                if plenty is not queue[0]:
+                    queue.remove(plenty)
+                    return plenty
             if queue:
                 a = queue.pop(0)
                 if prefer == "strong" and not preferred(a):
@@ -1039,12 +1058,13 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
 
         running: dict[asyncio.Task, tuple[str, float]] = {}
         last_launch, exhausted, answered = -1e9, False, False
+        parallel = 1 if behind else MAX_PARALLEL  # nobody waits for background work: one model at a time
         try:
             while True:
                 left = left_now()
                 if left <= 0.5 or (not running and (left < 2 or exhausted)):
                     break
-                can_launch = (not running or (len(running) < MAX_PARALLEL and not exhausted
+                can_launch = (not running or (len(running) < parallel and not exhausted
                                               and time.monotonic() - last_launch >= hedge)) and left >= 2
                 if can_launch:
                     nxt = await choose(idle=not running)
@@ -1058,8 +1078,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         continue
                     if not running:
                         break
-                    exhausted = not queue  # nothing more to start for now: just wait for the ones running
-                wait = left if len(running) >= MAX_PARALLEL or exhausted else max(0.05, last_launch + hedge - time.monotonic())
+                    # nothing more to start for now (or only small-quota models, never a hedge): wait for the ones running
+                    exhausted = all(scarce(x[0], x[1]) for x in queue)
+                wait = left if len(running) >= parallel or exhausted else max(0.05, last_launch + hedge - time.monotonic())
                 done, _ = await asyncio.wait(list(running), timeout=min(wait, left_now()),
                                              return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
