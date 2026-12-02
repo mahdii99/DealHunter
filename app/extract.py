@@ -72,6 +72,29 @@ def _visible_text(html: str) -> str:
     return re.sub(r"\s+", " ", unescape(strip_tags(text)))
 
 
+# "Prices from other sellers From 8,600 LE", "Other sellers (10) from EGP 8,600", "عروض بائعين آخرين تبدأ من 8,600":
+# the product page itself names a lower price of the same product from another seller on it
+_OTHER_SELLERS = re.compile(
+    r"(?i)(?:prices?\s+from\s+other\s+sellers|other\s+sellers|other\s+offers|more\s+buying\s+choices|"
+    r"(?:بائعين|بائعون|بياعين|تجار)\s+(?:آخرين|اخرين|آخرون|تانيين)|عروض\s+(?:أخرى|اخرى))"
+    r"[^0-9\n]{0,40}?(?:\(\d{1,3}\)\s*)?[^0-9\n]{0,20}?(?:from|starting\s+(?:at|from)|يبدأ\s+من|تبدأ\s+من|من)\s*"
+    r"(?:EGP|LE|L\.E\.?|ج\.م\.?|جنيه)?\s*([0-9][0-9,]{0,9}(?:\.\d{1,2})?)\s*(?:EGP|LE|L\.E|ج\.م|جنيه)?")
+
+
+def other_sellers_from(html: str) -> float | None:
+    """The lowest price of other sellers the product page itself shows for its product, or None."""
+    if not html or not re.search(r"(?i)other\s+(?:sellers|offers)|buying\s+choices|بائعين|بياعين|تجار|عروض", html):
+        return None
+    m = _OTHER_SELLERS.search(_visible_text(html))
+    if not m:
+        return None
+    try:
+        value = float(m.group(1).replace(",", ""))
+    except ValueError:
+        return None
+    return value if value >= 10 else None
+
+
 def _page_says_sold_out(html: str, visible: str, title: str) -> bool | None:
     """Single product page: what the shopper sees next to the title/price wins over the page's data
     (some stores keep 'InStock' in their data while the button says 'غير متوفر')."""
