@@ -9,7 +9,7 @@ import pytest
 
 from app import agent, websearch
 from app.models import Product
-from tests.test_catalog import _stock, _web_and_llm
+from tests.test_catalog import _own_database, _stock, _web_and_llm  # noqa: F401 (its own database)
 
 
 @pytest.fixture(autouse=True)
