@@ -2083,6 +2083,17 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     return picks
 
 
+NEAR_SIZE_UNDER = 4  # fewer exact offers than this: the brand and kind asked for whose title gives no size join them
+UNSURE_SIZE_NOTE = "قريب من طلبك: المقاس مش مكتوب في اسمه، اتأكد منه في صفحة المتجر"
+
+
+def _mark_unsure_size(p: Product) -> Product:
+    p.alternative = True
+    p.best_deal = False
+    p.note = UNSURE_SIZE_NOTE + (f". {p.note}" if p.note and UNSURE_SIZE_NOTE not in p.note else "")
+    return p
+
+
 def _mark_other_model(p: Product) -> Product:
     if not p.other_model:
         p.alternative = p.other_model = True
@@ -3467,6 +3478,12 @@ def _shelf_offers(raw: str, request: str, exact: bool = True) -> list[Product]:
         alts |= {_fold(a) for e in list(alts) for a in BRAND_ALIASES.get(e, ()) + tuple(kind_synonyms(e))}
         if alts not in groups:
             groups.append(alts)
+    # a size ("14 قدم", "10 كيلو") is checked by why_not (a title may not say it): not one of the words most of which
+    # a title must have, or a fridge titled in liters never reaches that check
+    sizes = wanted_sizes(english_words(_without_budget(request)))
+    size_words = {n for n, _ in sizes} | {u for _, u in sizes}
+    groups = [g for g in groups if not g & size_words and not (g & set(AR_WORDS) and {AR_WORDS.get(a) for a in g} & size_words)] \
+        if size_words else groups
     if not groups:
         return []
     codes = [next(iter(g)) for g in groups if re.search(r"[a-z]", next(iter(g))) and re.search(r"\d", next(iter(g)))]
@@ -3548,7 +3565,10 @@ def _fitting(products: list[Product], eng: str) -> list[Product]:
     (a case "compatible with" it) are left out unless the shopper asked for one, and so are those under a quarter of
     the middle price of the fitting products."""
     # who it's for is checked on its own (_why_not): "men" is inside "women"
-    words = [_squash_size(w) for w in eng.split() if _squash_size(w) and w not in ("men", "women")]
+    sizes = wanted_sizes(eng)  # a size is checked by why_not: a title may not say it (a fridge in liters, not feet)
+    size_words = {n for n, _ in sizes} | {u for _, u in sizes}
+    words = [_squash_size(w) for w in eng.split() if _squash_size(w) and w not in ("men", "women")
+             and w not in size_words]
     if not words:
         return []
     synonyms = {w: {x for x in map(_squash_size, kind_synonyms(w)) if len(x) >= 4 or x in ("edp", "edt")}
@@ -3625,6 +3645,11 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     pool = shelf + fitting[:OUTAGE_MAX]
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
+    if len(picks) < NEAR_SIZE_UNDER:
+        # live 2026-12-02: "ثلاجة توشيبا 14 قدم" showed one vague page, and left out six real Toshiba fridges whose
+        # titles give liters, not feet. The brand and kind they asked for, with a size the title doesn't say, come
+        # after the exact ones, marked as close to the request ("check the size")
+        picks += [_mark_unsure_size(p) for p in pool if why[p.url] == "size?" and fits(p)][:OUTAGE_MAX - len(picks)]
     if not picks:  # not the model they named anywhere: the same brand's other models, marked as alternatives
         near = pool + [p for p in await asyncio.to_thread(_shelf_offers, raw, request, False) if p.url not in have]
         picks = [_mark_other_model(p) for p in near if other_variant(p.title, eng) and fits(p)
@@ -3650,6 +3675,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     elif shown:
         summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض {budget + ' ' if budget else ''}من فهرس الأسعار بتاعنا "
                    f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")
+        if any(p.alternative and not p.other_model for p in shown):
+            summary += " اللي عليها \"بديل\" نفس الماركة والنوع بس المقاس مش مكتوب في اسمها، فاتأكد منه."
         if wishes:  # "كاميرته حلوة": no rule can compare that, only a model
             summary += f" مقدرتش أقارن \"{' '.join(wishes)}\" من غير الموديلات الذكية."
         summary += f" جرب تاني {later} لبحث أدق في كل المتاجر."

@@ -767,7 +767,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
           ${p.coupon_price ? `<span class="coupon">${L(`${fmt(p.coupon_price)} بعد كوبون ${fmt(p.price - p.coupon_price)} عند الدفع`, `${fmt(p.coupon_price)} after a ${fmt(p.price - p.coupon_price)} coupon at checkout`)}</span>` : ''}
           <span class="badges">
             <span class="badge store">${esc(p.store)}</span>
-            ${p.alternative ? `<span class="badge warn" title="${L('مش نفس الموديل اللي طلبته، معروض كبديل قريب', 'Not the model you asked for, shown as a close alternative')}">${L('بديل', 'Alternative')}</span>` : ''}
+            ${p.alternative ? `<span class="badge warn" title="${p.note && !p.other_model ? esc(p.note) : L('مش نفس الموديل اللي طلبته، معروض كبديل قريب', 'Not the model you asked for, shown as a close alternative')}">${L('بديل', 'Alternative')}</span>` : ''}
             ${i === 0 && !p.alternative ? `<span class="badge ok">${t('cheap')}</span>` : ''}
             ${p.discount_pct && !(p.old_price > p.price) ? `<span class="badge deal">${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}</span>` : ''}
             ${p.best_deal ? `<span class="badge deal">${L('أحسن عرض', 'Best deal')}</span>` : ''}
