@@ -293,3 +293,14 @@ def test_judge_refusing_every_offer_of_the_named_product_keeps_them_to_check():
     finally:
         agent.llm.ask_json = orig
     assert [p.price for p in picks] == [7360, 8180]
+
+
+def test_perfume_testers_go_unless_asked_for():
+    # live 2026-12-02: "Sauvage Dior Men's perfume, 100ML (Tester)" kept by the judge, first as the cheapest
+    offers = [P("El Ghazawy", "Sauvage Dior Men's perfume, 100ML (Tester)", 7150, "https://g/1"),
+              P("Amazon.eg", "Dior sauvage eau de toilette for men (100ml)", 8180, "https://a/1")]
+    got, _ = agent._perfume_line_up(offers, "برفان ديور سوفاج 100 ملي")
+    assert [p.price for p in got] == [8180]
+    fresh = [P(p.store, p.title, p.price, p.url) for p in offers]
+    got, _ = agent._perfume_line_up(fresh, "برفان ديور سوفاج تستر 100 ملي")
+    assert [p.price for p in got] == [7150, 8180]

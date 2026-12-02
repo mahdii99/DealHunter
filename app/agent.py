@@ -2558,8 +2558,11 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
     out = []
     for p in picks:
         title_ml = re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)\s*ml(?![a-z])", _fold(p.title))
-        why = ("edition" if other_edition(p.title, terms) else "concentration" if other_concentration(p.title, said + " perfume")
-               else "size" if sizes and title_ml and not set(sizes) & set(title_ml) else None)
+        # a tester or a copy ("inspired by") isn't the perfume named, whatever kept it (live 2026-12-02: a
+        # "Sauvage 100ML (Tester)" kept by the judge with a note, first in the list as the cheapest)
+        why = (copy_or_tester(p.title, terms) or ("edition" if other_edition(p.title, terms)
+               else "concentration" if other_concentration(p.title, said + " perfume")
+               else "size" if sizes and title_ml and not set(sizes) & set(title_ml) else None))
         if why and (not p.alternative or p.other_version):  # (another version shown below: not when one is named)
             log.info("agent: perfume %s left out (%s): %s", p.store, why, p.title[:80])
             continue
