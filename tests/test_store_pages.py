@@ -198,3 +198,15 @@ def test_well_known_store_that_opened_before_is_always_asked(monkeypatch):
     res = _run(handler, ["https://www.jumia.com.eg/p/1", "https://slow.test/p/1"])
     assert not isinstance(res[0], Exception) and isinstance(res[1], agent.HostSlow)
     assert calls == ["www.jumia.com.eg"]
+
+
+def test_code_scripts_without_a_price_key_are_not_decoded(monkeypatch):
+    from app import extract
+    seen = []
+    real = extract._objects
+    monkeypatch.setattr(extract, "_objects", lambda t: (seen.append(t), real(t))[1])
+    html = ('<script>var a={"widget":{"x":1}};function f(){return {"y":2}}</script>'
+            '<script>window.p={"name":"Phone X","price":"1,000","url":"/p/x"}</script>')
+    got = extract.extract_products(html, "S", "https://s.test/")
+    assert [p.price for p in got] == [1000.0]
+    assert len(seen) == 1 and '"price"' in seen[0]
