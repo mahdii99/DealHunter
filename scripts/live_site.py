@@ -74,7 +74,9 @@ def report(text: str, got: dict) -> str:
     if d.get("no_llm_funnel"):
         lines.append("  no-model steps: " + ", ".join(f"{k} {v}" for k, v in d["no_llm_funnel"].items()))
     for p in (d.get("results") or [])[:8]:
-        lines.append(f"    {p.get('price')} | {p.get('store')} | {(p.get('title') or '')[:70]}")
+        coupon = f" (coupon {p['coupon_price']})" if p.get("coupon_price") else ""
+        lines.append(f"    {p.get('price')}{coupon} | {p.get('store')} | {(p.get('title') or '')[:70]}")
+        lines.append(f"        {p.get('url')}")
     noon = d.get("noon") or []
     lines.append(f"  noon links (no price): {len(noon)}")
     for n in noon:
