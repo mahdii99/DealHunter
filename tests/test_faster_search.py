@@ -153,3 +153,58 @@ def test_store_pages_are_parsed_a_few_at_a_time(monkeypatch):
             await asyncio.gather(*(agent._fetch_page(c, sem, f"https://shop{i}.test/p/{i}") for i in range(8)))
     asyncio.run(go())
     assert most[0] <= agent.PARSE_PARALLEL
+
+
+def _page(name: str, price: int) -> str:
+    return ('<html><head><script type="application/ld+json">{"@type":"Product","name":"%s",'
+            '"offers":{"@type":"Offer","price":"%d","priceCurrency":"EGP"}}</script></head><body>'
+            '<h1>%s</h1><span>%d EGP</span></body></html>' % (name, price, name, price))
+
+
+def test_each_offer_is_shown_as_soon_as_its_own_page_confirms_it(monkeypatch):
+    """The checked offers used to come all together when the slowest page answered (live 2026-12-02: Samsung A56's
+    Amazon and B.TECH offers judged at 18 s, on screen only with the answer at 65 s). Now each one is passed on as
+    soon as its page confirmed it, and a page that came in time is checked even when others are still loading."""
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    monkeypatch.setattr(agent, "PAGE_REUSE_SECONDS", 0)
+    delays = {"btech.com": 0.0, "www.amazon.eg": 0.5}
+
+    async def fake_fetch(client, sem, url, timeout=0, even_slow=False, patient=False):
+        key = url.split("/")[2]
+        await asyncio.sleep(delays[key])
+        html = _page("Samsung Galaxy A56", 18999 if key == "btech.com" else 19500)
+        return agent._parse_page(url, httpx.Response(200, text=html, request=httpx.Request("GET", url)))
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    picks = [Product("Amazon.eg", "Samsung Galaxy A56", 19500, "https://www.amazon.eg/dp/B0DZHP3Q8M"),
+             Product("B.TECH", "Samsung Galaxy A56", 18999, "https://btech.com/en/p/samsung-galaxy-a56-256gb-8gb")]
+    seen: list[tuple[float, list[str]]] = []
+
+    async def go():
+        t = time.monotonic()
+        out = await agent.checked_only(picks, on_checked=lambda done: seen.append(
+            (time.monotonic() - t, [p.store for p in done])))
+        return out, time.monotonic() - t
+    (shown, unchecked, gone), took = asyncio.run(go())
+    assert {p.store for p in shown} == {"Amazon.eg", "B.TECH"} and not unchecked and gone == 0
+    assert [s for _, s in seen] == [["B.TECH"], ["B.TECH", "Amazon.eg"]]
+    assert seen[0][0] < 0.3 < took  # B.TECH on screen before Amazon's page even arrived
+    assert all(p.checked_at for p in shown)
+
+
+def test_a_preview_never_shrinks_the_offers_on_screen():
+    sent = []
+    p = lambda n: Product("B.TECH", f"TV {n}", 1000 + n, f"https://btech.com/en/p/tv-{n}")
+
+    def go():
+        agent.SCREEN.set({"n": 0})
+        token = agent.PARTIAL.set(sent.append)
+        try:
+            agent._preview([p(1), p(2)], {"request": "tv"}, "tv", "", "x")
+            assert agent._preview([p(3)], {"request": "tv"}, "tv", "", "x") is False  # fewer: not sent
+            agent._preview([p(1), p(2), p(3)], {"request": "tv"}, "tv", "", "x")
+            agent._preview([p(4)], {"request": "tv"}, "tv", "", "x", grow=False)  # the round's own final word
+        finally:
+            agent.PARTIAL.reset(token)
+    import contextvars
+    contextvars.copy_context().run(go)
+    assert [len(d["results"]) for d in sent] == [2, 3, 1]

@@ -803,16 +803,40 @@ PARTIAL: contextvars.ContextVar = contextvars.ContextVar("partial", default=None
 SHELF_SHOWN: contextvars.ContextVar = contextvars.ContextVar("shelf_shown", default=None)
 
 
-def _partial(data: dict) -> None:
+# how many checked offers the shopper's screen shows now (this search's previews): a preview that grows the list
+# replaces it, one with fewer offers doesn't (an offer seen mustn't vanish while the search goes on)
+SCREEN: contextvars.ContextVar = contextvars.ContextVar("screen", default=None)
+
+
+def _partial(data: dict, grow: bool = False) -> bool:
+    """Sends a preview of the answer to the page. `grow`: only when it shows more offers than the screen does now.
+    True when sent."""
     if (steer := STEER.get()) is not None and steer.waiting():
-        return  # the shopper added to the request: these offers were picked for the old one (the answer re-checks them)
+        return False  # the shopper added to the request: these offers were picked for the old one (the answer re-checks them)
     shelf = SHELF_SHOWN.get()
     if shelf and len(data.get("results") or []) < MIN_RESULTS:
         have = {r.get("url") for r in data.get("results") or []}
         data = {**data, "results": list(data.get("results") or []) + [r for r in shelf if r["url"] not in have]}
         data["count"] = len(data["results"])
+    screen = SCREEN.get()
+    n = len(data.get("results") or [])
+    if grow and screen is not None and n <= screen["n"]:
+        return False
+    if screen is not None:
+        screen["n"] = n
     if (show := PARTIAL.get()) is not None:
         show(data)
+    return True
+
+
+def _preview(offers: list[Product], plan: dict, raw: str, options: str, note: str, grow: bool = True) -> bool:
+    """Checked offers shown while the search goes on, in the order and mix the answer uses."""
+    firsts = _shown_varied(_ordered(_label_other_models(list(offers), raw), options), plan)
+    if not firsts:
+        return False
+    return _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts),
+                     "request": plan.get("request") or raw, "understood": plan.get("understood", ""),
+                     "summary": _honest_summary("", firsts), "note": note}, grow=grow)
 
 
 class Steer:
@@ -2615,6 +2639,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     """Search for one request. `plan` comes from plan_turn() when the chat already planned it;
     `budget_text` is what the shopper actually wrote (all their messages), used to check a budget is real."""
     TIMES.clear()
+    SCREEN.set({"n": 0})
     more: dict | None = None  # what another search round in more stores needs, when the shopper may ask for one
     if plan is None:
         llm.reset_usage()  # (a chat turn resets it before planning, in main._chat_turn)
@@ -2775,12 +2800,16 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if early:
         gone = early["gone"]
         picks = early["later"] + picks
+        unchecked += early.get("unchecked") or []
     # (with nothing found at all, too: the round in other stores below is the shopper's only chance of an offer)
     if (picks or shown_first or source == "web") and VERIFY_PICKS:
         if picks:
             _progress(f"بفتح صفحة كل نتيجة ({len(picks)}) وبتأكد إنها متوفرة وإن سعرها لسه زي ما هو...")
         tv = time.monotonic()
-        picks, more_unchecked, more_gone = await checked_only(picks, options)
+        before = list(shown_first)
+        # each web offer joins the ones on screen as soon as its own page confirms it (not after the slowest page)
+        picks, more_unchecked, more_gone = await checked_only(
+            picks, options, on_checked=lambda done: _preview(before + done, plan, raw, options, MORE_NOTE))
         TIMES["verify"] = round(time.monotonic() - tv, 1)
         seen_ids = {_vid(p) for p in shown_first}
         picks = shown_first + [p for p in picks if _vid(p) not in seen_ids]
@@ -3091,30 +3120,37 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
         # close alternatives are only offered when no store at all has the product: not before the web is searched
         picks = [p for p in {id(p): p for p in picks}.values() if not p.alternative]
         _hand(handoff, {"pool": pool, "picks": picks})
-        shown, unchecked, gone = await checked_only(picks, options, quick=True) if picks else ([], [], 0)
+
+        def show(done: list[Product]) -> None:  # each offer as soon as its own page confirmed it
+            if _preview(done, plan, raw, options, FIRST_NOTE) and judged is not None:
+                judged["sent"] = True  # the index-only preview (if still running) must not replace this
+        # the full check (not a quick one whose unfinished pages were opened again with the answer, live 2026-12-02:
+        # Samsung A56's Amazon and B.TECH offers judged at 18 s, shown only with the answer at 65 s): each offer
+        # appears the moment its page confirms it, side by side with the other stores' search
+        shown, unchecked, gone = await checked_only(picks, options, on_checked=show) if picks else ([], [], 0)
     except Exception as e:  # the full search still runs
         log.warning("agent: first results failed: %s: %s", type(e).__name__, e)
         if handoff is not None and handoff.done() and handoff.result() is not None:
             # judged already (the web offers' judge counts on that): its picks are checked with the full answer
-            return {"pool": pool, "shown": [], "later": picks, "gone": 0, "typical": typical}
+            return {"pool": pool, "shown": [], "later": picks, "gone": 0, "typical": typical, "unchecked": []}
         _hand(handoff, None)
         return None
     finally:
         _hand(handoff, None)  # (cancelled before the judge answered)
-    # pages the quick check had no time for are checked again with the full answer (not lost)
-    later_urls = {u["url"] for u in unchecked}
-    later = [p for p in picks if p.url in later_urls]
     TIMES["first_results"] = round(time.monotonic() - t, 1)
     log.info("agent: %d first results from our price list in %.1fs", len(shown), time.monotonic() - t)
     if judged is not None:
         judged["sent"] = True  # the index-only preview (if still running) must not replace this
     if shown:
-        firsts = _shown_varied(_ordered(_label_other_models(list(shown), raw), options), plan)
-        _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
-                  "understood": plan.get("understood", ""),
-                  "summary": _honest_summary("", firsts),
-                  "note": "دي أول عروض من المتاجر الكبيرة واتأكدنا من سعرها، ولسه بدور في باقي المتاجر..."})
-    return {"pool": pool, "shown": shown, "later": later, "gone": gone, "typical": typical}
+        _preview(shown, plan, raw, options, FIRST_NOTE, grow=False)
+    # an offer its page didn't confirm in the full check isn't checked a second time with the answer (it rarely
+    # confirms then, and the shopper waited for it): never shown, like any other
+    return {"pool": pool, "shown": shown, "later": [], "gone": gone, "typical": typical, "unchecked": unchecked}
+
+
+FIRST_NOTE = "دي أول عروض من المتاجر الكبيرة واتأكدنا من سعرها، ولسه بدور في باقي المتاجر..."
+INDEX_NOTE = "دي أول عروض لقيناها في فهرس الأسعار بتاعنا واتأكدنا من سعرها دلوقتي، ولسه بدور في باقي المتاجر..."
+MORE_NOTE = "دي العروض اللي اتأكدنا من سعرها لحد دلوقتي، ولسه بتأكد من الباقي..."
 
 
 def _hand(future: asyncio.Future | None, value) -> None:
@@ -3271,14 +3307,17 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
 
 
 async def _verify_stock(picks: list[Product], options: str = "", patient: bool = False,
-                        quick: bool = False, use_llm: bool = True, take_moved: bool = False) -> tuple[list[Product], int]:
+                        quick: bool = False, use_llm: bool = True, take_moved: bool = False,
+                        on_checked=None) -> tuple[list[Product], int]:
     """Before results are shown, open each one's own product page: drop it when the store now says sold out,
     take the page's current price when it changed, and mark it `verified` only when that page, opened just now,
     shows the price we'd show (or its own product data says exactly that price). Anything else - a page we
     can't open, a listing page, a copy kept by a search service - can be old or another option's price.
     `options`: what the shopper must pick on the page (e.g. "مقاس 46"): then the LLM reads every page for that
     option, and an offer whose page doesn't offer it or has it sold out is dropped like a sold-out one.
-    Returns (picks still for sale, how many were dropped as sold out or without the shopper's option)."""
+    Returns (picks still for sale, how many were dropped as sold out or without the shopper's option).
+    `on_checked(offers)`: called with the offers confirmed so far each time one more is, so the page can show each
+    offer as soon as its own page confirmed it (not when the slowest of them answered)."""
     for p in picks:
         p.verified = False
     todo = sorted((p for p in picks if _page_id(p.url)), key=_paid)[:VERIFY_MAX]
@@ -3287,57 +3326,92 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     sold: set[int] = set()
     to_read: list[tuple[Product, str]] = []  # pages the LLM reads for their main product's price
     started = time.monotonic()
+    confirmed = [0]
+
+    def confirm() -> None:  # one more offer confirmed on its own page: shown right away (on_checked)
+        if on_checked is None:
+            return
+        done = [q for q in todo if q.verified and id(q) not in sold]
+        if len(done) > confirmed[0]:
+            confirmed[0] = len(done)
+            now = time.time()
+            for q in done:
+                q.checked_at = now
+            try:
+                on_checked(done)
+            except Exception as e:  # showing it early never costs the check
+                log.warning("agent: showing checked offers failed: %s: %s", type(e).__name__, e)
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(8)
-        pages = await _within(PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE,
-                              [_fetch_page(client, sem, p.url, patient=True) if patient else _fetch_page(client, sem, p.url)
-                               for p in todo],
-                              more=None if patient or quick else (KNOWN_PAGES_EXTRA, [trust.is_known(p.url) for p in todo]))
-        pages = await _shopify_live(client, sem, todo, pages,
-                                    PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE)
+        deadline = PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE
         retry = []
-        def check_pages() -> None:  # CPU work on every page: in a worker thread, the server keeps answering
-            for p, res in zip(todo, pages):
-                if isinstance(res, Exception):
-                    retry.append(p)
-                    continue
-                products, html = res
-                coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
-                pid = _page_id(p.url)
-                by_link = [q for q in products if _page_id(q.url) == pid]
-                same = by_link or (products if len(products) == 1 else [])
-                if not p.image:  # offers read from text (no picture there): the product page's own picture
-                    p.image = next((q.image for q in same if q.image), None) or extract_mod.page_image(html, p.url)
-                if same:
-                    _count_read(False)
-                    # the option at our price, when the page's data lists its options; else its cheapest
-                    q = next((x for x in same if abs(x.price - p.price) < 1 and x.in_stock is not False), None) \
-                        or min(same, key=_paid)
-                    if q.in_stock is False:
-                        sold.add(id(p))
-                        continue
-                    if by_link and abs(q.price - p.price) >= 1 and _price_moved(html, p.price, q.price):
-                        log.info("agent: %s price now %g (was %g)", p.store, q.price, p.price)
-                        p.price, p.old_price, p.coupon_price = q.price, q.old_price, q.coupon_price
-                        p.discount_pct = _discount(p)
-                    p.in_stock = True if q.in_stock is None else q.in_stock
-                    # the page's own data says this price for this product (a single product on the page must
-                    # also show it: it may be the page's main item or something else)
-                    p.verified = abs(q.price - p.price) < 1 and (bool(by_link) or shows(_shown_numbers(html), p.price))
-                    if options and p.verified and q.in_stock is True and _size_option_shown(options, q.title, html):
-                        # the shopper's option is a size (256 GB, 55 inch, 10 kg) that this page's own product is: its
-                        # name says so and the page has no choices of its own, so its in-stock price is that option's
-                        p.option, p.option_ok = options, True
-                    elif options:  # the page's data is for the product, not the shopper's size/color: the LLM reads it
-                        p.verified = False
-                    if not p.verified:
-                        to_read.append((p, html))
-                    continue
-                if extract_mod._page_says_sold_out(html, extract_mod._visible_text(html), p.title):
+
+        def check_page(p: Product, res) -> None:  # CPU work: in a worker thread, the server keeps answering
+            products, html = res
+            coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
+            pid = _page_id(p.url)
+            by_link = [q for q in products if _page_id(q.url) == pid]
+            same = by_link or (products if len(products) == 1 else [])
+            if not p.image:  # offers read from text (no picture there): the product page's own picture
+                p.image = next((q.image for q in same if q.image), None) or extract_mod.page_image(html, p.url)
+            if same:
+                _count_read(False)
+                # the option at our price, when the page's data lists its options; else its cheapest
+                q = next((x for x in same if abs(x.price - p.price) < 1 and x.in_stock is not False), None) \
+                    or min(same, key=_paid)
+                if q.in_stock is False:
                     sold.add(id(p))
-                    continue
-                to_read.append((p, html))
-        await asyncio.to_thread(check_pages)
+                    return
+                if by_link and abs(q.price - p.price) >= 1 and _price_moved(html, p.price, q.price):
+                    log.info("agent: %s price now %g (was %g)", p.store, q.price, p.price)
+                    p.price, p.old_price, p.coupon_price = q.price, q.old_price, q.coupon_price
+                    p.discount_pct = _discount(p)
+                p.in_stock = True if q.in_stock is None else q.in_stock
+                # the page's own data says this price for this product (a single product on the page must
+                # also show it: it may be the page's main item or something else)
+                p.verified = abs(q.price - p.price) < 1 and (bool(by_link) or shows(_shown_numbers(html), p.price))
+                if options and p.verified and q.in_stock is True and _size_option_shown(options, q.title, html):
+                    # the shopper's option is a size (256 GB, 55 inch, 10 kg) that this page's own product is: its
+                    # name says so and the page has no choices of its own, so its in-stock price is that option's
+                    p.option, p.option_ok = options, True
+                elif options:  # the page's data is for the product, not the shopper's size/color: the LLM reads it
+                    p.verified = False
+                if not p.verified:
+                    to_read.append((p, html))
+                return
+            if extract_mod._page_says_sold_out(html, extract_mod._visible_text(html), p.title):
+                sold.add(id(p))
+                return
+            to_read.append((p, html))
+
+        check_lock = asyncio.Lock()  # one page checked at a time (the free server's small CPU), as each one arrives
+
+        async def check(p: Product, res) -> None:
+            async with check_lock:
+                await asyncio.to_thread(check_page, p, res)
+            if p.verified:
+                confirm()
+
+        checks: dict[int, asyncio.Future] = {}
+
+        async def fetch(i: int, p: Product):
+            res = await (_fetch_page(client, sem, p.url, patient=True) if patient else _fetch_page(client, sem, p.url))
+            if not shopify.is_product_page(p.url, res[1]):  # (a Shopify page is checked with its live data below)
+                # checked as soon as it arrives, outside the pages' deadline: a page that came in time is never lost
+                checks[i] = asyncio.ensure_future(check(p, res))
+            return res
+        pages = await _within(deadline, [fetch(i, p) for i, p in enumerate(todo)],
+                              more=None if patient or quick else (KNOWN_PAGES_EXTRA, [trust.is_known(p.url) for p in todo]))
+        try:
+            pages = await _shopify_live(client, sem, todo, pages, deadline)
+        finally:
+            if checks:
+                await asyncio.gather(*checks.values())
+        for i, (p, res) in enumerate(zip(todo, pages)):
+            if isinstance(res, Exception):
+                retry.append(p)
+            elif i not in checks:
+                await check(p, res)
         if retry:  # the reader service opens the page now (where robots.txt allows): live, not a stored copy
             texts, _ = await fetchers.read_pages(client, [p.url for p in retry],
                                                  deadline=QUICK_DEADLINE if quick else VERIFY_READER_DEADLINE)
@@ -3362,9 +3436,28 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     if to_read and llm.available():
         llm_sem = asyncio.Semaphore(VERIFY_LLM_PARALLEL)
 
+        def take(p: Product, got: Product | None) -> None:
+            if got is None:
+                return
+            if got.in_stock is False or got.option_ok is False:
+                if got.option_ok is False:
+                    log.info("agent: %s: %s not offered or sold out on its page", p.store, options)
+                sold.add(id(p))
+                return
+            p.option, p.option_ok = got.option, got.option_ok
+            if abs(got.price - p.price) >= 1:
+                if not p.price / 2 <= got.price <= p.price * 2:  # far off: another item, not this offer
+                    return
+                log.info("agent: %s page price %g (was %g)", p.store, got.price, p.price)
+                p.price, p.old_price, p.coupon_price = got.price, None, None
+                p.discount_pct = _discount(p)
+            p.in_stock = True if got.in_stock is None else got.in_stock
+            p.verified = True
+            confirm()
+
         async def read(i: int, p: Product, page: str):
             async with llm_sem:  # each read starts on another model, so per-minute limits hold
-                return await _read_main_price(p.url, page, p.title, spread=i, wanted=options)
+                take(p, await _read_main_price(p.url, page, p.title, spread=i, wanted=options))
         # well-known stores first: when time runs out, the offers shoppers trust most are the ones checked
         # a size/color to check means every page is read (not only those without product data): more reads, more time
         cap, deadline = (VERIFY_LLM_MAX + 8, VERIFY_LLM_DEADLINE + 8) if options else (VERIFY_LLM_MAX, VERIFY_LLM_DEADLINE)
@@ -3377,24 +3470,9 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             deadline = max(VERIFY_LLM_MIN, min(deadline, VERIFY_TOTAL + (8 if options else 0)
                                                - (time.monotonic() - started)))
         to_read = sorted(to_read, key=lambda x: (not x[0].trusted, -(x[0].trust_score or 0), _paid(x[0])))[:cap]
-        reads = await _within(deadline, [read(i, p, page) for i, (p, page) in enumerate(to_read)])
-        for (p, _), got in zip(to_read, reads):
-            if isinstance(got, Exception) or got is None:
-                continue
-            if got.in_stock is False or got.option_ok is False:
-                if got.option_ok is False:
-                    log.info("agent: %s: %s not offered or sold out on its page", p.store, options)
-                sold.add(id(p))
-                continue
-            p.option, p.option_ok = got.option, got.option_ok
-            if abs(got.price - p.price) >= 1:
-                if not p.price / 2 <= got.price <= p.price * 2:  # far off: another item, not this offer
-                    continue
-                log.info("agent: %s page price %g (was %g)", p.store, got.price, p.price)
-                p.price, p.old_price, p.coupon_price = got.price, None, None
-                p.discount_pct = _discount(p)
-            p.in_stock = True if got.in_stock is None else got.in_stock
-            p.verified = True
+        # each read is taken as soon as it answers (and its offer shown, with on_checked); a read still running at
+        # the deadline gives nothing
+        await _within(deadline, [read(i, p, page) for i, (p, page) in enumerate(to_read)])
     for p in todo:
         if not p.verified and id(p) not in sold:
             log.info("agent: %s: no confirmed price on its page, not shown", p.store)
@@ -3529,13 +3607,14 @@ def _shown_numbers(page: str) -> set[float]:
 
 async def checked_only(picks: list[Product], options: str = "", patient: bool = False,
                        quick: bool = False, use_llm: bool = True,
-                       take_moved: bool = False) -> tuple[list[Product], list[dict], int]:
+                       take_moved: bool = False, on_checked=None) -> tuple[list[Product], list[dict], int]:
     """What may be shown with a price: only offers whose own page, opened just now, shows that price (and, when the
     shopper named a size/color..., offers that option). Returns (those offers, the others (never shown to the
-    shopper), how many were sold out or without that option). `take_moved`: see _check_without_llm."""
+    shopper), how many were sold out or without that option). `take_moved`: see _check_without_llm.
+    `on_checked`: see _verify_stock (each confirmed offer as soon as its page confirmed it)."""
     if not (picks and VERIFY_PICKS):
         return picks, [], 0
-    picks, gone = await _verify_stock(picks, options, patient, quick, use_llm, take_moved)
+    picks, gone = await _verify_stock(picks, options, patient, quick, use_llm, take_moved, on_checked)
     unchecked = [{"store": p.store, "title": p.title, "url": p.url} for p in picks if not p.verified]
     now = time.time()
     for p in picks:
@@ -3784,15 +3863,16 @@ async def _index_first(found: list[Product], options: str, raw: str, plan: dict,
     """The index's offers, checked on their own pages, sent to the shopper right away (before any judge). The judge
     still sees them with the rest: the next answer replaces these if it drops one."""
     t = time.monotonic()
+
+    def show(done: list[Product]) -> None:  # each offer as soon as its own page confirmed it
+        if not judged.get("sent"):
+            _preview(done, plan, raw, options, INDEX_NOTE)
     shown, _, _ = await checked_only([Product(**{f.name: getattr(p, f.name) for f in fields(p)}) for p in found],
-                                     options, quick=True)
+                                     options, on_checked=show)
     TIMES["index_first"] = round(time.monotonic() - t, 1)
     log.info("agent: %d of %d index offers checked in %.1fs", len(shown), len(found), time.monotonic() - t)
-    if shown and not judged.get("sent"):
-        firsts = _shown_varied(_ordered(_label_other_models(list(shown), raw), options), plan)
-        _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
-                  "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
-                  "note": "دي أول عروض لقيناها في فهرس الأسعار بتاعنا واتأكدنا من سعرها دلوقتي، ولسه بدور في باقي المتاجر..."})
+    if shown:
+        show(shown)  # (shown already as they were confirmed; this one only if none was)
     return shown
 
 
