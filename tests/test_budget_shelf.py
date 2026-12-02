@@ -201,3 +201,16 @@ def test_a_kind_with_no_brand_shows_several_brands(monkeypatch):
     assert [r["price"] for r in out["results"]] == sorted(r["price"] for r in out["results"])
     # a brand asked for: all of it
     assert len(agent._shown_varied(toshiba, {"product": {"kind": "refrigerator", "brand": "toshiba"}})) == 7
+
+
+def test_a_brand_the_shopper_never_wrote_is_not_a_filter():
+    """Live 2026-12-02: the planner read "تلاجة كويسة" as Toshiba; the answer showed only Toshiba fridges."""
+    for said, brand, kept in [("تلاجة كويسة في حدود 20 الف", "Toshiba", None),
+                              ("تلاجة توشيبا 14 قدم", "Toshiba", "Toshiba"), ("ايفون 15", "Apple", "Apple"),
+                              ("شاشة ال جي 55", "LG", "LG"), ("جالاكسي A56", "Samsung", "Samsung")]:
+        plan = {"product": {"kind": "x", "brand": brand}}
+        agent._drop_unasked_brand(plan, said)
+        assert plan["product"]["brand"] == kept, said
+    plan = {"product": {"kind": "refrigerator", "brand": "Toshiba"}}
+    agent._drop_unasked_brand(plan, "تلاجة كويسة")
+    assert agent._wants_variety(plan)
