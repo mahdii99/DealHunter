@@ -1774,6 +1774,16 @@ async def page_probe(request: Request, urls: str = Query(..., max_length=4000)):
     return await agent.probe_pages(picked)
 
 
+@app.post("/api/cron/page-load")
+async def page_load(request: Request, n: int = Query(12, ge=1, le=20), together: bool = True):
+    """How fast this server opens and reads n Amazon/Jumia product pages from the price list (app/agent.py
+    probe_load), all at once like a search or one by one."""
+    secret = os.getenv("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
+        raise HTTPException(403, "forbidden")
+    return await agent.probe_load(n, together)
+
+
 @app.get("/api/coupons")
 async def coupons_api():
     return {"coupons": await _db(coupons.current, default=[])}
