@@ -99,6 +99,36 @@ def test_crawler_name_first_where_only_it_is_let_in():
     assert agents == [agent.HEADERS["User-Agent"], catalog.BOT_HEADERS["User-Agent"], catalog.BOT_HEADERS["User-Agent"]]
 
 
+def test_robot_check_answer_asks_again_under_our_crawler_name():
+    challenge = ("<html><head><title>Amazon.eg</title></head><body><form action='/errors/validateCaptcha'>"
+                 "Type the characters you see in this image</form></body></html>")
+    page = ('<html><script type="application/ld+json">{"@type":"Product","name":"Phone X","offers":{"@type":"Offer",'
+            '"price":"100","priceCurrency":"EGP"}}</script></html>')
+    agents = []
+
+    def handler(request):
+        ua = request.headers["user-agent"]
+        agents.append(ua)
+        if ua == catalog.BOT_HEADERS["User-Agent"]:
+            return httpx.Response(200, text=page)
+        return httpx.Response(503, text=challenge)
+
+    res = _run(handler, ["https://www.amazon.eg/dp/B0TEST"])[0]
+    assert not isinstance(res, Exception)
+    assert agents == [agent.HEADERS["User-Agent"], catalog.BOT_HEADERS["User-Agent"]]
+
+
+def test_a_real_page_is_not_asked_twice():
+    agents = []
+
+    def handler(request):
+        agents.append(request.headers["user-agent"])
+        return httpx.Response(200, text="<html>" + "x" * 1000 + "</html>")
+
+    _run(handler, ["https://shop.test/p/1"])
+    assert agents == [agent.HEADERS["User-Agent"]]
+
+
 def test_robot_check_page_is_not_a_page():
     page = ("<html><head><title>Amazon.eg</title></head><body><form action='/errors/validateCaptcha'>"
             "Type the characters you see in this image</form></body></html>")
@@ -210,3 +240,18 @@ def test_code_scripts_without_a_price_key_are_not_decoded(monkeypatch):
     got = extract.extract_products(html, "S", "https://s.test/")
     assert [p.price for p in got] == [1000.0]
     assert len(seen) == 1 and '"price"' in seen[0]
+
+
+def test_reader_rests_when_its_key_balance_is_used_up(monkeypatch):
+    monkeypatch.setenv("JINA_API_KEY", "k")
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(402, text="InsufficientBalanceError: Account balance not enough")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return [await fetchers._jina(c, f"https://s.test/p/{i}") for i in range(3)]
+    assert asyncio.run(go()) == ["", "", ""]
+    assert len(calls) == 1

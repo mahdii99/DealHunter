@@ -153,8 +153,19 @@ _READER_ERROR = re.compile(r"Target URL returned error [45]\d\d|^Title: (?:Just 
                            re.I | re.M)
 
 
+JINA_REST_SECONDS = 6 * 3600
+_jina_off_until = 0.0  # the reader said our key's balance is used up (402): Tavily alone until then
+
+
 async def _jina(client: httpx.AsyncClient, url: str) -> str:
+    global _jina_off_until
+    if _jina_off_until > time.time():
+        return ""  # done at once, so Tavily starts on the page right away instead of after Jina's share of the time
     r = await _jina_response(client, url)
+    if r.status_code == 402:  # "InsufficientBalanceError" (live 2026-12-02): every page would fail the same way
+        _jina_off_until = time.time() + JINA_REST_SECONDS
+        log.warning("jina reader: key balance used up, resting it for %d h", JINA_REST_SECONDS // 3600)
+        return ""
     if r.status_code != 200:
         log.warning("jina reader %s for %s: %s", r.status_code, urlparse(url).netloc, r.text[:150])
         return ""
