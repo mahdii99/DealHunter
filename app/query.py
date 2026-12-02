@@ -493,6 +493,8 @@ ACCESSORY_WORDS = {
     "adapter", "charger", "cable", "dock", "hub", "decal", "lanyard", "organizer", "keycaps", "guard",
     "جراب", "جرابات", "كفر", "غطاء", "اسكرينه", "لاصقه", "حامل", "ستاند", "شنطه", "حقيبه", "منظف", "تنظيف",
     "شاحن", "كابل", "وصله", "بديل", "متوافق", "استيكر",
+    # spare parts of appliances ("Toshiba refrigerator led lamp for 14 feet", "fridge shelves set")
+    "lamp", "bulb", "barrier", "gasket", "knob", "knobs", "thermostat", "parts", "لمبه", "جوان",
 }
 ACCESSORY_PHRASES = ("cooling pad", "mouse pad", "laptop pad", "قاعده تبريد")
 _WITH = {"with", "w/", "+", "مع", "including", "includes"}
