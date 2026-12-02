@@ -222,8 +222,9 @@ def note_page(page: str, url: str) -> None:
     if not page or not _PAGE_HINT.search(page):
         return
     try:
+        home = "https://" + (urlsplit(url).hostname or "") + "/"  # a store-wide code: its link is the store
         for c in codes_on_page(page, url):
-            _NOTED.setdefault(c["store"], {})[c["code"]] = c
+            _NOTED.setdefault(c["store"], {})[c["code"]] = {**c, "link": home}
     except Exception as e:  # never let a code reader break a price check
         log.warning("coupons: page codes not read: %s", type(e).__name__)
 
