@@ -736,13 +736,38 @@ def test_tavily_page_reader_keeps_to_the_daily_share(monkeypatch):
 
     def handler(request: httpx.Request):
         calls.append(request.url.path)
-        return httpx.Response(200, json={"results": [{"url": "https://shop.eg/p", "raw_content": "x" * 50}]})
+        return httpx.Response(200, json={"results": [{"url": "https://shop.eg/p", "raw_content": "x" * 500}]})
 
     async def go():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
-            return [await fetchers._tavily_extract(c, ["https://shop.eg/p"]) for _ in range(2)]
+            return [await fetchers._metered_read(c, ["https://shop.eg/p"]) for _ in range(2)]
     first, second = asyncio.run(go())
-    assert first and second == {} and calls == ["/extract"]
+    assert first
+    assert second == {} and calls == ["/extract"]
+
+
+def test_page_readers_take_turns_by_todays_share(monkeypatch):
+    from app import fetchers, websearch
+    for k in ("TAVILY_API_KEY", "EXA_API_KEY", "FIRECRAWL_API_KEY"):
+        monkeypatch.setenv(k, "k")
+    monkeypatch.setenv("SEARCH_MONTHLY_LIMITS", "tavily=1, exa=1000, firecrawl=3000")
+    websearch._count("tavily", "tavily_extract")  # Tavily's share for today is used
+    asked = []
+
+    def handler(request: httpx.Request):
+        asked.append(request.url.host)
+        body = json.loads(request.read())
+        if request.url.host == "api.firecrawl.dev":  # most room today: asked first, misses one page
+            ok = body["url"].endswith("/a")
+            return httpx.Response(200, json={"data": {"markdown": "A page EGP 9 " * 40 if ok else ""}})
+        return httpx.Response(200, json={"results": [{"url": u, "text": "B page EGP 10 " * 40} for u in body["urls"]]})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await fetchers._metered_read(c, ["https://s.eg/a", "https://s.eg/b"])
+    texts = asyncio.run(go())
+    assert set(texts) == {"https://s.eg/a", "https://s.eg/b"} and texts["https://s.eg/b"].startswith("B page")
+    assert asked == ["api.firecrawl.dev", "api.firecrawl.dev", "api.exa.ai"]  # never Tavily, over its share
 
 
 def test_langsearch_is_only_keenables_backup(monkeypatch):
