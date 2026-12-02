@@ -2699,6 +2699,19 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None
     if (steer := STEER.get()) is not None:
         steer.closed = True  # the answer is final now: a later addition is the shopper's next turn
+    # the index's preview was already on screen, each offer checked on its own page: an answer with fewer offers
+    # keeps the ones the judge didn't turn down (live 2026-12-02: phones shown, then a final answer with none)
+    if fast and fast.done() and not fast.cancelled() and not fast.exception() and len(picks) < MIN_RESULTS:
+        seen_by_judge = pool + (pre["pool"] if pre else []) + (early["pool"] if early else [])
+        refused = {_vid(p) for p in seen_by_judge} - {_vid(p) for p in picks}
+        have_ids = {_vid(p) for p in picks}
+        kept = [p for p in fast.result() if _vid(p) not in refused and _vid(p) not in have_ids
+                and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)]
+        if kept:
+            was_empty = not picks
+            picks = picks + kept
+            if was_empty:
+                summary = _honest_summary("", picks)
     if shelf_ranked and len(picks) < MIN_RESULTS:  # never an empty or thin answer while /p has fitting products
         try:
             shelf = await shelf_ranked
@@ -2744,7 +2757,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "understood": plan.get("understood", ""),
         "request": plan.get("request") or raw,
         "steered": plan.get("steered") or [],  # what the shopper added while it searched (applied to this answer)
-        "suggested_products": plan.get("suggested_products") or [],
+        "suggested_products": _found_suggestions(plan, picks),
         "queries": searched if source == "web" else queries,
         "from_catalog": len(stocked),
         "requirements": plan.get("requirements", []),
@@ -2770,6 +2783,22 @@ Pick the {n} that best give what the shopper asked for (camera, battery, screen,
 knowledge of these models, best first. Never mention prices.
 Reply JSON: {{"order": [numbers of the products, best first], "why": {{"number": "one short Egyptian Arabic line on
 what it gives this shopper"}}}}"""
+
+
+def _found_suggestions(plan: dict, picks: list[Product]) -> list[str]:
+    """The models named above the results ("searched for: ..."): the planner's picks, unless none of them is among
+    the results (its memory of models can be a generation old): then the models the answer does show."""
+    names = plan.get("suggested_products") or []
+    kind = str((plan.get("product") or {}).get("kind") or "") if isinstance(plan.get("product"), dict) else ""
+    if not names or not picks or not kind or any(_suggested(p.title, plan) for p in picks) \
+            or not all(same_kind(p.title, kinds_in(kind)) for p in picks):
+        return names
+    out: list[str] = []
+    for p in picks:
+        name = re.split(r"\s*[,(|/]|\s+-\s+|\s+\d+\s*(?:gb|tb)\b|\s+dual\b|\s+[45]g\b", p.title, maxsplit=1, flags=re.I)[0].strip()
+        if name and name.lower() not in {x.lower() for x in out}:
+            out.append(name[:60])
+    return out[:6]
 
 
 def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
@@ -3438,8 +3467,11 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
         return []
     brand, size, model = (str(want.get(k) or "").lower().strip() for k in ("brand", "size", "model"))
     words = [w for w in ([model] if model else []) + ([brand] if brand else []) + [kind] if w]
+    # the stores' own section of that kind too: a phone's title often says neither "phone" nor "smartphone"
+    from . import pages  # (pages imports this module)
+    sections = tuple(c for c, rx in pages._KIND_RE.items() if rx.search(kind))
     rows = _db_safe(db.catalog_like, words, market.current().code, time.time() - catalog.FRESH_HOURS * 3600,
-                    300, time.time() - catalog.FOUND_DAYS * 86400) or []
+                    300, time.time() - catalog.FOUND_DAYS * 86400, sections) or []
     kind_words = set(kind.split())
     out = []
     for r in rows:
