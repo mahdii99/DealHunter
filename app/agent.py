@@ -35,7 +35,7 @@ from .query import (CONCENTRATION_LABEL, concentration, is_perfume, other_concen
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, budget_in, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words, wanted_sizes,
-                    wants_accessory, why_not, without_budget)
+                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -2263,9 +2263,10 @@ def _show_order(picks: list[Product]) -> list[Product]:
     """Cheapest first, always: a shopper reads the list as sorted by price (live 2026-11-28: discounts moved ahead and
     one store's run broken up looked like an unsorted list). A discount, a size to check... show as badges. Only
     alternatives (another model than the one asked for) come after every exact offer, cheapest first among them."""
-    return sorted(picks, key=lambda p: (p.alternative, _paid(p)))
+    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _paid(p)))
 
 
+NARROWER_LABELS = {label for _, label in SUBTYPES}
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
 
 
@@ -2274,6 +2275,9 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     it through (a judge's slip, a near title in our price list): it stays, marked as an alternative, so it never reads
     as the model they asked for (live 2026-12-01: A16/A07 shown as if they were the A15). Every path, any product.
     Only codes with a letter: a number alone may be a size ("مقاس 46", "16 قدم"), which the judge reads better."""
+    for p in picks:  # a narrower kind they didn't name (hand cream for "كريم مرطب"): labelled, after the plain ones
+        if not p.variant and (label := narrower_kind(p.title, request or "")):
+            p.variant = label
     eng = english_words(_without_budget(request or ""))
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
@@ -2711,7 +2715,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # a budget and no exact model: our checked price pages in the budget, shown right away and kept for the answer
     shelf_all = await asyncio.to_thread(budget_shelf, plan, raw, minp, maxp)
     if shelf_all:
-        firsts = _shown_varied(_ordered(shelf_all[:SHELF_MAX]), plan)
+        firsts = _shown_varied(_ordered(_label_other_models(shelf_all[:SHELF_MAX], raw)), plan)
         SHELF_SHOWN.set(None)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
                   "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
@@ -4286,6 +4290,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     else:
         summary = (f"الموديلات الذكية مشغولة دلوقتي ومقدرتش ألاقي عروض {budget + ' ' if budget else ''}اتأكدنا من "
                    f"سعرها. جرب تاني {later}، ولحد ساعتها شوف عروض النهارده اللي اتأكدنا من أسعارها.")
+    _label_other_models(shown, raw)
     shown, perfume_note = _perfume_line_up(shown, raw)
     summary += perfume_note
     TIMES.clear()

@@ -2567,3 +2567,22 @@ def test_one_item_reached_by_two_links_shows_once():
     jumia_ar = Product("Jumia", "ثلاجة شارب 396 لتر", 32099, "https://www.jumia.com.eg/ar/sharp-fridge-133396148.html")
     out = agent._ordered([long_link, short_link, other_item, jumia, jumia_ar])
     assert len(out) == 3 and short_link not in out and jumia_ar not in out
+
+
+def test_a_narrower_kind_not_asked_for_is_labelled_and_shown_after_the_plain_ones():
+    from app import agent
+    from app.models import Product
+    from app.query import narrower_kind
+    assert narrower_kind("CeraVe Reparative Hand Cream 50ml", "كريم مرطب سيرافي") == "كريم إيدين"
+    assert narrower_kind("كريم اليدين من سيرافي", "كريم مرطب سيرافي") == "كريم إيدين"
+    assert narrower_kind("CeraVe Moisturising Cream 340g", "كريم مرطب سيرافي") is None
+    assert narrower_kind("CeraVe Reparative Hand Cream 50ml", "كريم ايدين سيرافي") is None
+    assert narrower_kind("Toshiba Semi Automatic Washing Machine 10 KG Twin Tub", "غسالة توشيبا 10 كيلو") == "نص أوتوماتيك"
+    assert narrower_kind("غسالة توشيبا نصف اوتوماتيك 10 كيلو", "غسالة توشيبا 10 كيلو") == "نص أوتوماتيك"
+    assert narrower_kind("Toshiba Fully Automatic Washing Machine 10 KG", "غسالة توشيبا 10 كيلو") is None
+    assert narrower_kind("Toshiba Semi Automatic Washing Machine 10 KG", "غسالة نص اوتوماتيك توشيبا") is None
+    assert narrower_kind("Eye Cream", "كريم مرطب") == "للعين بس"
+    hand = Product("Amazon.eg", "CeraVe Reparative Hand Cream 50ml", 399, "https://www.amazon.eg/dp/H1")
+    face = Product("Jumia", "CeraVe Moisturising Cream 177ml", 650, "https://www.jumia.com.eg/c.html")
+    shown = agent._ordered(agent._label_other_models([hand, face], "كريم مرطب سيرافي"))
+    assert [p.url for p in shown] == [face.url, hand.url] and hand.variant == "كريم إيدين" and face.variant is None

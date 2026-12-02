@@ -746,6 +746,31 @@ def other_concentration(title: str, eng: str) -> bool:
     return bool(want and got and got != want)
 
 
+# A narrower kind of the product a title can be, which a shopper who didn't name it rarely wants: a hand cream for
+# "كريم مرطب", a semi-automatic (twin tub) washer for "غسالة" (live 2026-12-02: Cerave hand cream first for a
+# moisturizer, a half-automatic Toshiba among two washers). Patterns on _folded text; the label goes on its card.
+SUBTYPES = (
+    (r"semi\s*-?\s*auto|half\s*-?\s*auto|twin\s*-?\s*tub|نصف?\s*(?:ا|او|اوت)?توماتيك|نصف?\s*اوتوماتك|حوضين",
+     "نص أوتوماتيك"),
+    (r"\bhands?\s*(?:&|and)?\s*(?:nails?\s*)?(?:cream|lotion)|كريم\s*(?:ال)?(?:يد|يدين|ايد|ايدين)\b|"
+     r"(?:مرطب|كريم)\s*(?:ل|لل)(?:يد|يدين|ايد|ايدين)\b", "كريم إيدين"),
+    (r"\b(?:foot|feet)\s*(?:cream|lotion)|كريم\s*(?:ال)?(?:قدم|قدمين|رجل|رجلين)\b|(?:مرطب|كريم)\s*(?:ل|لل)(?:قدم|قدمين|رجل|رجلين)\b",
+     "كريم رجلين"),
+    (r"\beye\s*(?:cream|gel|serum)|كريم\s*(?:ال)?(?:عين|عيون|عينين)\b|(?:محيط|حول|حوالين)\s*(?:ال)?(?:عين|عيون)",
+     "للعين بس"),
+    (r"\blip\s*(?:balm|cream|care|moisturi[sz]er)|(?:مرطب|كريم|بلسم)\s*(?:ال)?(?:شفايف|شفاه)", "للشفايف"),
+)
+
+
+def narrower_kind(title: str, request: str) -> str | None:
+    """The narrower kind (SUBTYPES) the title is and the request never named, as its card's label, or None."""
+    t, r = _folded(title), _folded(request)
+    for pat, label in SUBTYPES:
+        if re.search(pat, t) and not re.search(pat, r):
+            return label
+    return None
+
+
 def why_not(title: str, eng: str, model: bool = True) -> str | None:
     """Why a product with this title isn't what the request (english_words output) asks for, or None when it is.
     With no model to judge (the quick answer, noon's links), every offer passes these word checks first. model=False
