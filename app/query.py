@@ -906,3 +906,68 @@ def _other_size(wa: set[str], wb: set[str]) -> bool:
     sa = {w for w in wa if _SIZE_WORD.fullmatch(w)}
     sb = {w for w in wb if _SIZE_WORD.fullmatch(w)}
     return bool(sa and sb and sa != sb)
+
+
+# Product and line names the shopper writes in Arabic letters that we don't know ("ديور سوفاج", "بلو دي شانيل"):
+# heard against the Latin words of the store titles by their consonants, the way they sound in Egypt (ج = g or j,
+# ف = f or v, تش = ch). With no model to translate them, the offers whose titles say that name come first and the
+# others of the brand go (live 2026-12-02: "برفان بلو دي شانيل" showed Chance and No. 5, "ديور سوفاج" any Dior).
+_AR_SOUND = {"ب": "b", "ت": "t", "ط": "t", "ث": "s", "ج": "j", "غ": "j", "ح": "", "ه": "", "خ": "k", "د": "d",
+             "ض": "d", "ذ": "s", "ز": "s", "ظ": "s", "س": "s", "ص": "s", "ش": "x", "ر": "r", "ق": "k", "ك": "k",
+             "ف": "f", "ل": "l", "م": "m", "ن": "n"}
+
+
+def _ar_skeleton(word: str) -> str:
+    w = _folded(word).replace("تش", "ش")
+    out = "".join(_AR_SOUND.get(c, "") for c in w)
+    return re.sub(r"(.)\1+", r"\1", out)
+
+
+def _latin_skeletons(word: str) -> set[str]:
+    """The consonants of a Latin word the ways an Egyptian may say it: "versace" fsx or fss, "chanel" xnl or knl."""
+    w = re.sub(r"[^a-z]", "", _folded(word))
+    w = re.sub(r"(.)\1+", r"\1", w).replace("ph", "f").replace("sh", "x").replace("ck", "k").replace("th", "t")
+    ways = [""]
+    i = 0
+    while i < len(w):
+        c, nxt = w[i], w[i + 1:i + 2]
+        if c == "c" and nxt == "h":
+            opts, i = ["x", "k"], i + 1
+        elif c == "c":
+            opts = ["s", "x"] if nxt in ("e", "i", "y") else ["k"]
+        elif c == "g":
+            opts = ["j"]
+        elif c == "x":
+            opts = ["ks"]
+        else:
+            opts = [{"v": "f", "p": "b", "q": "k", "z": "s"}.get(c, c)] if c not in "aeiouyhw" else [""]
+        ways = [s + o for s in ways for o in opts][:16]
+        i += 1
+    return {re.sub(r"(.)\1+", r"\1", s) for s in ways}
+
+
+def unknown_names(text: str) -> list[str]:
+    """The Arabic words of a request we have no English word for: maybe a product or line name ("سوفاج")."""
+    out, prev = [], ""
+    for w in normalize(phrased(text or "")).split():
+        w, after_number = w.strip(".,!?؟،()"), prev.isdigit()
+        prev = w
+        if after_number:  # "20 الف", "100 ملي": an amount's word, not a name
+            continue
+        if (re.fullmatch(r"[؀-ۿ]{3,}", w) and w not in AR_WORDS and w not in STOPWORDS
+                and len(_ar_skeleton(w)) >= 2 and (w[2:] not in AR_WORDS if w.startswith("ال") else True)):
+            out.append(w)
+    return out
+
+
+def heard_name(title: str, word: str) -> str | None:
+    """The Latin word (or two words run together: "la vie") of the title that sounds like this Arabic word, or None."""
+    want = _ar_skeleton(word)
+    words = re.findall(r"[a-z]+", _folded(title))
+    for w in words:
+        if want in _latin_skeletons(w):
+            return w
+    for a, b in zip(words, words[1:]):  # "لافي": "la vie"; never a word with no consonant ("eau sauvage")
+        if want in _latin_skeletons(a + b) and all(len(min(_latin_skeletons(x), key=len)) for x in (a, b)):
+            return f"{a} {b}"
+    return None
