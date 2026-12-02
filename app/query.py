@@ -208,7 +208,7 @@ AR_WORDS = {
     "صابونة": "soap", "ماسك": "mask", "صبغة": "hair color", "صبغه": "hair color", "ميكب": "makeup",
     "مكياج": "makeup", "ميكاب": "makeup", "سكرب": "scrub",
     "مقشر": "scrub", "زيت": "oil", "جل": "gel", "رموش": "lashes", "فرشاة": "brush", "فرشاه": "brush",
-    "مزيل": "remover", "تستر": "tester", "مات": "matte", "هيالورونيك": "hyaluronic", "نياسيناميد": "niacinamide",
+    "مزيل": "remover", "تستر": "tester", "تواليت": "edt", "اكستريت": "parfum", "إكستريت": "parfum", "مات": "matte", "هيالورونيك": "hyaluronic", "نياسيناميد": "niacinamide",
     "ريتينول": "retinol", "كولاجين": "collagen", "كيراتين": "keratin", "ارجان": "argan", "أرجان": "argan",
     "بشرة": "skin", "بشره": "skin", "للبشرة": "skin", "للبشره": "skin", "شعر": "hair", "للشعر": "hair",
     "حريمي": "women", "نسائي": "women", "رجالي": "men", "للرجال": "men", "للستات": "women", "للبنات": "women",
@@ -249,6 +249,8 @@ AR_PHRASES = {
     "للبشرة الحساسة": "sensitive skin", "للبشره الحساسه": "sensitive skin", "بشرة حساسة": "sensitive skin",
     "للبشرة المختلطة": "combination skin", "للشعر الجاف": "dry hair", "للشعر الدهني": "oily hair",
     "للشعر المجعد": "curly hair", "للشعر الكيرلي": "curly hair", "ضد القشرة": "anti dandruff", "ضد القشره": "anti dandruff",
+    "او دو بارفان": "edp", "او دي بارفان": "edp", "او دو برفان": "edp", "او دي برفان": "edp", "أو دو بارفان": "edp",
+    "او دو تواليت": "edt", "او دي تواليت": "edt", "أو دو تواليت": "edt", "او دو كولون": "edc", "او دي كولون": "edc",
     "لافي ايبل": "la vie est belle", "لا في إيبل": "la vie est belle", "سوبر ستاي": "superstay", "فيت مي": "fit me",
 }
 _PHRASE_RE = re.compile("|".join(rf"(?<![\u0600-\u06ff]){re.escape(k)}(?![\u0600-\u06ff])"
@@ -685,11 +687,50 @@ FLANKERS = r"intense|intensement|elixir|absolu|absolue|extreme|prive|privee|nuit
 
 
 def other_edition(title: str, eng: str) -> bool:
-    """The request (english_words output) is for a perfume and the title is another edition of it (FLANKERS)."""
-    if "perfume" not in kinds_in(eng) and "body splash" not in kinds_in(eng):
+    """The request (english_words output) is for a perfume and the title is another edition of it (FLANKERS), or
+    another perfume whose name holds the requested one after "Eau" ("Eau Sauvage" is not "Sauvage")."""
+    if not is_perfume(eng):
         return False
     asked = _folded(eng)
-    return any(m.group(0)[:5] not in asked for m in re.finditer(rf"(?<![a-z])(?:{FLANKERS})(?![a-z])", _folded(title)))
+    t = _folded(title)
+    if any(m.group(0)[:5] not in asked for m in re.finditer(rf"(?<![a-z])(?:{FLANKERS})(?![a-z])", t)):
+        return True
+    for m in re.finditer(r"(?<![a-z'])eau\s+(?!de\b|du\b|d'|des\b)([a-z]{3,})", t):
+        line = m.group(1)
+        if line in asked.split() and not re.search(rf"(?<![a-z])eau\s+{line}(?![a-z])", asked):
+            return True
+    return False
+
+
+def is_perfume(eng: str) -> bool:
+    return bool({"perfume", "body splash"} & kinds_in(eng)) or bool(set(eng.lower().split()) & set(CONCENTRATIONS))
+
+
+# A perfume's concentration: the same name as EDT and as EDP are two products (another scent strength, another
+# price). Matched on the folded title; "parfum" alone (not "eau de parfum") is the strongest one.
+CONCENTRATIONS = {
+    "edp": r"eau\s*de\s*parfum|(?<![a-z])edp(?![a-z])|او\s*(?:دو|دي)\s*(?:بارفان|برفان|بارفيوم)",
+    "edt": r"eau\s*de\s*toilette|(?<![a-z])edt(?![a-z])|تواليت",
+    "edc": r"eau\s*de\s*cologne|(?<![a-z])edc(?![a-z])|كولون",
+    "parfum": r"(?<![a-z])(?:extrait(?:\s*de\s*parfum)?|parfum)(?![a-z])|اكستريت",
+}
+CONCENTRATION_LABEL = {"edp": "EDP", "edt": "EDT", "edc": "EDC", "parfum": "Parfum"}
+
+
+def concentration(text: str) -> str | None:
+    """The concentration a title (or a request's English words) names, or None. "Eau de Parfum" is EDP, never Parfum."""
+    t = _folded(text)
+    for c in ("edp", "edt", "edc"):
+        if re.search(CONCENTRATIONS[c], t):
+            return c
+    return "parfum" if re.search(CONCENTRATIONS["parfum"], t) else None
+
+
+def other_concentration(title: str, eng: str) -> bool:
+    """The request names a concentration (EDT, EDP...) and the title names another one."""
+    want = concentration(eng) if is_perfume(eng) else None
+    got = concentration(title)
+    return bool(want and got and got != want)
 
 
 def why_not(title: str, eng: str, model: bool = True) -> str | None:
@@ -713,7 +754,9 @@ def why_not(title: str, eng: str, model: bool = True) -> str | None:
     if other_gender(title, eng):
         return "gender"  # "برفان حريمي" never shows a perfume for men
     if other_edition(title, eng):
-        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir
+        return "edition"  # "برفان لانكوم لافي ايبل" never shows its Intensément or L'Elixir, "ديور سوفاج" Eau Sauvage
+    if other_concentration(title, eng):
+        return "concentration"  # "سوفاج او دو تواليت" never shows the Eau de Parfum
     if not all(shows_size(title, n, u) for n, u in wanted_sizes(eng)):
         return "size"
     return None

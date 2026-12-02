@@ -153,3 +153,33 @@ def test_a_perfumes_other_editions_are_other_products():
                                                                              "edition"]
     assert agent._why_not(P("X", "Lancome La Vie Est Belle Intensement EDP 100ml", 1, "u"),
                           english_words("برفان لانكوم لافي ايبل intense 100 مل")) is None
+
+
+def test_perfume_lines_concentrations_and_far_off_prices():
+    # live 2026-12-02: "ديور سوفاج 100 مل" mixed Sauvage EDT, EDP and "Eau Sauvage" (another perfume), and one shop
+    # asked 19,200 where the others asked 7,000-9,000
+    from app.query import concentration
+    assert [concentration(t) for t in ("Dior Sauvage Eau de Toilette", "Sauvage EDP 100ml", "Sauvage Parfum 100ml",
+                                       "Eau de Cologne", "Dior Sauvage 100ml", "او دو بارفان")] == \
+        ["edt", "edp", "parfum", "edc", None, "edp"]
+    plan = {"queries": ["Dior Sauvage 100ml"], "product": {"kind": "perfume", "brand": "Dior"}}
+    offers = [P("Jumia", "Dior Sauvage Eau de Toilette 100ml", 7360, "https://j/1"),
+              P("Amazon.eg", "Dior Sauvage EDP 100ml", 8900, "https://a/1"),
+              P("Amazon.eg", "Dior Eau Sauvage EDT 100ml", 6100, "https://a/2"),
+              P("Shop", "Dior Sauvage Elixir 100ml", 12000, "https://s/1"),
+              P("Shop", "Dior Sauvage EDT 60ml", 5200, "https://s/2")]
+    got, note = agent._perfume_line_up(offers, "ديور سوفاج 100 مل", plan)
+    assert [(p.price, p.variant) for p in got] == [(7360, "EDT"), (8900, "EDP")]
+    assert "EDP" in note and "EDT" in note
+    got, note = agent._perfume_line_up(offers, "ديور سوفاج او دو تواليت 100 مل", plan)
+    assert [p.price for p in got] == [7360] and note == ""
+    # not a perfume: nothing changes
+    phones = [P("X", "Samsung Galaxy A15 128GB", 6000, "https://x/1")]
+    assert agent._perfume_line_up(phones, "سامسونج A15", {"product": {"kind": "smartphone"}}) == (phones, "")
+
+    edt = [P(s, "Dior Sauvage Eau de Toilette 100ml", pr, f"https://{s}/x") for s, pr in
+           (("a", 7360), ("b", 7600), ("c", 8100), ("d", 19200))]
+    edp = P("e", "Dior Sauvage Eau de Parfum 100ml", 9800, "https://e/x")
+    agent._flag_price_outliers(edt + [edp])
+    assert "أعلى بكتير" in (edt[3].note or "") and not edt[3].best_deal
+    assert not any("أعلى" in (p.note or "") for p in edt[:3] + [edp])  # the EDP isn't compared with the EDTs
