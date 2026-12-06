@@ -267,6 +267,10 @@ def foreign_currency(html: str) -> str | None:
     return max(set(codes), key=codes.count)
 
 
+_ACCOUNT_LINK = re.compile(r"/(?:customer|account|login|signin|sign-in|cart|checkout|wishlist)(?:/|\?|$)"
+                           r"|/[a-z]*(?:reviews?|ratings?)[a-z]*/", re.I)
+
+
 def extract_products(html: str, store: str, base_url: str, url_pattern: str | None = None,
                      image_base: str | None = None) -> list[Product]:
     found: dict[str, tuple[Product, list[str]]] = {}
@@ -300,7 +304,7 @@ def extract_products(html: str, store: str, base_url: str, url_pattern: str | No
     # Decimal-formatted numbers anywhere in the page data ("46999.0"): a cents value never has decimals.
     decimals = {float(m) for m in re.findall(r"(?<![\d.])(\d{3,7}\.\d{1,2})(?![\d.])", html)}
     anchors = None
-    out = []
+    out, own = [], []
     for key, (p, hints) in found.items():
         # Prices stored in cents/piasters (e.g. Shopify 3649900 = 36,499.00): trust what the page shows,
         # or another copy of the same product's price on the page.
@@ -312,9 +316,12 @@ def extract_products(html: str, store: str, base_url: str, url_pattern: str | No
             p.coupon_price = p.coupon_price / 100 if p.coupon_price else None
         # No own link (only the listing page): find the product's link among the page's <a> tags.
         if p.url.rstrip("/") == page:
+            own.append(p)
             anchors = anchors if anchors is not None else _anchors(html)
             title = _norm(p.title)[:40]
             for href, text in anchors:
+                if _ACCOUNT_LINK.search(href):
+                    continue  # a sign-in, cart or reviews link carrying the product's address or SKU ("login/?return=/a56-...html")
                 if any(h and len(h) > 3 and h.lower() in href.lower() for h in hints) or (title and title in _norm(text)):
                     p.url = urljoin(base_url, href)
                     break
@@ -325,6 +332,12 @@ def extract_products(html: str, store: str, base_url: str, url_pattern: str | No
             if _card_has(html, p.url, others, OOS_WORDS):
                 p.in_stock = False
         out.append(p)
+    # The page's own product named several times in its data, one copy priced as the page shows it and another with
+    # a number the page never shows: that one is another currency or a tracking figure, not a price (live 2026-12-06:
+    # Jumia's Arabic pages carry their analytics "price": "428.32" in euros next to the 24,995 pounds; it then read as
+    # the cheaper variant and the page's price as piasters, 249.95, so 12 Galaxy A56 pages "showed no price").
+    if len(own) > 1 and any(p.price in visible for p in own):
+        out = [p for p in out if p not in own or p.price in visible]
     # A product page (one main product): trust what the buy box shows.
     main = [p for p in out if p.url.rstrip("/") == page or len(out) == 1]
     if main:
@@ -443,13 +456,26 @@ def variant_stock(html: str) -> list[tuple[str, bool, float | None]]:
     return [(label, stock, price) for label, (stock, price) in out.items()]
 
 
+# A store's own picture for every page (its logo, a share icon, a placeholder), not the product's: a page whose
+# og:image is that showed the store's logo on its card (live 2026-12-06: Amazon's
+# ".../images/G/01/share-icons/previewdoh/amazon.png" on a Bosch vacuum and Medjool dates on /deals).
+_SITE_WIDE_IMAGE = re.compile(r"/share-icons?/|amazon\.[a-z.]+/images/G/|media-amazon\.com/images/G/|(?<![a-z])logos?(?![a-z])"
+                              r"|placeholder|no[-_]?image|default[-_]?(?:image|product)|image[-_]?coming", re.I)
+
+
+def site_wide_image(url: str | None) -> bool:
+    """The picture is the store's own (logo, share icon, placeholder), not a product's."""
+    return bool(url and _SITE_WIDE_IMAGE.search(url))
+
+
 def page_image(html: str, base_url: str) -> str | None:
-    """The product page's own picture: its og:image / twitter:image, else the product data's image."""
+    """The product page's own picture: its og:image / twitter:image, else the product data's image. Never the store's
+    logo or share icon (site_wide_image)."""
     for prop in ("og:image", "og:image:secure_url", "twitter:image"):
         m = (re.search(r"<meta[^<>]+(?:property|name)=[\"']" + re.escape(prop) + r"[\"'][^<>]*content=[\"']([^\"']+)", html, re.I)
              or re.search(r"<meta[^<>]+content=[\"']([^\"']+)[\"'][^<>]*(?:property|name)=[\"']" + re.escape(prop) + r"[\"']", html, re.I))
-        if m and m.group(1).strip():
-            return urljoin(base_url, unescape(m.group(1).strip()))
+        if m and m.group(1).strip() and not site_wide_image(got := urljoin(base_url, unescape(m.group(1).strip()))):
+            return got
     return None
 
 

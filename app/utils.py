@@ -24,6 +24,12 @@ def normalize(text: str) -> str:
     # "10,000 mAh" / "10000 mah" / "10k mah" -> "10000mah"
     text = re.sub(r"(\d),(\d{3})", r"\1\2", text)
     text = re.sub(r"(\d+)\s*k\s*mah", lambda m: f"{int(m.group(1)) * 1000}mah", text)
+    # storage typed the ways store titles misspell it: "256GGB", "128 G.B", "8G+256G" -> "256gb" (only the storage
+    # sizes for a bare "G": "5G" is the network). Live 2026-12-06: an Amazon "Galaxy A15 ... 256GGB ROM" read as no
+    # storage at all, so it passed for the 128GB asked for, as "the best deal".
+    text = re.sub(r"(?<![\d.])(\d+)\s*g\.?\s*g?\.?\s*b\b", r"\1gb", text)
+    if re.search(r"\d\s*gb\b|\b(?:ram|rom|storage|memory)\b", text):  # a device's name ("16 g" cream isn't)
+        text = re.sub(r"(?<![\d.])(16|32|64|128|256|512)\s*g\b(?![\u0600-\u06ff])", r"\1gb", text)
     text = re.sub(r"(\d+)\s*(mah|w|gb|tb|mp|hz|inch)\b", r"\1\2", text)
     return text
 

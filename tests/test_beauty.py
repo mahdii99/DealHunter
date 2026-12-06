@@ -224,8 +224,8 @@ def test_perfume_with_no_concentration_named_shows_the_main_one_first():
     assert not got[0].best_deal and "رابط" in got[0].note  # the link says "Eau Sauvage"
     assert got[1].best_deal and got[3].best_deal and not got[1].note
     assert "الـ EDT" in note and "الـ EDP" in note and "او دو بارفان" in note
-    # the order: every EDT (cheapest first), then the EDP below them
-    assert [p.price for p in agent._show_order(got)] == [7360, 8180, 9480, 9985, 11555, 11300]
+    # the order: every EDT (cheapest first, the one whose link names Eau Sauvage last), then the EDP below them
+    assert [p.price for p in agent._show_order(got)] == [8180, 9480, 9985, 11555, 7360, 11300]  # (the link's other bottle after the sure ones)
     # served again (a saved answer): same answer, notes not doubled
     again, note2 = agent._perfume_line_up(got, "ديور سوفاج 100 مل", plan)
     assert note2 == note and again[4].alternative and again[0].note.count("رابط") == 1

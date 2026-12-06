@@ -2477,7 +2477,13 @@ def _show_order(picks: list[Product]) -> list[Product]:
     "cheapest" sort): the cheapest trinket isn't what a gift needs (mahdy, 2026-12-02)."""
     if any(p.fit_rank is not None for p in picks if not p.alternative):
         return _fit_order(picks)
-    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _paid(p)))
+    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _link_says_other(p), _paid(p)))
+
+
+def _link_says_other(p: Product) -> bool:
+    """The store's link names another bottle than its title (_perfume_line_up): after the ones that agree, whatever
+    its price (live 2026-12-06: Jumia's "Dior Sauvage - EDT" at /eau-sauvage-edt-... first for "ديور سوفاج")."""
+    return bool(p.note) and LINK_SAYS_OTHER_NOTE in p.note
 
 
 def _fit_order(picks: list[Product]) -> list[Product]:
@@ -2520,6 +2526,10 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
             _mark_other_model(p)
+        elif not p.other_size and (got := _storage_alternative(p.title, eng)):
+            # the very model in another storage, whatever let it through (live 2026-12-06: "Galaxy A15 128GB"
+            # showed two A15 "256GGB" as the best deal): an alternative, after the storage they asked for
+            _mark_other_size(p, got, eng)
     return picks
 
 
@@ -2626,7 +2636,7 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
         link = _link_words(p.url)
         lc = concentration(link)
         if other_edition(link, terms) and not other_edition(p.title, terms) or lc and c and lc != c:
-            p.best_deal = False
+            p.best_deal = False  # (shown after the bottles whose title and link agree: _show_order)
             _add_note(p, LINK_SAYS_OTHER_NOTE)
         out.append(p)
     if asked := concentration(said):
@@ -2671,7 +2681,7 @@ def _storage_of(title: str) -> str | None:
     """The storage a title names ("Galaxy A15 64GB 4GB RAM" -> "64GB", "1 تيرا" -> "1TB"): the largest amount, as
     memory (RAM, a few GB) is smaller. None when it names none of at least 32 GB."""
     sizes = []
-    for n, unit in _STORAGE_IN_TITLE.findall(_fold(title or "")):
+    for n, unit in _STORAGE_IN_TITLE.findall(_fold(normalize(title or ""))):
         tb = unit.lower() in ("tb", "تيرا")
         sizes.append((float(n) * (1024 if tb else 1), f"{float(n):g}{'TB' if tb else 'GB'}"))
     if not sizes:

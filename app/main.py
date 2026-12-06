@@ -39,7 +39,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -2068,7 +2068,7 @@ def _pic(url: str | None, alt: str = "", icon: str = "🛍️", ours: bool = Fal
     store's, then ours again a moment later, then the icon."""
     from html import escape as e
     from urllib.parse import quote
-    if not str(url or "").startswith("https://"):
+    if not str(url or "").startswith("https://") or extract.site_wide_image(url):  # (a store's logo: the icon)
         return f'<span class="ph" aria-hidden="true">{icon}</span>'
     copy = f"/img?u={quote(url, safe='')}"
     store = url.replace(" ", "%20")  # the fallbacks are listed with spaces between them
