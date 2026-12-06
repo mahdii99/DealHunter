@@ -7,12 +7,18 @@ from app.query import english_words
 
 async def main(q: str, options: str):
     os.makedirs("probe_out", exist_ok=True)
-    found, errs = await agent._store_search([q])
+    from app.models import Product
+    found, errs = [], {}
+    try:
+        for u in json.load(open("urls.json")):
+            if u and ("amazon" not in u):
+                found.append(Product(store=agent.trust.store_name(u), title=q, price=1.0, url=u, trusted=True))
+    except Exception as e:
+        print("urls", e)
     print("search errors", errs, "found", len(found))
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)
-        for u in ["https://www.jumia.com.eg/mobile-phones/samsung/", "https://www.jumia.com.eg/ar/mobile-phones/samsung/",
-                  "https://www.jumia.com.eg/mobile-phones/samsung/?page=2", "https://www.jumia.com.eg/ar/mobile-phones/samsung/?page=2"]:
+        for u in []:
             try:
                 prods, html = await agent._fetch_page(client, sem, u, patient=True)
                 if not prods:
@@ -25,7 +31,7 @@ async def main(q: str, options: str):
                 print("list ERR", u, repr(e))
     want = english_words(q).split()
     code = [w for w in want if any(c.isdigit() for c in w) and any(c.isalpha() for c in w)]
-    picks = [p for p in found if "jumia" in p.url and all(c in agent.normalize(p.title) for c in code)][:8]
+    picks = found[:8]
     print("jumia picks", len(picks), [p.title[:60] for p in picks])
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)

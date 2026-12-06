@@ -11,9 +11,17 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
-      - run: |
+      - env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          python -c "
+          import os, json
+          from scripts.live_site import search
+          f = search(os.environ['SITE_URL'], 'سامسونج A56 256')['final']
+          json.dump([u.get('url') for u in f.get('unchecked') or [] if isinstance(u, dict)], open('urls.json','w'))
+          print('cached', f.get('cached'), 'unchecked', f.get('unchecked'))
+          " || true
           python -m scripts.probe_options "Samsung Galaxy A56 256GB" "256 جيجا" || true
-          python -m scripts.probe_options "Samsung Galaxy A55 256GB" "256 جيجا" || true
       - env:
           SITE_URL: ${{ secrets.SITE_URL }}
         run: |
