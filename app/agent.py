@@ -2604,7 +2604,8 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
         link = _link_words(p.url)
         lc = concentration(link)
         if other_edition(link, terms) and not other_edition(p.title, terms) or lc and c and lc != c:
-            p.best_deal = False
+            # (after the bottles whose title and link agree, whatever its price: live 2026-12-06 it was first)
+            p.best_deal, p.alternative = False, True
             _add_note(p, LINK_SAYS_OTHER_NOTE)
         out.append(p)
     if asked := concentration(said):

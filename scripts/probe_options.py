@@ -45,6 +45,13 @@ async def main(q: str, options: str):
             print("   shown", agent.shows(agent._shown_numbers(html), p.price))
             sold = set()
             print("   settled", await asyncio.to_thread(agent._settled_without_llm, p, html, sold, options), p.verified)
+            for key in ('id="availability"', 'corePrice', 'a-price-whole', 'priceToPay', 'outOfStock', 'buybox', 'add-to-cart-button', 'apex_desktop'):
+                i = html.find(key)
+                print("   ", key, i, re.sub(r"\s+", " ", agent.strip_tags(html[i:i+600]))[:250] if i >= 0 else "")
+            try:
+                print("   by_model", await asyncio.to_thread(agent._by_model, p.url, html, p.title))
+            except Exception as e:
+                print("   by_model err", e)
             print("   read_why", agent.read_why(html, p.title) if "<" not in html[:2000] else "-")
 
 asyncio.run(main(sys.argv[1], sys.argv[2]))
