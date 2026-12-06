@@ -537,10 +537,13 @@ ACCESSORY_WORDS = {
     "شاحن", "كابل", "وصله", "بديل", "متوافق", "استيكر",
     # spare parts of appliances ("Toshiba refrigerator led lamp for 14 feet", "fridge shelves set")
     "lamp", "bulb", "barrier", "gasket", "knob", "knobs", "thermostat", "parts", "لمبه", "جوان",
+    # furniture named after the product it holds ("Folding Laptop Table", "TV table", "ترابيزة لابتوب"): live
+    # 2026-12-04 a 197 EGP laptop table was shown as the cheapest laptop for "لابتوب تحت 20000 جنيه"
+    "table", "tables", "desk", "tray", "طاوله", "طربيزه", "ترابيزه", "تربيزه", "ترابيزات",
 }
 ACCESSORY_PHRASES = ("cooling pad", "mouse pad", "laptop pad", "قاعده تبريد")
 _WITH = {"with", "w/", "+", "مع", "including", "includes"}
-_FREE_PHRASES = ("vacuum cleaner", "robot cleaner", "charging case", "wireless charging", "fast charging", "charging", "cleaning mode", "self cleaning",
+_FREE_PHRASES = ("table top", "table-top", "tabletop", "vacuum cleaner", "robot cleaner", "charging case", "wireless charging", "fast charging", "charging", "cleaning mode", "self cleaning",
                  "self-cleaning", "تنظيف ذاتي")
 
 

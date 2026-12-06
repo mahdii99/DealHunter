@@ -862,7 +862,7 @@ def _partial(data: dict, grow: bool = False) -> bool:
         data["count"] = len(data["results"])
     seen = SHOWN.get()
     screen = SCREEN.get()
-    n = len([r for r in data.get("results") or [] if not (seen and seen.contradicts(r.get("title") or ""))])
+    n = len([r for r in data.get("results") or [] if not (seen and seen.unfit(r.get("title") or ""))])
     if grow and screen is not None and n <= screen["n"]:
         return False  # (not shown: not in the ledger of shown offers either)
     if seen is not None:
@@ -891,7 +891,12 @@ class Shown:
     and then vanishes is worse than one never shown (live 2026-12-02: a fridge shown, then "0 مناسب"; earbuds at
     832 and 999 shown, then an answer without them)."""
 
-    def __init__(self, wanted: str = ""):
+    def __init__(self, wanted: str = "", kinds: set[str] | None = None, parts_ok: bool = True):
+        self.kinds = set(kinds or ())    # the kinds of product the shopper named ("laptop"): a preview never shows
+        # another kind, or (parts_ok False) an accessory or a piece of furniture for it, whatever let it through
+        # (our index's attributes, a page's words): live 2026-12-04 a folding laptop table at 197 EGP was shown as
+        # the cheapest checked "laptop" under 20,000
+        self.parts_ok = parts_ok
         self.offers: dict[str, dict] = {}  # page id -> the offer as shown
         self.gone: set[str] = set()       # its page, opened again, says sold out or without the shopper's option
         self.refused: set[str] = set()    # the judge read it for this request and said it isn't what was asked
@@ -899,7 +904,7 @@ class Shown:
         # never shown ("Defrost" for "نو فروست")
 
     def note(self, data: dict) -> dict:
-        results = [r for r in data.get("results") or [] if not self.contradicts(r.get("title") or "")]
+        results = [r for r in data.get("results") or [] if not self.unfit(r.get("title") or "")]
         if len(results) != len(data.get("results") or []):
             data = {**data, "results": results, "count": len(results)}
         for r in results:
@@ -910,13 +915,19 @@ class Shown:
     def contradicts(self, title: str) -> bool:
         return bool(self.wanted) and lacks_wanted(title, self.wanted)
 
+    def unfit(self, title: str) -> bool:
+        """Never on the screen before a judge has read it: it says it lacks what was asked, names only another kind
+        of product than the one asked for, or is an accessory of it."""
+        return (self.contradicts(title) or not same_kind(title, self.kinds)
+                or not self.parts_ok and is_accessory(title))
+
     def keep(self, picks: list[Product], minp=None, maxp=None) -> list[Product]:
         """The shown offers the answer left out, unless proven wrong since (or out of the budget, or the title says
         it lacks what was asked): added back as they were shown."""
         have = {_vid(p) for p in picks}
         out = []
         for vid, r in self.offers.items():
-            if vid in have or vid in self.gone or vid in self.refused or self.contradicts(r.get("title") or ""):
+            if vid in have or vid in self.gone or vid in self.refused or self.unfit(r.get("title") or ""):
                 continue
             p = Product(**{f.name: r[f.name] for f in fields(Product) if f.name in r})
             if (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
@@ -926,11 +937,27 @@ class Shown:
     def was_shown(self, p: Product) -> bool:
         return _vid(p) in self.offers
 
-    def changed(self, wanted: str) -> None:
+    def changed(self, wanted: str, kinds: set[str] | None = None, parts_ok: bool = True) -> None:
         """The shopper changed the request while it ran: what was shown was for the old one."""
         self.offers.clear()
         self.refused.clear()
         self.wanted = wanted
+        self.kinds, self.parts_ok = set(kinds or ()), parts_ok
+
+
+def _kind_gate(plan: dict, raw: str) -> dict:
+    """What every offer shown before a judge read it must be (Shown.unfit): the kinds of product the request names,
+    and whether accessories are what the shopper wants. A set of kinds (a suit's accessories, a gift) is the judge's
+    to read: no gate."""
+    if set_kinds(plan):
+        return {"kinds": set(), "parts_ok": True}
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    eng = english_words(_without_budget(" ".join([raw, str(plan.get("request") or "")])))
+    kinds = kinds_in(eng) or kinds_in(str(product.get("kind") or ""))
+    said = _fold(_without_budget(" ".join([raw, str(plan.get("request") or "")])))  # "ترابيزة لابتوب": Arabic
+    # accessory words english_words doesn't know
+    return {"kinds": kinds, "parts_ok": wants_accessory(eng) or wants_accessory(said)
+            or wants_accessory(str(product.get("kind") or "").lower())}
 
 
 def _wanted_words(plan: dict, raw: str) -> str:
@@ -2609,6 +2636,44 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
     return out, note
 
 
+OTHER_SIZE_NOTE = "بديل: نفس الموديل بس سعة {got} مش {want} اللي طلبتها"
+_STORAGE_IN_REQUEST = re.compile(r"(?<![\d.])\d+(?:\.\d+)?\s*(?:gb|tb)\b")
+_STORAGE_IN_TITLE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*-?\s*(gb|tb|جيجا|تيرا)", re.I)
+
+
+def _storage_of(title: str) -> str | None:
+    """The storage a title names ("Galaxy A15 64GB 4GB RAM" -> "64GB", "1 تيرا" -> "1TB"): the largest amount, as
+    memory (RAM, a few GB) is smaller. None when it names none of at least 32 GB."""
+    sizes = []
+    for n, unit in _STORAGE_IN_TITLE.findall(_fold(title or "")):
+        tb = unit.lower() in ("tb", "تيرا")
+        sizes.append((float(n) * (1024 if tb else 1), f"{float(n):g}{'TB' if tb else 'GB'}"))
+    if not sizes:
+        return None
+    gb, label = max(sizes)
+    return label if gb >= 32 else None
+
+
+def _storage_alternative(title: str, eng: str) -> str | None:
+    """The shopper named a model and its storage ("Galaxy A15 128GB") and this title is that very model in another
+    storage: its storage ("64GB"), else None. Everything but the storage must be what they asked (query.why_not)."""
+    if not any(u in ("gb", "tb") for _, u in wanted_sizes(eng)) or why_not(title, eng) != "size":
+        return None
+    rest = " ".join(_STORAGE_IN_REQUEST.sub(" ", eng).split())
+    if not rest or not named_model(rest) or why_not(title, rest) is not None or _is_part(title):
+        return None
+    return _storage_of(title)
+
+
+def _mark_other_size(p: Product, got: str, eng: str) -> Product:
+    want = " / ".join(f"{n}{u.upper()}" for n, u in wanted_sizes(eng) if u in ("gb", "tb"))
+    p.alternative = p.other_size = True
+    p.best_deal = False
+    p.variant = got
+    _add_note(p, OTHER_SIZE_NOTE.format(got=got, want=want))
+    return p
+
+
 def _mark_other_model(p: Product) -> Product:
     if not p.other_model:
         p.alternative = p.other_model = True
@@ -2979,7 +3044,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
 
     TIMES["understand"] = round(time.monotonic() - t0, 1)
-    shown_ledger = Shown(_wanted_words(plan, raw))
+    shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw))
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     want = plan.get("request") or raw
     maxp, minp = plan.get("max_price"), plan.get("min_price")
@@ -3092,7 +3157,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if steered := _take_steer(plan, searched=True):  # the shopper added to the request while we searched
         plan, raw = steered, steered.get("request") or raw  # (the judge reads the request as it is now)
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
-        shown_ledger.changed(_wanted_words(plan, raw))
+        shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw))
         pre = None  # the first round's offers were picked for the old request: judged again with the rest
         _drop(first)
         first = None
@@ -3174,7 +3239,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if steered := _take_steer(plan, searched=True):  # added while the offers were checked: judged again against it
         plan, raw, before = steered, steered.get("request") or raw, options
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
-        shown_ledger.changed(_wanted_words(plan, raw))
+        shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw))
         _, picks, summary, _, again = await _judge(picks, plan, raw, minp, maxp, codes, web_queries, vkey)
         follow_ups = again or follow_ups
         picks = list({id(p): p for p in picks}.values())
@@ -3204,7 +3269,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         for p in shelf:
             b = _brand(p.title)
             if b and b not in brands and b not in seen_brands and p.url not in {q.url for q in picks} \
-                    and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
+                    and not shown_ledger.unfit(p.title) and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
                 seen_brands.add(b)
                 add.append(p)
         if add and len(brands - {""}) < 3:
@@ -3217,7 +3282,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         except Exception:  # (cancelled) as they were
             shelf = shelf_all[:SHELF_MAX]
         have_urls = {p.url for p in picks}
-        add = [p for p in shelf if p.url not in have_urls
+        add = [p for p in shelf if p.url not in have_urls and not shown_ledger.unfit(p.title)
                and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)][:SHELF_MAX - len(picks)]
         if add:
             was_empty = not picks
@@ -3269,6 +3334,12 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     picks = _shown_varied(_ordered(picks, options), plan)
     if (line := _budget_line(picks)) and line not in (summary or ""):
         summary = (summary or "") + line
+    if not picks and (minp is not None or maxp is not None):
+        # said first and plainly: nothing of what they asked for in their budget (never an accessory or another
+        # kind to fill the page, live 2026-12-04: a laptop table shown for "لابتوب تحت 20000")
+        summary = (f"مالقيناش عرض مناسب لطلبك في ميزانيتك ({_budget_text(minp, maxp)}) واتأكدنا من سعره وتوفره من "
+                   "صفحة المتجر دلوقتي." + (" اللي لقيناه من النوع ده سعره فوق ميزانيتك، ومكتوب تحت."
+                                             if over else "") + (f" {summary}" if summary else ""))
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
@@ -3342,25 +3413,46 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
         return []
     fits = lambda p: (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)  # noqa: E731
     taken = {p.url for p in have or []} | {_vid(p) for p in have or []}
-    near, seen = [], set()
+    near, sizes, seen = [], [], set()
     # this search's offers from shops we know (our price list's were already kept by their trust)
     found = [p for p in found or [] if p.trusted or trust.is_known(p.url)]
-    for p in found + await asyncio.to_thread(_shelf_offers, raw, request, False):
-        if p.url in seen or p.url in taken or _vid(p) in taken or not p.url:
+    storage = any(u in ("gb", "tb") for _, u in wanted_sizes(eng))  # the model's other storages are offered too
+    shelf_exact, shelf_near = await asyncio.gather(
+        asyncio.to_thread(_shelf_offers, raw, request) if storage else asyncio.sleep(0, []),
+        asyncio.to_thread(_shelf_offers, raw, request, False))
+    for p in found + shelf_exact + shelf_near:
+        if p.url in seen or p.url in taken or _vid(p) in taken or not p.url or not fits(p):
             continue
-        if other_variant(p.title, eng, codes_only=True) and why_not(p.title, eng, model=False) is None and fits(p):
+        if got := _storage_alternative(p.title, eng):
+            # the very model in another storage (live 2026-12-03: "Galaxy A15 128GB" sold out or not offered at
+            # every store, 0 results, while its 64GB was in stock): the nearest alternative there is
+            seen.add(p.url)
+            sizes.append((p, got))
+        elif other_variant(p.title, eng, codes_only=True) and why_not(p.title, eng, model=False) is None:
             seen.add(p.url)
             near.append(p)
-    if not near:
+    if not near and not sizes:
         return []
     # the nearest models first: the same variant words ("Pro", "Plus"), then the price nearest the model's own offers
     wants = {w for w in eng.split() if w in VARIANTS}
     ref = sorted(_paid(p) for p in have or [])[len(have or []) // 2] if have else None
     near.sort(key=lambda p: (-len(wants & set(english_words(p.title).split())),
                              abs(_paid(p) - ref) if ref else 0))
-    _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب موديلات ليه من نفس الماركة...")
-    shown, _, _ = await checked_only(near[:OUTAGE_MAX], options, quick=True)
-    return [_mark_other_model(p) for p in shown if fits(p)][:most or OTHER_MODELS_MAX]
+    _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب بدائل ليه (نفس الموديل بسعة "
+              "تانية أو موديلات قريبة من نفس الماركة)...")
+    sizes.sort(key=lambda x: _paid(x[0]))
+    got_of = {id(p): got for p, got in sizes}
+    # another storage is checked for being in stock, not for the storage they asked (that's what it isn't)
+    (same, _, _), (others, _, _) = await asyncio.gather(
+        checked_only([p for p, _ in sizes[:OUTAGE_MAX]], "", quick=True) if sizes else _nothing3(),
+        checked_only(near[:OUTAGE_MAX], options, quick=True) if near else _nothing3())
+    out = [_mark_other_size(p, got_of[id(p)], eng) for p in same if fits(p) and id(p) in got_of]
+    out += [_mark_other_model(p) for p in others if fits(p)]
+    return out[:most or OTHER_MODELS_MAX]
+
+
+async def _nothing3() -> tuple[list, list, int]:
+    return [], [], 0
 
 
 def _found_suggestions(plan: dict, picks: list[Product]) -> list[str]:
@@ -3409,7 +3501,10 @@ def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
         if not offers:
             continue
         o = min(offers, key=lambda o: o["price"])
-        p = Product(store=o["store"], title=o.get("title") or page.get("name") or "", price=o["price"], url=o["url"],
+        title = o.get("title") or page.get("name") or ""
+        if not same_kind(title, kinds_in(kind)) or not wants_accessory(kind) and is_accessory(title):
+            continue  # a page our sorting put in the section but its product is another kind or an accessory
+        p = Product(store=o["store"], title=title, price=o["price"], url=o["url"],
                     image=o.get("image") or None, old_price=o.get("old_price"), checked_at=o.get("checked_at"),
                     verified=True, in_stock=True, trusted=True, trust_score=100, trust_signals=["متجر مشهور"])
         p.discount_pct = _discount(p)
@@ -4004,7 +4099,8 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
     if not picks:
         return keep
     exact = [p for p in picks if not p.alternative]
-    what = "للموديل ده" if any(p.other_model for p in picks) else "للي طلبته بالظبط"
+    what = ("للسعة اللي طلبتها" if any(p.other_size for p in picks) else "للموديل ده"
+            if any(p.other_model for p in picks) else "للي طلبته بالظبط")
     if not exact:
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
@@ -4012,7 +4108,10 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
     best = min(exact, key=_paid)
     lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
     if len(exact) < len(picks):
-        lead += " وتحت النتايج دي فيه بدائل قريبة (موديلات تانية) متعلم عليها إنها بدائل."
+        alts = [p for p in picks if p.alternative]
+        which = ("نفس الموديل بسعة تانية" if all(p.other_size for p in alts) else "سعة تانية أو موديلات تانية"
+                 if any(p.other_size for p in alts) else "موديلات تانية")
+        lead += f" وتحت النتايج دي فيه بدائل قريبة ({which}) متعلم عليها إنها بدائل."
     return f"{lead} {keep}".strip()
 
 
@@ -4125,6 +4224,7 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     rows = _db_safe(db.catalog_like, words, market.current().code, time.time() - catalog.FRESH_HOURS * 3600,
                     300, time.time() - catalog.FOUND_DAYS * 86400, sections) or []
     kind_words = set(kind.split())
+    want_part = wants_accessory(kind)
     out = []
     for r in rows:
         try:
@@ -4133,8 +4233,15 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
             continue
         if not a or a.get("accessory"):
             continue
-        theirs = set(str(a.get("kind") or "").lower().split())
-        if not theirs or not (kind_words <= theirs or theirs <= kind_words):  # "washing machine" vs "machine": no
+        their_kind = str(a.get("kind") or "").lower().split()
+        theirs = set(their_kind)
+        if not theirs or not (kind_words <= theirs or theirs <= kind_words):
+            continue
+        if their_kind[-1] != kind.split()[-1]:
+            # the last word names what the product is: a "laptop table" or a "phone holder" isn't a laptop or a
+            # phone (live 2026-12-04: a 197 EGP folding laptop table was the first "laptop" under 20,000)
+            continue
+        if not want_part and is_accessory(r["title"]) or not same_kind(r["title"], kinds_in(kind)):
             continue
         if brand and str(a.get("brand") or "").lower() != brand:
             continue
@@ -4697,10 +4804,12 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         # titles give liters, not feet. The brand and kind they asked for, with a size the title doesn't say, come
         # after the exact ones, marked as close to the request ("check the size")
         picks += [_mark_unsure_size(p) for p in pool if why[p.url] == "size?" and fits(p)][:OUTAGE_MAX - len(picks)]
-    if not picks:  # not the model they named anywhere: the same brand's other models, marked as alternatives
+    if not picks:  # not the model they named anywhere: the same model in another storage, then the same brand's
+        # other models, marked as alternatives
         near = pool + [p for p in await asyncio.to_thread(_shelf_offers, raw, request, False) if p.url not in have]
-        picks = [_mark_other_model(p) for p in near if other_variant(p.title, eng) and fits(p)
-                 and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX]
+        picks = [_mark_other_size(p, got, eng) for p in near if fits(p) and (got := _storage_alternative(p.title, eng))]
+        picks += [_mark_other_model(p) for p in near if not p.other_size and other_variant(p.title, eng) and fits(p)
+                  and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX - len(picks)]
     shown, unchecked, gone = await checked_only(picks, quick=True) if picks else ([], [], 0)
     # the price on its page just now, not the one in our list, must be in the budget
     shown, over = _keep_budget([p for p in shown if not (lo and _paid(p) < lo)], lo, hi)
@@ -4726,10 +4835,12 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     later = _wait_text(wait)
     budget = _budget_text(lo, hi)
     wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))]
-    if shown and all(p.other_model for p in shown):
-        summary = (f"الموديلات الذكية مشغولة دلوقتي. مفيش تطابق مؤكد للموديل ده في فهرس الأسعار بتاعنا، فدي أقرب "
-                   f"بدائل {budget + ' ' if budget else ''}ليه (موديلات تانية من نفس الماركة) متعلم عليها إنها بدائل، "
-                   f"واتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً. جرب تاني {later} لبحث أدق في كل المتاجر.")
+    if shown and all(p.other_model or p.other_size for p in shown):
+        what = ("نفس الموديل بسعة تانية" if all(p.other_size for p in shown) else "موديلات تانية من نفس الماركة"
+                if not any(p.other_size for p in shown) else "نفس الموديل بسعة تانية وموديلات قريبة")
+        summary = (f"الموديلات الذكية مشغولة دلوقتي. مفيش تطابق مؤكد {'للسعة اللي طلبتها' if any(p.other_size for p in shown) else 'للموديل ده'} "
+                   f"في فهرس الأسعار بتاعنا، فدي أقرب بدائل {budget + ' ' if budget else ''}ليه ({what}) متعلم عليها "
+                   f"إنها بدائل، واتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً. جرب تاني {later} لبحث أدق في كل المتاجر.")
     elif shown:
         summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض {budget + ' ' if budget else ''}من فهرس الأسعار بتاعنا "
                    f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")

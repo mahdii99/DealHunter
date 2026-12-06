@@ -140,10 +140,11 @@ def _known(need: dict) -> bool:
     return bool(need["kinds"] or need["brands"] or need["codes"])
 
 
-def doable(options: list[str], request: str, lo=None, hi=None, fill: bool = False) -> list[str]:
+def doable(options: list[str], request: str, lo=None, hi=None, fill: bool = False, empty: bool = False) -> list[str]:
     """The chips worth showing for this request (`lo`/`hi`: the budget in force). A chip that names another kind,
     brand, model, size or budget stays only when the index has MIN_OFFERS offers for the search it leads to; other
-    chips ("للشغل والدراسة", "أنهي أحسن؟") stay as they are. When the request itself is something the index doesn't
+    chips ("للشغل والدراسة", "أنهي أحسن؟") stay as they are, unless the answer shows nothing (`empty`): then only
+    chips that lead to another search stay (live 2026-12-03: "compare RAM" under an answer with no offer). When the request itself is something the index doesn't
     know, a chip that only narrows it (size, budget) is kept: the search finds it on the web as it would without the
     chip; a chip that switches to another product or brand still needs offers. `fill`: tap answers to a question,
     so when fewer than MIN_OPTIONS are left, the kinds the index has for the brand asked for (or the brands it has
@@ -156,7 +157,8 @@ def doable(options: list[str], request: str, lo=None, hi=None, fill: bool = Fals
     for text in options:
         opt = _need(text)
         if not _changes(opt):
-            kept.append(text)
+            if not empty:  # about the results ("قارن الرام", "أنهي أحسن؟"): nothing to tap on an empty answer
+                kept.append(text)
             continue
         want = _merged(base, opt)
         if not _known(want):

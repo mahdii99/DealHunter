@@ -26,6 +26,8 @@ class Product:
     alternative: bool = False  # not an exact match: offered because nothing exact was found, or another model
     # than the one the shopper named (shown after the exact ones, marked as an alternative)
     other_model: bool = False  # the shopper named a model ("Galaxy A15") and this is another one ("A16")
+    other_size: bool = False  # the model the shopper named, in another storage than the one they asked for
+    # ("A15 64GB" when the 128GB is sold out everywhere): an alternative, its storage in `variant`
     other_version: bool = False  # the same product in another version than the one shown first (a perfume's EDP
     # below its EDT when the shopper named none), shown after the exact ones like an alternative
     coupon_price: Optional[float] = None  # lower price after a store coupon applied at checkout
