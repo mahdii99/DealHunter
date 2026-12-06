@@ -1,0 +1,20 @@
+name: probe tmp
+on:
+  push:
+    branches: [fix/model-results-storage]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: |
+          python -m scripts.probe_options "Samsung Galaxy A56 256GB" "256 جيجا" || true
+          python -m scripts.probe_options "Samsung Galaxy A15 128GB" "128 جيجا" || true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pages
+          path: probe_out/
