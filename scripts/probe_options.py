@@ -11,7 +11,7 @@ async def main(q: str, options: str):
     found, errs = [], {}
     try:
         for u in json.load(open("urls.json")):
-            if u and ("amazon" not in u):
+            if u and ("jumia" in u or "/dp/" in u):
                 found.append(Product(store=agent.trust.store_name(u), title=q, price=1.0, url=u, trusted=True))
     except Exception as e:
         print("urls", e)
@@ -31,7 +31,7 @@ async def main(q: str, options: str):
                 print("list ERR", u, repr(e))
     want = english_words(q).split()
     code = [w for w in want if any(c.isdigit() for c in w) and any(c.isalpha() for c in w)]
-    picks = found[:2]
+    picks = [p for p in found if "jumia" in p.url][:1] + [p for p in found if "/dp/" in p.url][:1]
     print("jumia picks", len(picks), [p.title[:60] for p in picks])
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)
@@ -40,6 +40,8 @@ async def main(q: str, options: str):
                 prods, html = await agent._fetch_page(client, sem, p.url, patient=True)
             except Exception as e:
                 print("ERR", p.url, e); continue
+            import base64, gzip
+            print("PAGEB64", i, base64.b64encode(gzip.compress(html.encode())).decode())
             fn = f"probe_out/{i}_{agent.trust.domain(p.url)}.html"
             open(fn, "w").write(html)
             print("====", p.store, p.price, p.title[:90]); print("  ", p.url[:150])
