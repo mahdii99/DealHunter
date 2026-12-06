@@ -9,8 +9,22 @@ async def main(q: str, options: str):
     os.makedirs("probe_out", exist_ok=True)
     found, errs = await agent._store_search([q])
     print("search errors", errs, "found", len(found))
+    async with httpx.AsyncClient() as client:
+        sem = asyncio.Semaphore(4)
+        for u in ["https://www.jumia.com.eg/catalog/?q=" + q.replace(" ", "+"),
+                  "https://www.amazon.eg/s?k=" + q.replace(" ", "+") + "&language=en_AE"]:
+            try:
+                prods, html = await agent._fetch_page(client, sem, u, patient=True)
+                if not prods:
+                    prods = agent._search_page_cards(html, u)
+                print("list", u, len(prods), len(html))
+                for x in prods:
+                    x.trusted = True
+                found += prods
+            except Exception as e:
+                print("list ERR", u, repr(e))
     want = english_words(q).split()
-    picks = [p for p in found if all(w.lower() in agent.normalize(p.title) for w in want if not w.isdigit())][:10]
+    picks = [p for p in found if "btech" not in p.url and all(w.lower() in agent.normalize(p.title) for w in want if not w.isdigit())][:14]
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)
         for i, p in enumerate(picks):
@@ -27,9 +41,10 @@ async def main(q: str, options: str):
             print("   variant_stock", ex.variant_stock(html)[:6])
             print("   size_option_shown", agent._size_option_shown(options, p.title, html))
             print("   buybox", buybox.read(html, p.url))
-            print("   recipe", recipes.read(p.url, html))
+            print("   recipe", await asyncio.to_thread(recipes.read, p.url, html))
             print("   shown", agent.shows(agent._shown_numbers(html), p.price))
             sold = set()
-            print("   settled", agent._settled_without_llm(p, html, sold, options), p.verified)
+            print("   settled", await asyncio.to_thread(agent._settled_without_llm, p, html, sold, options), p.verified)
+            print("   read_why", agent.read_why(html, p.title) if "<" not in html[:2000] else "-")
 
 asyncio.run(main(sys.argv[1], sys.argv[2]))

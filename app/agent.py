@@ -2494,6 +2494,10 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
             _mark_other_model(p)
+        elif not p.other_size and (got := _storage_alternative(p.title, eng)):
+            # the very model in another storage, whatever let it through (live 2026-12-06: "Galaxy A15 128GB"
+            # showed two A15 "256GGB" as the best deal): an alternative, after the storage they asked for
+            _mark_other_size(p, got, eng)
     return picks
 
 
@@ -2645,7 +2649,7 @@ def _storage_of(title: str) -> str | None:
     """The storage a title names ("Galaxy A15 64GB 4GB RAM" -> "64GB", "1 تيرا" -> "1TB"): the largest amount, as
     memory (RAM, a few GB) is smaller. None when it names none of at least 32 GB."""
     sizes = []
-    for n, unit in _STORAGE_IN_TITLE.findall(_fold(title or "")):
+    for n, unit in _STORAGE_IN_TITLE.findall(_fold(normalize(title or ""))):
         tb = unit.lower() in ("tb", "تيرا")
         sizes.append((float(n) * (1024 if tb else 1), f"{float(n):g}{'TB' if tb else 'GB'}"))
     if not sizes:
