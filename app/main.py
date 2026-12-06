@@ -232,7 +232,7 @@ async def search(request: Request, q: str = Query(..., min_length=2, max_length=
         if await _db(db.searches_today, client, default=0) >= DAILY_LIMIT:
             raise HTTPException(429, LIMIT_TEXT.format(n=DAILY_LIMIT))
         await _db(db.count_search, client)
-    d = await _search(q)
+    d = agent.match_cards(await _search(q))
     await _track_turn(request, q, {**d, "action": "search"})
     return d
 
@@ -459,7 +459,7 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
     if user:
         await asyncio.to_thread(_personalize, d, user)
     log.info("=" * 70 + "\n")
-    return {**d, "request": req}
+    return agent.match_cards({**d, "request": req})
 
 
 class ChatMessage(BaseModel):
@@ -736,6 +736,8 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     d["server"] = server_state()  # the live check prints it: a restart (memory, health check) shows as a small uptime
     if user:
         await asyncio.to_thread(_personalize, d, user)
+    if d.get("action") == "search":
+        d = agent.match_cards(d)  # (last: the shopper's own filter above may hide cards too)
     return d
 
 

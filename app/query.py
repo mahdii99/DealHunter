@@ -191,6 +191,7 @@ AR_WORDS = {
     "جري": "gree", "هايسنس": "hisense", "سوني": "sony", "باناسونيك": "panasonic", "فيليبس": "philips",
     "براون": "braun", "انكر": "anker", "أنكر": "anker", "ساوندكور": "soundcore", "بوش": "bosch",
     "كينوود": "kenwood", "تيفال": "tefal", "هيتاشي": "hitachi", "ميديا": "midea", "شاومى": "xiaomi",
+    "اورايمو": "oraimo", "أورايمو": "oraimo", "هاما": "hama", "بيسوس": "baseus", "ايدفاير": "edifier",
     # product lines written alone ("ريدمي نوت 14")
     "ريدمي": "redmi", "ردمي": "redmi", "بوكو": "poco", "جالاكسي": "galaxy", "جلاكسي": "galaxy", "جالكسي": "galaxy",
     "ايربودز": "airpods",
@@ -304,6 +305,9 @@ BRANDS = {"samsung", "xiaomi", "realme", "oppo", "apple", "iphone", "huawei", "i
           "beko", "ariston", "unionaire", "carrier", "gree", "hisense", "sony", "panasonic", "philips", "braun",
           "anker", "soundcore", "bosch", "kenwood", "tefal", "hitachi", "midea", "lg", "hp", "tcl", "jbl", "oneplus",
           "redmi", "poco", "msi", "haier", "white", "whirlpool", "ikon", "kiriazi", "olympic", "jac",
+          # audio and wearables (an answer's text named Oraimo over B.TECH's Anker and Hama, live 2026-12-06)
+          "oraimo", "joyroom", "qcy", "edifier", "baseus", "haylou", "hama", "ugreen", "bose", "beats", "sennheiser",
+          "marshall", "amazfit",
           # beauty and personal care
           "lancome", "loreal", "maybelline", "nivea", "dove", "pantene", "garnier", "cerave", "vichy", "bioderma",
           "eva", "starville", "neutrogena", "essence", "bourjois", "rimmel", "flormar", "nars", "chanel", "dior",
