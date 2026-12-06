@@ -11,8 +11,8 @@ async def main(q: str, options: str):
     print("search errors", errs, "found", len(found))
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)
-        for u in ["https://www.jumia.com.eg/catalog/?q=" + q.replace(" ", "+"),
-                  "https://www.amazon.eg/s?k=" + q.replace(" ", "+") + "&language=en_AE"]:
+        for u in ["https://www.jumia.com.eg/mobile-phones/samsung/", "https://www.jumia.com.eg/ar/mobile-phones/samsung/",
+                  "https://www.jumia.com.eg/mobile-phones/samsung/?page=2", "https://www.jumia.com.eg/ar/mobile-phones/samsung/?page=2"]:
             try:
                 prods, html = await agent._fetch_page(client, sem, u, patient=True)
                 if not prods:
@@ -24,7 +24,9 @@ async def main(q: str, options: str):
             except Exception as e:
                 print("list ERR", u, repr(e))
     want = english_words(q).split()
-    picks = [p for p in found if "btech" not in p.url and all(w.lower() in agent.normalize(p.title) for w in want if not w.isdigit())][:14]
+    code = [w for w in want if any(c.isdigit() for c in w) and any(c.isalpha() for c in w)]
+    picks = [p for p in found if "jumia" in p.url and all(c in agent.normalize(p.title) for c in code)][:8]
+    print("jumia picks", len(picks), [p.title[:60] for p in picks])
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)
         for i, p in enumerate(picks):
@@ -45,7 +47,8 @@ async def main(q: str, options: str):
             print("   shown", agent.shows(agent._shown_numbers(html), p.price))
             sold = set()
             print("   settled", await asyncio.to_thread(agent._settled_without_llm, p, html, sold, options), p.verified)
-            for key in ('id="availability"', 'corePrice', 'a-price-whole', 'priceToPay', 'outOfStock', 'buybox', 'add-to-cart-button', 'apex_desktop'):
+            print("   size?", [(o, agent.shows_size(agent.strip_tags(h1.group(1)) if h1 else "", "256", "gb")) for o in [options]])
+            for key in ('-prc', 'data-simples', '"simples"', 'variation', 'add to cart', 'ADD TO CART', 'أضف إلى'):
                 i = html.find(key)
                 print("   ", key, i, re.sub(r"\s+", " ", agent.strip_tags(html[i:i+600]))[:250] if i >= 0 else "")
             try:

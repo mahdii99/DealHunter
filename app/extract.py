@@ -443,13 +443,26 @@ def variant_stock(html: str) -> list[tuple[str, bool, float | None]]:
     return [(label, stock, price) for label, (stock, price) in out.items()]
 
 
+# A store's own picture for every page (its logo, a share icon, a placeholder), not the product's: a page whose
+# og:image is that showed the store's logo on its card (live 2026-12-06: Amazon's
+# ".../images/G/01/share-icons/previewdoh/amazon.png" on a Bosch vacuum and Medjool dates on /deals).
+_SITE_WIDE_IMAGE = re.compile(r"/share-icons?/|amazon\.[a-z.]+/images/G/|media-amazon\.com/images/G/|(?<![a-z])logos?(?![a-z])"
+                              r"|placeholder|no[-_]?image|default[-_]?(?:image|product)|image[-_]?coming", re.I)
+
+
+def site_wide_image(url: str | None) -> bool:
+    """The picture is the store's own (logo, share icon, placeholder), not a product's."""
+    return bool(url and _SITE_WIDE_IMAGE.search(url))
+
+
 def page_image(html: str, base_url: str) -> str | None:
-    """The product page's own picture: its og:image / twitter:image, else the product data's image."""
+    """The product page's own picture: its og:image / twitter:image, else the product data's image. Never the store's
+    logo or share icon (site_wide_image)."""
     for prop in ("og:image", "og:image:secure_url", "twitter:image"):
         m = (re.search(r"<meta[^<>]+(?:property|name)=[\"']" + re.escape(prop) + r"[\"'][^<>]*content=[\"']([^\"']+)", html, re.I)
              or re.search(r"<meta[^<>]+content=[\"']([^\"']+)[\"'][^<>]*(?:property|name)=[\"']" + re.escape(prop) + r"[\"']", html, re.I))
-        if m and m.group(1).strip():
-            return urljoin(base_url, unescape(m.group(1).strip()))
+        if m and m.group(1).strip() and not site_wide_image(got := urljoin(base_url, unescape(m.group(1).strip()))):
+            return got
     return None
 
 

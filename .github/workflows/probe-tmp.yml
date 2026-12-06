@@ -13,7 +13,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: |
           python -m scripts.probe_options "Samsung Galaxy A56 256GB" "256 جيجا" || true
-          python -m scripts.probe_options "Samsung Galaxy A15 128GB" "128 جيجا" || true
+          python -m scripts.probe_options "Samsung Galaxy A55 256GB" "256 جيجا" || true
       - env:
           SITE_URL: ${{ secrets.SITE_URL }}
         run: |

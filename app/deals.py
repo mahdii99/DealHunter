@@ -26,7 +26,7 @@ import math
 import re
 import time
 
-from . import agent, catalog, coupons, db, market, pricechart, query
+from . import agent, catalog, coupons, db, extract, market, pricechart, query
 from .models import Product
 
 log = logging.getLogger("uvicorn.error")
@@ -209,7 +209,7 @@ async def build() -> dict:
                 continue
             about = _attrs(d)
             deals.append({"title": tidy_title(p.title), "store": p.store, "url": p.url,
-                          "image": _secure(p.image or d["image"]), "price": p.price, "was": was,
+                          "image": _secure(p.image) or _secure(d["image"]), "price": p.price, "was": was,
                           "was_from": "store" if store_was else "ours",
                           "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
                           "checked_at": p.checked_at, "hist": d.get("hist") or [],
@@ -371,7 +371,7 @@ def _by_store(found: list[dict], deals: list[dict], unchecked: list[dict]) -> di
 def _secure(image: str | None) -> str | None:
     """Pictures over https only: the page is https, so a browser blocks an http:// picture (Shopify's og:image is
     often http://), and the card would show none."""
-    if not image:
+    if not image or extract.site_wide_image(image):  # the store's logo isn't the product's picture
         return None
     return "https://" + image[len("http://"):] if image.startswith("http://") else image
 
