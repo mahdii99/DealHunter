@@ -34,7 +34,7 @@ from .models import ParsedQuery, Product
 from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
-                    latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
+                    about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words, wanted_sizes,
                     wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind)
@@ -2514,6 +2514,17 @@ NARROWER_LABELS = {label for _, label in SUBTYPES}
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
 
 
+OTHER_FRIDGE_SIZE_NOTE = "بديل: مقاسه مختلف عن {want} اللي طلبته"
+
+
+def _fridge_size_off(title: str, eng: str) -> str:
+    """The feet or liters asked ("14 ft") when this title gives the size the other way and it's well off, else ''."""
+    for n, u in wanted_sizes(eng):
+        if not shows_size(title, n, u) and about_size(title, n, u) is False:
+            return f"{n} {'قدم' if u == 'ft' else 'لتر'}"
+    return ""
+
+
 def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     """The shopper named a model code ("Samsung Galaxy A15") and an offer is another one ("A16", "A07"), whatever let
     it through (a judge's slip, a near title in our price list): it stays, marked as an alternative, so it never reads
@@ -2526,6 +2537,11 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
             _mark_other_model(p)
+        elif not p.alternative and (off := _fridge_size_off(p.title, eng)):
+            # a fridge whose liters are well off the feet asked (or the other way), whatever let it through (live
+            # 2026-12-06: 411-463 liter fridges among the "14 قدم" ones): after them, saying so
+            p.alternative, p.best_deal = True, False
+            _add_note(p, OTHER_FRIDGE_SIZE_NOTE.format(want=off))
         elif not p.other_size and (got := _storage_alternative(p.title, eng)):
             # the very model in another storage, whatever let it through (live 2026-12-06: "Galaxy A15 128GB"
             # showed two A15 "256GGB" as the best deal): an alternative, after the storage they asked for
@@ -4383,8 +4399,9 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
         if brand and str(a.get("brand") or "").lower() != brand:
             continue
         if size and _squash_size(size) not in (_squash_size(a.get("size") or ""), ) \
-                and _squash_size(size) not in _squash_size(r["title"]):
-            continue
+                and _squash_size(size) not in _squash_size(r["title"]) \
+                and not any(about_size(r["title"], n, u) for n, u in wanted_sizes(english_words(size))):
+            continue  # (a fridge asked in feet whose title gives its liters, about that size, stays)
         p = Product(store=r["store"], title=r["title"], price=r["price"], url=r["url"], image=r["image"] or None,
                     old_price=r["old_price"])
         if model and not _names_code(p, [model]):
