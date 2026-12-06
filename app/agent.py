@@ -263,6 +263,11 @@ _NUMBER = re.compile(r"\d")
 _THOUSANDS = re.compile(r"^\s*(?:ألف|الف|آلاف|الاف|k\b)", re.I)
 _MONEY_WORD = re.compile(r"^\s*\+?\s*(?:ألف|الف|آلاف|الاف|k\b|جنيه|ج\.?\s?م|egp|le\b|pounds?)", re.I)
 _MONEY_BEFORE = re.compile(r"(?:egp|le|جنيه|ج\.?\s?م)\s*$", re.I)
+_PRICE_BEFORE = re.compile(r"(?:سعر|سعره|سعرها|بسعر|بسعره|بـ|ب)\s*:?\s*$")
+_GROUPED = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?")  # "17,999": written as an amount of money
+_UNIT_AFTER = re.compile(r"^\s*(?:جيجا|تيرا|ميجا|ميجابكسل|بوص|انش|إنش|هرتز|وات|واط|لتر|كيلو|قدم|مللي|ملي|مل\b|ملم|سم|"
+                         r"ساع|يوم|ايام|أيام|شهر|سن|لف|حصان|بكسل|نيت|gb|tb|mb|mah|mp|hz|kg|ml|mm|cm|w\b|inch|hp|btu|rpm|"
+                         r"nits?|px|%|x\b|×)", re.I)
 _RANGE_JOIN = re.compile(r"^\s*\+?\s*(?:-|–|لحد|لـ|ل|إلى|الى|و|to)\s*$", re.I)
 _SENTENCE = re.compile(r"(?<=[.!؟?\n،:])\s+")
 
@@ -280,6 +285,10 @@ def _money_amounts(text: str) -> list[float]:
             continue
         after = text[m.end():m.end() + 12]
         money = bool(_MONEY_WORD.match(after)) or bool(_MONEY_BEFORE.search(text[max(0, m.start() - 6):m.start()]))
+        # "سعر 1227", "بـ 17,999", "17,999 في B.TECH": a price with no currency word (live 2026-12-06: "أرخص سعر
+        # 17,999" over a 20,999 card, "سعر 1227" on a card of 1,499); never a size ("بـ 128 جيجا", "5,000 مللي")
+        if not money and not _UNIT_AFTER.match(after):
+            money = bool(_PRICE_BEFORE.search(text[max(0, m.start() - 8):m.start()])) or bool(_GROUPED.fullmatch(m.group(0).rstrip(".,")))
         # the first end of a range takes the money word of the second ("من 9 لـ 25 ألف")
         nxt = nums[i + 1] if i + 1 < len(nums) else None
         if not money and nxt and _RANGE_JOIN.match(text[m.end():nxt.start()]):
@@ -867,6 +876,7 @@ def _partial(data: dict, grow: bool = False) -> bool:
         return False  # (not shown: not in the ledger of shown offers either)
     if seen is not None:
         data = seen.note(data)
+    data = match_cards(data)  # (after the offers above were added or left out: the text is about these)
     if screen is not None:
         screen["n"] = n
     if (show := PARTIAL.get()) is not None:
@@ -1841,18 +1851,34 @@ STORE_SEARCHES = {"EG": ["https://www.amazon.eg/s?k={q}&language=en_AE", "https:
 # beauty and personal-care shops searched too when the request is for one of those products (Shopify shops answer a
 # public search address with their products as data, app/stores/shopify.py)
 BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https://www.bloompharmacy.com" + shopify.SUGGEST]}
+# a store search page's own price filter (Amazon: piasters / halalas), added for a budget with no exact model: a plain
+# search for "laptop" lists the store's best sellers, mostly far over a budget like 20,000 (live 2026-12-06: no laptop
+# under 51,000 in our index, 0 results for "لابتوب للمذاكرة تحت 20 ألف")
+BUDGET_FILTERS = {"amazon.": "&rh=p_36%3A{lo}-{hi}"}
 
 
-async def _store_search(queries: list[str]) -> tuple[list[Product], dict[str, str]]:
+def _budget_urls(templates: list[str], q: str, minp, maxp) -> list[str]:
+    """The search pages of the stores that filter by price, for this budget."""
+    if not maxp:
+        return []
+    lo, hi = int((minp or 0) * 100), int(maxp * 100)
+    return [t.format(q=quote_plus(q)) + f.format(lo=lo, hi=hi) for t in templates
+            for key, f in BUDGET_FILTERS.items() if key in t]
+
+
+async def _store_search(queries: list[str], minp=None, maxp=None) -> tuple[list[Product], dict[str, str]]:
     """The big stores' own search pages for the request's English words, read with no LLM call (each store's
     product data or its product cards): every product they sell, not only those on the category pages of our price
     list. robots.txt is read first, as for every page we open. Their prices are checked on each product's own page
-    before they're shown, like any other offer."""
+    before they're shown, like any other offer. `maxp` (a budget with no exact model): the stores that filter by
+    price are also asked for the first query within the budget."""
     qs = [q for q in queries if re.search(r"[A-Za-z]", q)][:2]
     searches = STORE_SEARCHES.get(market.current().code, [])
     if any(is_beauty(q) for q in qs):
         searches = searches + BEAUTY_SEARCHES.get(market.current().code, [])
     urls = [t.format(q=quote_plus(q)) for q in qs for t in searches]
+    if qs:
+        urls += _budget_urls(searches, qs[0], minp, maxp)
     if not urls:
         return [], {}
     t = time.monotonic()
@@ -3087,7 +3113,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     fast = asyncio.create_task(_index_first(quick, options, raw, plan, judged, minp, maxp)) if quick and VERIFY_PICKS else None
     # the big stores' own search pages, side by side with the web search: no LLM call, every product they sell
     # (not only the ones on our price list's category pages)
-    direct = asyncio.create_task(_store_search(queries + web_queries)) if websearch.available() else None
+    budget = {"minp": minp, "maxp": maxp} if maxp and _open_budget(plan) else {}
+    direct = asyncio.create_task(_store_search(queries + web_queries, **budget)) if websearch.available() else None
     found_direct: dict = {"products": [], "errors": {}}
     # noon's links for this request (a database read): looked up while the stores are searched, not after
     noon_task = asyncio.create_task(asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
@@ -3494,6 +3521,12 @@ def _found_suggestions(plan: dict, picks: list[Product]) -> list[str]:
     return out[:6]
 
 
+def _open_budget(plan: dict) -> bool:
+    """The request is for a kind of product, not one exact model: other products in the budget are what it asks for."""
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    return not (str(want.get("model") or "").strip() or (plan.get("model_codes") and not plan.get("need_based")))
+
+
 def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
     """A request with a budget and no exact model ("موبايل كاميرته حلوة في حدود 15 ألف", "تلاجة تحت 20 ألف"): the
     products of our own price pages (/p) of that kind, in the budget, each with its cheapest offer checked on its
@@ -3503,9 +3536,9 @@ def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
     from . import pages  # (pages imports this module)
     if minp is None and maxp is None:
         return []
-    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
-    if str(want.get("model") or "").strip() or (plan.get("model_codes") and not plan.get("need_based")):
+    if not _open_budget(plan):
         return []  # one exact model: its own offers, not others in the budget
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
     kind = " ".join(filter(None, [str(want.get("kind") or ""), *kinds_in(english_words(_without_budget(raw)))])).lower()
     section = next((c for c, rx in pages._KIND_RE.items() if rx.search(kind)), None)
     if not section:
@@ -4136,6 +4169,77 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
                  if any(p.other_size for p in alts) else "موديلات تانية")
         lead += f" وتحت النتايج دي فيه بدائل قريبة ({which}) متعلم عليها إنها بدائل."
     return f"{lead} {keep}".strip()
+
+
+# the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
+_LEAD = re.compile(r"^(?:مفيش تطابق مؤكد .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
+                   r"|أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?\.(?=\s|$)"
+                   r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
+# a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
+_FOUND_CLAIM = re.compile(r"(?<!ما)(?<!م)لقي(?:نا|ت|تلك|نالك|تهولك)(?!ش)|رشحت|اخترت|اخترنا|ترشيح|أحسن عرض|احسن عرض|"
+                          r"أفضل عرض|افضل عرض|هتلاقي|ننصحك ب|أنصحك ب|انصحك ب")
+_OUR_LINES = ("مالقيناش", "مفيش", "اتأكدنا", "اتشيّك", "ميزانيتك", "ضفتلك", "شلت", "دورت")  # our own fixed lines: never dropped here
+
+
+def _card_prices(r: dict) -> set[int]:
+    return {round(float(r[k])) for k in ("price", "old_price", "coupon_price", "other_sellers_from", "above_budget")
+            if isinstance(r.get(k), (int, float))}
+
+
+def _note_matches(note: str, known: set[int]) -> str:
+    """A card's note without the parts naming a price the card doesn't show (live 2026-12-06: "سعر 1227" on a card
+    of 1,499: the judge read the list price before the page check)."""
+    parts = re.split(r"(?<=[.!؟?،,؛:])\s+|\s+(?=و(?:كمان|سعره|سعرها|بسعر)\b)", note or "")
+    keep = [x for x in parts if not any(n >= 50 and not any(abs(n - k) <= 1 for k in known)
+                                        for n in _money_amounts(x))]
+    return " ".join(keep).strip(" ،,؛:")
+
+
+def _says_only(text: str, brands: set[str], empty: bool) -> str:
+    """The text's sentences that name no brand the cards (or the shopper) don't have, and, with no card at all, that
+    don't say something was found (live 2026-12-06: "لقينا لك لابتوب Asus Vivobook" over "0 مناسب")."""
+    out = []
+    for x in re.split(r"(?<=[.!؟?\n])\s+", text or ""):
+        if not x.strip():
+            continue
+        ours = any(w in x for w in _OUR_LINES)
+        if not ours and not _brands_in(x) <= brands:
+            continue
+        if empty and not ours and _FOUND_CLAIM.search(x):
+            continue
+        out.append(x)
+    return " ".join(out).strip()
+
+
+def match_cards(d: dict) -> dict:
+    """Everything the answer says matches the cards it shows: the cheapest-price line is made from the cards sent
+    (offers are dropped, added and re-ordered after it was written: a budget, a mix of brands, a page check), a card's
+    note names no other price than its own, and the text names no brand that no card has and claims no find when no
+    card is shown. Run on every answer and preview just before it goes to the page."""
+    results = [r for r in d.get("results") or [] if isinstance(r, dict)]
+    known_budget = {round(float(d[k])) for k in ("max_price", "min_price") if isinstance(d.get(k), (int, float))}
+    changed = False
+    for r in results:
+        if r.get("note") and (note := _note_matches(r["note"], _card_prices(r) | known_budget)) != r["note"]:
+            r["note"] = note or None
+            changed = True
+    brands = set().union(*(_brands_in(str(r.get("title") or "")) for r in results)) if results else set()
+    brands |= _brands_in(" ".join(str(d.get(k) or "") for k in ("request", "query")))
+    out = dict(d)
+    summary = str(d.get("summary") or "")
+    if (m := _LEAD.match(summary)) is not None:
+        names = {f.name for f in fields(Product)}
+        picks = [Product(**{k: v for k, v in r.items() if k in names}) for r in results
+                 if isinstance(r.get("price"), (int, float))]
+        summary = f"{_honest_summary('', picks)} {summary[m.end():]}".strip()
+    summary = _says_only(summary, brands, not results)
+    if summary != (d.get("summary") or ""):
+        out["summary"] = summary
+    if isinstance(d.get("understood"), str) and (u := _says_only(d["understood"], brands, not results)) != d["understood"]:
+        out["understood"] = u
+    if changed:
+        out["results"] = results
+    return out
 
 
 async def recheck(payload: dict) -> dict:
