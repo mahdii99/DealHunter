@@ -221,6 +221,15 @@ CREATE TABLE IF NOT EXISTS product_pages (
     first_made {FLOAT} NOT NULL,
     PRIMARY KEY (slug, market)
 );
+-- our own small copy of product pictures (app/main._thumb: 320 px WEBP, base64), so a card's picture never
+-- depends on the store's image server at the moment a shopper looks (deals cards went blank for ~1 h at a time,
+-- 2026-12-01..05). key = pic_key(the store's picture address), rows not used for PICTURE_DAYS are removed
+CREATE TABLE IF NOT EXISTS pictures (
+    key TEXT PRIMARY KEY,
+    body TEXT NOT NULL,
+    ctype TEXT NOT NULL,
+    used_at {FLOAT} NOT NULL
+);
 CREATE TABLE IF NOT EXISTS llm_usage (
     day TEXT NOT NULL,                  -- the free-quota day (starts at midnight US Pacific, app/llm.quota_day)
     model TEXT NOT NULL,
@@ -342,8 +351,7 @@ class _Store:
         _SCHEMA_DONE[0] = True
         return conn
 
-    def _do(self, work):
-        wait = LOCK_WAIT
+    def _do(self, work, wait: float = LOCK_WAIT):
         if _on_event_loop():  # should never happen: while a query runs here, the server answers nobody
             where = "".join(traceback.format_stack(limit=6)[:-2])
             if where not in _LOOP_WARNED:
@@ -373,11 +381,11 @@ class _Store:
     def _sql(self, sql: str) -> str:
         return sql.replace("?", "%s") if self.pg else sql
 
-    def run(self, sql: str, args: tuple = ()) -> list[tuple]:
+    def run(self, sql: str, args: tuple = (), wait: float = LOCK_WAIT) -> list[tuple]:
         def work(conn):
             cur = conn.execute(self._sql(sql), args)
             return cur.fetchall() if cur.description else []
-        return self._do(work)
+        return self._do(work, wait)
 
     def count(self, sql: str, args: tuple = ()) -> int:
         """Runs a change and says how many rows it touched."""
@@ -646,6 +654,59 @@ def save_understood(items: list[tuple[str, str, str]]) -> None:
     now = time.time()
     _db.run_many("UPDATE catalog SET attrs = ?, keywords = ?, norm_at = ? WHERE url = ?",
                  [(attrs[:2000], words[:1000], now, url) for url, attrs, words in items])
+
+
+PICTURE_DAYS = 14        # a picture no list used for this long is removed
+PICTURES_KEPT = 3000     # ~20 KB each (~60 MB): the oldest go first past this
+PICTURE_WAIT = 3         # seconds a shopper's picture waits for the database before the page tries the store's own
+
+
+def pic_key(url: str) -> str:
+    import hashlib
+    return hashlib.sha1(url.encode()).hexdigest()[:24]
+
+
+def picture(url: str) -> tuple[bytes, str] | None:
+    """Our saved copy of the picture at `url`, or None (also when the database is busy: the page has other copies)."""
+    import base64
+    try:
+        rows = _db.run("SELECT body, ctype FROM pictures WHERE key = ?", (pic_key(url),), wait=PICTURE_WAIT)
+    except Exception as e:
+        log.info("pictures: not read (%s)", type(e).__name__)
+        return None
+    return (base64.b64decode(rows[0][0]), rows[0][1]) if rows else None
+
+
+def pictures_saved(urls: list[str]) -> set[str]:
+    """Which of these pictures we have a copy of."""
+    keys = {pic_key(u): u for u in urls if u}
+    have: set[str] = set()
+    ks = list(keys)
+    for i in range(0, len(ks), 400):
+        part = ks[i:i + 400]
+        rows = _db.run(f"SELECT key FROM pictures WHERE key IN ({', '.join('?' * len(part))})", tuple(part))
+        have |= {keys[k] for (k,) in rows}
+    return have
+
+
+def save_picture(url: str, body: bytes, ctype: str) -> None:
+    import base64
+    _db.run("INSERT INTO pictures (key, body, ctype, used_at) VALUES (?, ?, ?, ?) ON CONFLICT (key) "
+            "DO UPDATE SET body = excluded.body, ctype = excluded.ctype, used_at = excluded.used_at",
+            (pic_key(url), base64.b64encode(body).decode(), ctype, time.time()))
+
+
+def pictures_used(urls: list[str]) -> None:
+    """These pictures are still shown (kept), and the ones nothing showed for PICTURE_DAYS are removed."""
+    now = time.time()
+    ks = sorted({pic_key(u) for u in urls if u})
+    for i in range(0, len(ks), 400):
+        part = ks[i:i + 400]
+        _db.run(f"UPDATE pictures SET used_at = ? WHERE key IN ({', '.join('?' * len(part))})", (now, *part))
+    _db.run("DELETE FROM pictures WHERE used_at < ?", (now - PICTURE_DAYS * 86400,))
+    over = _db.run("SELECT COUNT(*) FROM pictures")[0][0] - PICTURES_KEPT
+    if over > 0:
+        _db.run("DELETE FROM pictures WHERE key IN (SELECT key FROM pictures ORDER BY used_at LIMIT ?)", (over,))
 
 
 def get_recipe(domain: str) -> dict | None:

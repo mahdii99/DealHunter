@@ -293,8 +293,11 @@ async def refresh(force: bool = False) -> dict:
             if (p := got.get(d["url"])) is not None:
                 if p.price > d["price"] + 1:  # dearer now: no longer this deal
                     continue
+                # a picture we saved (main.keep_deal_pictures) stays: the page's picture can change from one
+                # check to the next (another size, a placeholder), and a card whose picture changed went blank
+                image = d.get("image") if d.get("pic") else _secure(p.image) or d.get("image")
                 keep.append({**d, "price": p.price, "pct": round((d["was"] - p.price) / d["was"] * 100),
-                             "checked_at": p.checked_at or now, "image": _secure(p.image) or d.get("image")})
+                             "checked_at": p.checked_at or now, "image": image})
             elif d["url"] in waiting:  # its page didn't answer this time: the last check stands (and is shown)
                 keep.append(d)
         out = {"confirmed": len(got), "unanswered": len(waiting & {d["url"] for d in keep}),
@@ -305,6 +308,23 @@ async def refresh(force: bool = False) -> dict:
         await asyncio.to_thread(_save, {**saved, "checked_at": now, "deals": shopper_order(keep), "refreshed": True})
         log.info("deals refresh: %d confirmed, %d kept unanswered, %d dropped", len(got), out["unanswered"], out["dropped"])
         return out | {"deals": len(keep), "saved": True}
+
+
+async def set_pictures(pics: dict[str, str]) -> int:
+    """The saved list's cards get these pictures (product page address: picture address), each one we saved a copy
+    of (`pic`: the page shows our copy first). Returns how many cards changed."""
+    async with _BUSY:  # not in the middle of a check that writes the list
+        saved = await asyncio.to_thread(_saved)
+        rows = saved.get("deals") or []
+        changed = 0
+        for d in rows:
+            img = pics.get(d.get("url"))
+            if img and (d.get("image") != img or not d.get("pic")):
+                d["image"], d["pic"] = img, True
+                changed += 1
+        if changed:
+            await asyncio.to_thread(_save, {**saved, "deals": rows})
+        return changed
 
 
 async def _open(picks: list[Product]) -> tuple[list[Product], list[dict], int]:

@@ -1256,11 +1256,21 @@ async def _get_image(url: str) -> httpx.Response:
     return r
 
 
+def _remember(u: str, got: tuple[bytes, str]) -> None:
+    _thumbs[u] = got
+    while len(_thumbs) > THUMBS_KEPT:
+        _thumbs.popitem(last=False)
+
+
 async def _thumb(u: str) -> tuple[bytes, str]:
-    """The picture at `u` as a small thumbnail, from memory when we have it. HTTPException when it can't be had."""
+    """The picture at `u` as a small thumbnail: from memory, else our saved copy (db.pictures, kept across restarts:
+    Render's free server sleeps and forgets its memory), else from the store now. HTTPException when it can't be had."""
     if u in _thumbs:
         _thumbs.move_to_end(u)
         return _thumbs[u]
+    if (saved := await asyncio.to_thread(db.picture, u)) is not None:
+        _remember(u, saved)
+        return saved
     r = await _get_image(u)
     ctype = r.headers.get("content-type", "")
     if r.status_code != 200 or not ctype.startswith("image/") or len(r.content) > MAX_IMAGE_BYTES:
@@ -1276,36 +1286,70 @@ async def _thumb(u: str) -> tuple[bytes, str]:
         body = r.content
     if len(body) > THUMB_KEPT_BYTES:  # a picture we couldn't shrink is sent, not kept (1,000 of those don't fit)
         return body, ctype
-    _thumbs[u] = (body, ctype)
-    while len(_thumbs) > THUMBS_KEPT:
-        _thumbs.popitem(last=False)
+    _remember(u, (body, ctype))
+    if len(body) <= PIC_SAVE_BYTES:  # saved once: from now on it no longer depends on the store's image server
+        try:
+            await asyncio.to_thread(db.save_picture, u, body, ctype)
+        except Exception as e:
+            log.info("pictures: %s not saved (%s)", u, type(e).__name__)
     return body, ctype
 
 
-async def warm_thumbs(urls: list[str]) -> int:
-    """Fetches these pictures into memory now (after each deals run), so a shopper whose browser can't get one from
-    the store gets our copy at once, without waiting on that store at that moment. Returns how many are kept."""
-    todo = list(dict.fromkeys(u for u in urls if str(u or "").startswith("https://")))[:THUMBS_KEPT]
+PIC_SAVE_BYTES = 60_000  # a shrunk picture is ~10-20 KB; a bigger one (SVG, unshrunk) stays in memory only
+
+
+async def keep_deal_pictures(before: dict | None = None) -> dict:
+    """After each deals run or re-check: every card's picture saved by us (db.pictures), and the card shows our copy
+    first (`pic`), so it no longer depends on the store's image server at that moment (pictures went blank on random
+    cards for ~1 h and came back, every day 2026-12-01..05). A picture that can't be had now (the store refused, a
+    broken or placeholder address from the page check) is replaced with the one the card showed before (`before`,
+    the list as it was), so a re-check never swaps a good picture for a broken one."""
+    saved = await asyncio.to_thread(deals._saved)
+    rows = saved.get("deals") or []
+    old = {d["url"]: d["image"] for d in (before or {}).get("deals") or [] if d.get("pic") and d.get("image")}
+    every = [u for u in [d.get("image") for d in rows] + list(old.values()) if str(u or "").startswith("https://")]
+    have = await asyncio.to_thread(db.pictures_saved, every)
     # a few at a time: all ~600 at once held every store file in memory while they waited to be shrunk, next to the
     # product pages check (Render: out of memory, 2026-11-29)
     sem = asyncio.Semaphore(WARM_AT_ONCE)
 
-    async def one(u: str) -> bool:
+    async def ok(u: str | None) -> bool:
+        if u in have:
+            return True
+        if not str(u or "").startswith("https://"):
+            return False
         async with sem:
             try:
                 await _thumb(u)
-                return True
             except Exception:
                 return False
-    got = sum(await asyncio.gather(*(one(u) for u in todo)))
+        if u in _thumbs and len(_thumbs[u][0]) <= PIC_SAVE_BYTES:
+            have.add(u)
+            return True
+        return False
+
+    async def pick(d: dict) -> tuple[str, str | None]:
+        if await ok(d.get("image")):
+            return d["url"], d["image"]
+        prev = old.get(d["url"])
+        return d["url"], prev if prev and prev != d.get("image") and await ok(prev) else None
+    fix = dict(await asyncio.gather(*(pick(d) for d in rows)))
+    kept = {u: img for u, img in fix.items() if img}
+    await asyncio.to_thread(db.pictures_used, list(kept.values()))
+    changed = await deals.set_pictures(kept)
     await asyncio.to_thread(give_back_memory)
-    log.info("pictures: %d of %d kept for the deals page", got, len(todo))
-    return got
+    out = {"cards": len(rows), "saved": len(kept), "changed": changed,
+           "older_kept": sum(1 for d in rows if kept.get(d["url"]) and kept[d["url"]] != d.get("image"))}
+    log.info("pictures: %s", out)
+    return out
 
 
 @app.get("/img")
 async def image(u: str = Query(..., max_length=1000)):
-    body, ctype = await _thumb(u)
+    try:
+        body, ctype = await _thumb(u)
+    except HTTPException as e:  # never kept by the browser or a cache on the way: the same address may work later
+        raise HTTPException(e.status_code, e.detail, headers={"Cache-Control": "no-store"})
     return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=604800"})
 
 
@@ -1729,22 +1773,26 @@ async def build_deals(request: Request):
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
     token = agent.llm.background()  # waits for shoppers' searches
+    before = await asyncio.to_thread(deals._saved)
     try:
         got = await deals.build()
     finally:
         agent.llm.background_end(token)
         await asyncio.to_thread(give_back_memory)
-    # the pictures in memory meanwhile, for the cards whose store picture fails in a shopper's browser (_pic)
-    _later(warm_thumbs([d.get("image") for d in got["deals"]]))
+    _later(keep_deal_pictures(before))  # every card's picture saved by us, shown from our copy (_pic)
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
 
 
 async def _refresh_deals(force: bool = False) -> dict:
     token = agent.llm.background()  # waits for shoppers' searches
+    before = await asyncio.to_thread(deals._saved)
     try:
-        return await deals.refresh(force)
+        got = await deals.refresh(force)
     finally:
         agent.llm.background_end(token)
+    if got.get("saved"):
+        _later(keep_deal_pictures(before))
+    return got
 
 
 @app.post("/api/cron/deals-refresh")
@@ -1762,6 +1810,13 @@ def _deals_later(got: dict) -> None:
     when = got.get("checked_at")
     if when and time.time() - when > deals.REFRESH_HOURS * 3600 and not deals._BUSY.locked():
         _later(_refresh_deals())
+    elif (any(d.get("image") and not d.get("pic") for d in got.get("deals") or [])
+          and time.time() - _PICS_TRIED["at"] > deals.RETRY_AFTER and not deals._BUSY.locked()):
+        _PICS_TRIED["at"] = time.time()  # a list saved before our copies (or whose copies failed): once an hour
+        _later(keep_deal_pictures())
+
+
+_PICS_TRIED = {"at": 0.0}
 
 
 @app.post("/api/cron/pages")
@@ -1998,23 +2053,28 @@ _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges":
                   "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚"}
 
 
-def _pic(url: str | None, alt: str = "", icon: str = "🛍️") -> str:
+def _pic(url: str | None, alt: str = "", icon: str = "🛍️", ours: bool = False) -> str:
     """A product picture that never leaves its box empty. The store's own picture first (its image servers are fast,
     and a page of 200 cards through our one small server got many 429/503s, live 2026-11-25); when it fails, our
     copy (/img, kept in memory after each deals run), tried twice a moment apart (a store's image server or ours can
     refuse a burst for a while: pictures went blank on random cards and came back later, live 2026-12-01); then the
-    product kind's icon. A picture that loads but is a blank pixel (a lazy-load placeholder) counts as failed."""
+    product kind's icon. A picture that loads but is a blank pixel (a lazy-load placeholder) counts as failed.
+    `ours`: we saved a copy (keep_deal_pictures): ours first (never refused, no store server in the way), then the
+    store's, then ours again a moment later, then the icon."""
     from html import escape as e
     from urllib.parse import quote
     if not str(url or "").startswith("https://"):
         return f'<span class="ph" aria-hidden="true">{icon}</span>'
-    return (f'<img src="{e(url)}" alt="{e(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-            f'data-alt="/img?u={quote(url, safe="")}" data-ph="{icon}" onerror="picFail(this)" onload="picOk(this)">')
+    copy = f"/img?u={quote(url, safe='')}"
+    store = url.replace(" ", "%20")  # the fallbacks are listed with spaces between them
+    first, alts = (copy, [store, copy + "&r=1"]) if ours else (store, [copy, copy + "&r=1"])
+    return (f'<img src="{e(first)}" alt="{e(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
+            f'data-alt="{e(" ".join(alts))}" data-ph="{icon}" onerror="picFail(this)" onload="picOk(this)">')
 
 
 # picFail/picOk for _pic: in the head of every page, so they're there before any picture loads or fails
-PIC_JS = """<script>function picFail(i){var n=+(i.dataset.n||0),a=i.dataset.alt;i.dataset.n=n+1;
-if(a&&n<2){if(n)setTimeout(function(){i.src=a+'&r='+n},2500);else i.src=a;return}
+PIC_JS = """<script>function picFail(i){var n=+(i.dataset.n||0),a=(i.dataset.alt||'').split(' ').filter(Boolean);
+i.dataset.n=n+1;if(n<a.length){if(n)setTimeout(function(){i.src=a[n]},2500);else i.src=a[0];return}
 var b=i.parentNode;if(b)i.insertAdjacentHTML('afterend','<span class="ph" aria-hidden="true">'+(i.dataset.ph||'🛍️')+'</span>');i.remove()}
 function picOk(i){if(i.naturalWidth&&i.naturalWidth<16&&i.naturalHeight<16)picFail(i)}</script>"""
 
@@ -2177,7 +2237,7 @@ def _deals_html(got: dict, site: str) -> str:
                "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else "خصم المتجر نفسه")
         save = max(0, d["was"] - d["price"])
         checked = (f'<span class="chk" data-ago="{d["checked_at"]:.0f}"></span>' if d.get("checked_at") else "")
-        img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"))
+        img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"), ours=bool(d.get("pic")))
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
         strike = "" if ours else f"<s>{_money(d['was'])}</s>"
