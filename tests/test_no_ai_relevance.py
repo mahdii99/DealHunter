@@ -117,7 +117,9 @@ def test_a_size_is_not_a_model_and_unsaid_sizes_are_close(monkeypatch):
     from app.query import why_not, wanted_sizes
     eng = english_words("ثلاجة توشيبا 14 قدم")
     assert eng == "refrigerator toshiba 14 ft" and wanted_sizes(eng) == [("14", "ft")]
-    assert why_not("Toshiba Refrigerator GR-RT468WE-PMN(57) 338 L", eng) == "size?"  # says no size in feet
+    # (mahdy 2026-12-06: feet and liters converted, 28.3 L a foot, net liters up to about a quarter under)
+    assert why_not("Toshiba Refrigerator GR-RT468WE-PMN(57) 338 L", eng) is None  # about 14 feet in liters
+    assert why_not("Toshiba Refrigerator GR-RT468WE-PMN(57)", eng) == "size?"  # says no size
     assert why_not("Toshiba No Frost Refrigerator 16 Feet", eng) == "size"  # another size
     assert why_not("تلاجة توشيبا 14 قدم", eng) is None
     assert why_not("Samsung 43 Inch TV", english_words("شاشة سامسونج 55 بوصة")) == "size"
@@ -145,9 +147,7 @@ def test_a_size_is_not_a_model_and_unsaid_sizes_are_close(monkeypatch):
     out = asyncio.run(agent._outage_answer("ثلاجة توشيبا 14 قدم", "ثلاجة توشيبا 14 قدم", None, ""))
     got = {r["url"]: r for r in out["results"]}
     assert set(got) == {"https://cezma.com/t14", "https://www.btech.com/t1", "https://www.btech.com/t2"}
-    assert not got["https://cezma.com/t14"]["alternative"]
-    assert got["https://www.btech.com/t1"]["alternative"] and "المقاس" in got["https://www.btech.com/t1"]["note"]
-    assert "المقاس مش مكتوب" in out["summary"]
+    assert not any(r["alternative"] for r in got.values())  # 338 L is about 14 feet: the size asked
 
 
 def test_parts_far_under_the_others_price_are_left_out():

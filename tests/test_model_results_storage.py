@@ -49,11 +49,27 @@ def test_jumia_arabic_page_reads_its_own_price_not_the_tracking_euros():
     assert agent._size_option_shown("256 جيجا", title, html)
 
 
-def test_fridge_far_off_in_liters_is_another_size():
-    eng = english_words("ثلاجة توشيبا 14 قدم")
-    assert why_not("Toshiba Refrigerator 463 Liter No Frost", eng) == "size"
-    assert why_not("Toshiba Refrigerator 338 L", eng) == "size?"  # may be a 14-foot one (net liters)
-    assert why_not("Toshiba Refrigerator 14 Feet", eng) is None
+def test_fridge_feet_and_liters_are_one_size_converted():
+    feet = english_words("ثلاجة توشيبا 14 قدم")
+    assert why_not("Toshiba Refrigerator 463 Liter No Frost", feet) == "size"
+    assert why_not("Toshiba Refrigerator 338 L", feet) is None  # net liters of a 14-foot fridge
+    assert why_not("توشيبا ثلاجة 411 لتر", feet) is None
+    assert why_not("Toshiba 14.5 cu ft", feet) is None
+    assert why_not("Toshiba Refrigerator 14 Feet", feet) is None
+    assert why_not("Toshiba Refrigerator 12 قدم", feet) == "size"
+    assert why_not("Toshiba Refrigerator No Frost", feet) == "size?"  # says no size: may be it
+    liters = english_words("ثلاجة توشيبا 400 لتر")
+    assert why_not("Toshiba Refrigerator 14 Feet", liters) is None
+    assert why_not("Toshiba Refrigerator 397 L", liters) is None
+    assert why_not("Toshiba Refrigerator 338 L", liters) == "size"
+    assert why_not("Toshiba Refrigerator 10 قدم", liters) == "size"
+    # whatever let it through (the judge), a fridge well off the size asked is an alternative, after the rest
+    picks = [P("B.TECH", "Toshiba Refrigerator 463 Liter No Frost", 20000, "https://btech.com/1", best_deal=True),
+             P("B.TECH", "Toshiba Refrigerator 355 Liter No Frost", 21000, "https://btech.com/2")]
+    agent._label_other_models(picks, "ثلاجة توشيبا 14 قدم")
+    assert picks[0].alternative and not picks[0].best_deal and "14 قدم" in picks[0].note
+    assert not picks[1].alternative
+    assert [p.price for p in agent._show_order(picks)] == [21000, 20000]
 
 
 def test_store_logo_is_never_a_product_picture():

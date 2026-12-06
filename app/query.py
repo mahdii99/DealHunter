@@ -856,17 +856,47 @@ def narrower_kind(title: str, request: str) -> str | None:
 
 
 FT_LITERS = 28.3  # liters in a cubic foot: Egyptian stores name a fridge's size in feet or in liters
-_LITERS = re.compile(r"(?<![\d.])(\d{2,4})\s*-?\s*(?:l|lt|ltr|liters?|litres?|لتر)(?![a-z\u0600-\u06ff])")
+# How far a fridge's liters may be from its feet (x 28.3): stores sell it by its gross feet and often write its net
+# liters, which run up to about a quarter under (Toshiba "14.5 cu ft" = 411 L net; a "14 قدم" fridge 330-400 L).
+FT_LOW, FT_HIGH = 0.72, 1.1
+LITER_NEAR = 0.05  # "397 L" is a 400-liter fridge
+_LITERS = re.compile(r"(?<![\d.])(\d{2,4}(?:\.\d)?)\s*-?\s*(?:l|lt|ltr|liters?|litres?|لتر)(?![a-z\u0600-\u06ff])")
+_FEET = re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d)?)\s*-?\s*(?:قدم|اقدام|feet|foot|ft|cu\.?\s*ft|cubic\s*feet|cuft)"
+                   r"(?![a-z\u0600-\u06ff])")
 
 
-def far_in_liters(title: str, feet: float) -> bool:
-    """The title gives the size in liters only and it's well off the feet asked for (net capacity runs below the
-    feet a fridge is sold as, so more room under than over): "463 Liter" isn't a 14-foot fridge, "338 L" may be."""
-    liters = [float(x) for x in _LITERS.findall(normalize(title))]
-    if not liters:
-        return False
-    want = feet * FT_LITERS
-    return not any(want * 0.7 <= x <= want * 1.12 for x in liters)
+def _liters_in(title: str) -> list[float]:
+    return [float(x) for x in _LITERS.findall(normalize(title))]
+
+
+def _feet_in(title: str) -> list[float]:
+    return [float(x) for x in _FEET.findall(_folded(normalize(title)))]
+
+
+def _feet_fit_liters(feet: float, liters: float) -> bool:
+    return feet * FT_LITERS * FT_LOW <= liters <= feet * FT_LITERS * FT_HIGH
+
+
+def about_size(title: str, number: str, unit: str) -> bool | None:
+    """A fridge's size asked in feet or liters, against a title that gives it the other way (or a little off): True
+    when it's about that size ("411 L" for "14 قدم", "16 قدم" for "450 لتر", "14.5 cu ft" for "14 قدم", "397 L" for
+    "400 لتر"), False when it's well off (a 463-liter fridge for "14 قدم"), None when the title says nothing to
+    compare. Other units: None."""
+    if unit not in ("ft", "liter"):
+        return None
+    n = float(number)
+    liters, feet = _liters_in(title), _feet_in(title)
+    if unit == "ft":
+        if feet and any(abs(f - n) <= 0.5 for f in feet):
+            return True
+        if liters:
+            return any(_feet_fit_liters(n, x) for x in liters)
+        return False if feet else None
+    if liters and any(abs(x - n) <= n * LITER_NEAR for x in liters):
+        return True
+    if feet:
+        return any(_feet_fit_liters(f, n) for f in feet)
+    return False if liters else None
 
 
 def why_not(title: str, eng: str, model: bool = True) -> str | None:
@@ -894,10 +924,13 @@ def why_not(title: str, eng: str, model: bool = True) -> str | None:
     if other_concentration(title, eng):
         return "concentration"  # "سوفاج او دو تواليت" never shows the Eau de Parfum
     missing = [(n, u) for n, u in wanted_sizes(eng) if not shows_size(title, n, u)]
+    # a fridge's feet and liters are two ways of saying one size: one converted to the other (about_size)
+    about = {(n, u): about_size(title, n, u) for n, u in missing}
+    if any(v is False for v in about.values()):
+        return "size"  # a 463-liter fridge for "14 قدم" (about 400 liters), a 16-foot one for "350 لتر"
+    missing = [x for x in missing if about[x] is None]
     if any(names_a_size(title, u) for _, u in missing):
         return "size"  # a 43-inch TV for "55 بوصة", a 16-foot fridge for "14 قدم"
-    if any(u == "ft" and far_in_liters(title, float(n)) for n, u in missing):
-        return "size"  # a 463-liter fridge for "14 قدم" (about 400 liters): titled in liters only
     if missing:
         return "size?"  # the title names no size in that unit ("Toshiba fridge 338 L" for "14 قدم"): may be it
     return None
