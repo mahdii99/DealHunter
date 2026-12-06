@@ -95,7 +95,10 @@ CATEGORIES: dict[str, dict] = {
             "btech.com": ["https://btech.com/en/c/laptop-pc", "https://btech.com/en/c/laptops", "https://btech.com/en/c/monitors"],
             "compumarts.com": "https://www.compumarts.com/collections/laptop/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/laptops/?page={n}",
-            "amazon.eg": "https://www.amazon.eg/s?k=laptop&i=computers&language=en_AE&page={n}",
+            # the best sellers are mostly over 30,000: the 8,000-25,000 band read too, so a student's budget finds
+            # laptops in our list (live 2026-12-06: none under 51,000 on /p). Amazon's price filter is in piasters
+            "amazon.eg": ["https://www.amazon.eg/s?k=laptop&i=computers&language=en_AE&page={n}",
+                          "https://www.amazon.eg/s?k=laptop&i=computers&rh=p_36%3A800000-2500000&language=en_AE&page={n}"],
         },
     },
     # more kinds shoppers often ask for (Amazon's own search pages; robots.txt is read before each page)

@@ -35,6 +35,8 @@ OFFERS_PER_PAGE = 6      # offers opened per product, cheapest first, at most PE
 PER_STORE = 2
 BATCH = 25               # pages opened together (agent.checked_only's batch, as in deals.build)
 OUTLIER = 0.5            # an offer under half the product's middle price is something else (a part, a case...)
+BANDS = 5                # each section's products split by price into this many bands, cheapest to dearest ...
+PER_BAND = 2             # ... and this many of each band always get a page: every budget finds products of the kind
 CATEGORY_ORDER = ["phones", "tvs", "washers", "fridges", "laptops", "acs", "tablets", "headphones", "smartwatches"]
 
 
@@ -170,12 +172,42 @@ def groups(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _low(g: dict) -> float:
+    return min(r["price"] for r in g["rows"]) if g["rows"] else 0.0
+
+
+def spread(ranked: list[dict], limit: int) -> list[dict]:
+    """The products that get a page: in each section of KINDS, the PER_BAND first (most stores) of each of its BANDS price
+    bands, then the rest in rank order up to `limit`. Ranked by stores alone, the pages were the products many stores
+    sell, and those are the dear ones (live 2026-12-06: no laptop under 51,000 on /p, so "لابتوب تحت 20 ألف" found
+    none on our price pages): cheap laptops are many models, each in one store."""
+    by_section: dict[str, list[dict]] = {}
+    for g in ranked:
+        by_section.setdefault(g["category"], []).append(g)
+    keep: set[str] = set()
+    for section, items in by_section.items():
+        if section not in KINDS:  # (the sections a budget search reads: agent.budget_shelf)
+            continue
+        prices = sorted(_low(g) for g in items)
+        edges = [prices[len(prices) * i // BANDS] for i in range(1, BANDS)]
+        taken: Counter = Counter()
+        for g in items:  # (rank order: the most stores first in each band)
+            band = sum(_low(g) >= e for e in edges)
+            if taken[band] < PER_BAND:
+                taken[band] += 1
+                keep.add(g["slug"])
+    first = [g for g in ranked if g["slug"] in keep][:limit]
+    rest = [g for g in ranked if g["slug"] not in keep][:max(0, limit - len(first))]
+    picked = {g["slug"] for g in first + rest}
+    return [g for g in ranked if g["slug"] in picked]
+
+
 async def build(limit: int = MAX_PAGES) -> dict:
     """Opens the offers of the top products on their store pages and saves each product's page with the offers whose
     page showed a price just now."""
     mk = market.current().code
     rows = await asyncio.to_thread(db.catalog_since, mk, time.time() - LIST_HOURS * 3600)
-    todo = groups(rows)[:limit]
+    todo = spread(groups(rows), limit)
     picks, owner = [], {}
     for g in todo:
         for r in g["rows"]:
