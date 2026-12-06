@@ -1331,10 +1331,15 @@ function drawAcct() {
   acct.querySelectorAll('.me, .bell').forEach(e => e.remove());
   gbtn.hidden = !!me;
   if (!me) return;
+  // (a picture that doesn't load showed an empty circle in the phone header: the initial instead)
+  const initial = (me.name || me.email || '?').trim().charAt(0).toUpperCase();
   gbtn.insertAdjacentHTML('afterend',
     `<button class="btn icon bell" type="button" aria-label="${t('notes')}">
        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 16v-5a6 6 0 0 0-12 0v5l-2 2h16z"/><path d="M10 21h4"/></svg>${unseen ? `<b>${unseen}</b>` : ''}</button>` +
-    `<button class="btn me" type="button" aria-label="${t('account')}">${me.picture ? `<img src="${esc(me.picture)}" alt="" referrerpolicy="no-referrer">` : `<span class="ini">${esc((me.name || me.email || '?').trim().charAt(0).toUpperCase())}</span>`}<span class="nm">${esc(me.name.split(' ')[0])}</span></button>`);
+    `<button class="btn me" type="button" aria-label="${t('account')}">${me.picture ? `<img src="${esc(me.picture)}" alt="" referrerpolicy="no-referrer" data-ini="${esc(initial)}" onerror="avatarFail(this)">` : `<span class="ini">${esc(initial)}</span>`}<span class="nm">${esc(me.name.split(' ')[0])}</span></button>`);
+}
+function avatarFail(img) {  // the account picture didn't load: the initial in its place
+  const s = document.createElement('span'); s.className = 'ini'; s.textContent = img.dataset.ini || '?'; img.replaceWith(s);
 }
 function signedIn(d) {
   const first = !me && d.user;
@@ -1439,6 +1444,10 @@ function drawGoogle() {  // Google's own button: dark in dark mode, only its rou
   gbtn.innerHTML = '';
   google.accounts.id.renderButton(gbtn, small ? {type: 'icon', shape: 'circle', size: 'large', theme}
                                               : {type: 'standard', shape: 'pill', size: 'large', text: 'signin_with', locale: lang, theme});
+  // Google's button is a frame: until it has loaded (or when it doesn't, on a slow phone network) it was an empty
+  // white circle in the phone header. Shown once it has loaded.
+  const frame = gbtn.querySelector('iframe');
+  if (frame) { gbtn.style.visibility = 'hidden'; frame.addEventListener('load', () => { gbtn.style.visibility = ''; }, {once: true}); }
 }
 (async function trendingIdeas() {  // the examples under the search box: what's trending now (server makes them twice a day)
   try {
