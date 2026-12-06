@@ -78,3 +78,53 @@ def test_our_price_list_offers_the_brands_nearest_models_for_a_numbered_line():
     assert "Xiaomi Redmi Note 15 Pro 256GB" not in titles
     assert {"Realme 15 Pro 5G 256GB 12GB", "Realme 16 Pro+ 5G 512GB", "Realme C75 128GB"} <= set(titles)
     assert agent._shelf_offers("شاشة سامسونج 55", "شاشة سامسونج 55", exact=False) == []
+
+
+def test_a_thin_answers_other_models_are_checked_while_its_offers_are(monkeypatch):
+    """Live 2026-12-06: the nearest models were looked up only after the model's own offers were checked (~25 s
+    more for A56, iPhone 16 Pro, A15). With fewer than MIN_RESULTS offers before the checks (they only take offers
+    away) they're looked up side by side; with enough offers they aren't used."""
+    from app import llm, websearch
+    exact = _p("Samsung Galaxy A56 5G 256GB", 18900, store="2B", url="https://2b.com.eg/p/galaxy-a56")
+    other = _p("Samsung Galaxy A36 5G 256GB", 15000, url="https://btech.com/en/p/a36")
+    other.alternative = other.other_model = True
+    seen, finds = {}, []
+
+    async def fake_find(queries, seed=None, famous=None, want="", named=None):
+        return list(finds), {}
+
+    async def ask(prompt, step="other", **kw):
+        lines = [ln for ln in prompt.split("\n") if ln[:1].isdigit() and ". [" in ln[:6]]
+        return {"matches": [{"id": i, "sure": True} for i in range(len(lines))], "summary": "s"}
+    started = asyncio.Event()
+
+    async def others(raw, request, minp, maxp, options="", found=None, have=None, most=0):
+        seen["have"] = [p.title for p in have or []]
+        started.set()
+        return [other]
+
+    async def check(picks, options="", quick=False, **kw):
+        seen["side_by_side"] = await asyncio.wait_for(started.wait(), 1) if len(finds) == 1 else None
+        for p in picks:
+            p.verified = True
+        return list(picks), [], 0
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(agent, "_web_find", fake_find)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", ask)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    monkeypatch.setattr(agent, "checked_only", check)
+    monkeypatch.setattr(agent, "_other_models_instead", others)
+    plan = {"action": "search", "request": "سامسونج A56 256", "simple": True, "web_queries": ["Samsung Galaxy A56"]}
+    finds[:] = [exact]
+    out = asyncio.run(agent.run("سامسونج A56 256", plan=dict(plan)))
+    assert seen["side_by_side"] is True and seen["have"] == [exact.title]
+    assert [r["title"] for r in out["results"]] == [exact.title, other.title]
+    assert "other_models" in out["timings"]
+    # enough offers of the model itself: the other models aren't looked up at all
+    seen.clear()
+    started.clear()
+    finds[:] = [_p(f"Samsung Galaxy A56 5G 256GB color {i}", 18900 + i, url=f"https://btech.com/en/p/a56-{i}")
+                for i in range(agent.MIN_RESULTS)]
+    out = asyncio.run(agent.run("سامسونج A56 256", plan=dict(plan)))
+    assert "have" not in seen and len(out["results"]) == agent.MIN_RESULTS

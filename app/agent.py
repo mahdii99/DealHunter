@@ -3184,6 +3184,19 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         gone = early["gone"]
         picks = early["later"] + picks
         unchecked += early.get("unchecked") or []
+    # the model they named has fewer than MIN_RESULTS offers even before the page checks (which only take offers
+    # away): its nearest models are looked up and checked side by side with those checks, not after them (live
+    # 2026-12-06: ~25 s more after the checks for A56, iPhone 16 Pro, A15 128GB). Used below only if still needed.
+    seen_first = {_vid(p) for p in shown_first}
+    if len([p for p in shown_first + [q for q in picks if _vid(q) not in seen_first]
+            if not p.alternative]) < MIN_RESULTS:
+        alts = asyncio.create_task(_other_models_instead(raw, plan.get("request") or raw, minp, maxp, options,
+                                                         found=_dedupe(products), have=shown_first + picks,
+                                                         most=OTHER_MODELS_MAX))
+        if (me := asyncio.current_task()) is not None:  # the shopper left: its page checks stop too
+            me.add_done_callback(lambda _: _drop(alts))
+    else:
+        alts = None
     # (with nothing found at all, too: the round in other stores below is the shopper's only chance of an offer)
     if (picks or shown_first or source == "web") and VERIFY_PICKS:
         if picks:
@@ -3238,6 +3251,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     await _steer_soon()
     if steered := _take_steer(plan, searched=True):  # added while the offers were checked: judged again against it
         plan, raw, before = steered, steered.get("request") or raw, options
+        _drop(alts)  # (looked up for the request as it was)
+        alts = None
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
         shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw))
         _, picks, summary, _, again = await _judge(picks, plan, raw, minp, maxp, codes, web_queries, vkey)
@@ -3304,16 +3319,24 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if len([p for p in picks if not p.alternative]) < MIN_RESULTS:
         # the model they named is nowhere, or only one or two offers of it: the same brand's other models (our price
         # list's and those this search found), checked on their pages and marked as alternatives, after the exact ones
+        most = OTHER_MODELS_MAX if not picks else OTHER_MODELS_WITH
+        to = time.monotonic()
         try:
-            others = await _other_models_instead(raw, plan.get("request") or raw, minp, maxp, options,
-                                                 found=_dedupe(products), have=picks,
-                                                 most=OTHER_MODELS_MAX if not picks else OTHER_MODELS_WITH)
+            if alts is not None:  # (started while the offers were checked)
+                taken = {p.url for p in picks} | {_vid(p) for p in picks}
+                others = [p for p in await alts if p.url not in taken and _vid(p) not in taken][:most]
+            else:
+                others = await _other_models_instead(raw, plan.get("request") or raw, minp, maxp, options,
+                                                     found=_dedupe(products), have=picks, most=most)
         except Exception as e:  # never costs the answer
             log.warning("agent: other models failed: %s: %s", type(e).__name__, e)
             others = []
+        TIMES["other_models"] = round(time.monotonic() - to, 1)  # what the shopper waited for them after the checks
         if others:
             picks = picks + others
             summary = _honest_summary(summary if len(picks) > len(others) else "", picks)
+    else:
+        _drop(alts)  # enough offers of the model itself after all
     picks = [p for p in picks if not shown_ledger.contradicts(p.title)]  # (the price pages' and other models' too)
     _label_other_models(picks, raw)
     picks, perfume_note = _perfume_line_up(picks, raw, plan)
