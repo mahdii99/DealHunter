@@ -929,17 +929,20 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     if plan and not payload.get("suggestions"):  # next steps the shopper can tap (the judge's, from the results, first)
         payload["suggestions"] = plan.get("suggestions") or []
     if payload.get("suggestions"):
-        payload["suggestions"] = await _doable(payload["suggestions"], request, budget)
+        payload["suggestions"] = await _doable(payload["suggestions"], request, budget,
+                                               empty=not payload.get("results"))
     return {**payload, "action": "search"}
 
 
-async def _doable(options: list[str], request: str, budget: dict, fill: bool = False) -> list[str]:
-    """Chips the shopper can tap and get results for (app/choices.py): a database read, off the event loop."""
+async def _doable(options: list[str], request: str, budget: dict, fill: bool = False,
+                  empty: bool = False) -> list[str]:
+    """Chips the shopper can tap and get results for (app/choices.py): a database read, off the event loop.
+    `empty`: the answer shows no offer, so chips about its results go."""
     if not options and not fill or DEMO:
         return options
     try:
         return await asyncio.to_thread(choices.doable, options, request, budget.get("min_price"),
-                                       budget.get("max_price"), fill)
+                                       budget.get("max_price"), fill, empty)
     except Exception:  # a nice-to-have check: the chips as the planner wrote them
         log.exception("chat: checking the chips failed")
         return options
