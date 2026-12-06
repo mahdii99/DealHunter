@@ -2451,7 +2451,13 @@ def _show_order(picks: list[Product]) -> list[Product]:
     "cheapest" sort): the cheapest trinket isn't what a gift needs (mahdy, 2026-12-02)."""
     if any(p.fit_rank is not None for p in picks if not p.alternative):
         return _fit_order(picks)
-    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _paid(p)))
+    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _link_says_other(p), _paid(p)))
+
+
+def _link_says_other(p: Product) -> bool:
+    """The store's link names another bottle than its title (_perfume_line_up): after the ones that agree, whatever
+    its price (live 2026-12-06: Jumia's "Dior Sauvage - EDT" at /eau-sauvage-edt-... first for "ديور سوفاج")."""
+    return bool(p.note) and LINK_SAYS_OTHER_NOTE in p.note
 
 
 def _fit_order(picks: list[Product]) -> list[Product]:
@@ -2604,8 +2610,7 @@ def _perfume_line_up(picks: list[Product], request: str, plan: dict | None = Non
         link = _link_words(p.url)
         lc = concentration(link)
         if other_edition(link, terms) and not other_edition(p.title, terms) or lc and c and lc != c:
-            # (after the bottles whose title and link agree, whatever its price: live 2026-12-06 it was first)
-            p.best_deal, p.alternative = False, True
+            p.best_deal = False  # (shown after the bottles whose title and link agree: _show_order)
             _add_note(p, LINK_SAYS_OTHER_NOTE)
         out.append(p)
     if asked := concentration(said):

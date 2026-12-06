@@ -31,7 +31,7 @@ async def main(q: str, options: str):
                 print("list ERR", u, repr(e))
     want = english_words(q).split()
     code = [w for w in want if any(c.isdigit() for c in w) and any(c.isalpha() for c in w)]
-    picks = found[:8]
+    picks = found[:2]
     print("jumia picks", len(picks), [p.title[:60] for p in picks])
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(4)
@@ -54,7 +54,9 @@ async def main(q: str, options: str):
             sold = set()
             print("   settled", await asyncio.to_thread(agent._settled_without_llm, p, html, sold, options), p.verified)
             print("   size?", [(o, agent.shows_size(agent.strip_tags(h1.group(1)) if h1 else "", "256", "gb")) for o in [options]])
-            for key in ('-prc', 'data-simples', '"simples"', 'variation', 'add to cart', 'ADD TO CART', 'أضف إلى'):
+            for m in list(re.finditer(r'"price"|"rawPrice"|"lowPrice"|priceCurrency|-fs24|"prices"', html))[:12]:
+                print("    @", m.start(), html[max(0, m.start()-80):m.start()+160].replace("\n", " "))
+            for key in ():
                 i = html.find(key)
                 print("   ", key, i, re.sub(r"\s+", " ", agent.strip_tags(html[i:i+600]))[:250] if i >= 0 else "")
             try:

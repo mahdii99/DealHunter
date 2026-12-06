@@ -851,6 +851,20 @@ def narrower_kind(title: str, request: str) -> str | None:
     return None
 
 
+FT_LITERS = 28.3  # liters in a cubic foot: Egyptian stores name a fridge's size in feet or in liters
+_LITERS = re.compile(r"(?<![\d.])(\d{2,4})\s*-?\s*(?:l|lt|ltr|liters?|litres?|لتر)(?![a-z\u0600-\u06ff])")
+
+
+def far_in_liters(title: str, feet: float) -> bool:
+    """The title gives the size in liters only and it's well off the feet asked for (net capacity runs below the
+    feet a fridge is sold as, so more room under than over): "463 Liter" isn't a 14-foot fridge, "338 L" may be."""
+    liters = [float(x) for x in _LITERS.findall(normalize(title))]
+    if not liters:
+        return False
+    want = feet * FT_LITERS
+    return not any(want * 0.7 <= x <= want * 1.12 for x in liters)
+
+
 def why_not(title: str, eng: str, model: bool = True) -> str | None:
     """Why a product with this title isn't what the request (english_words output) asks for, or None when it is.
     With no model to judge (the quick answer, noon's links), every offer passes these word checks first. model=False
@@ -878,6 +892,8 @@ def why_not(title: str, eng: str, model: bool = True) -> str | None:
     missing = [(n, u) for n, u in wanted_sizes(eng) if not shows_size(title, n, u)]
     if any(names_a_size(title, u) for _, u in missing):
         return "size"  # a 43-inch TV for "55 بوصة", a 16-foot fridge for "14 قدم"
+    if any(u == "ft" and far_in_liters(title, float(n)) for n, u in missing):
+        return "size"  # a 463-liter fridge for "14 قدم" (about 400 liters): titled in liters only
     if missing:
         return "size?"  # the title names no size in that unit ("Toshiba fridge 338 L" for "14 قدم"): may be it
     return None
