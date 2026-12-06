@@ -104,7 +104,8 @@ def test_a_card_is_never_left_without_a_picture():
     html = main._deals_html({"checked_at": time.time(), "deals": [
         _deal("Carrier AC 1.5 HP", "acs", image="https://cdn.store.test/ac.jpg"), _deal("Dell Laptop", "laptops")]}, "x")
     # a picture that fails tries our copy (twice), then the product kind's icon; no picture at all: the icon at once
-    assert 'onerror="picFail(this)"' in html and "data-alt=\"/img?u=https%3A%2F%2Fcdn.store.test%2Fac.jpg\"" in html
+    assert 'onerror="picFail(this)"' in html and 'src="https://cdn.store.test/ac.jpg"' in html
+    assert 'data-alt="/img?u=https%3A%2F%2Fcdn.store.test%2Fac.jpg /img?u=https%3A%2F%2Fcdn.store.test%2Fac.jpg&amp;r=1"' in html
     assert 'data-ph="❄️"' in html and '<span class="ph" aria-hidden="true">💻</span>' in html
     assert "function picFail" in html and "this.remove()" not in html
 
@@ -121,7 +122,8 @@ def test_pictures_fall_back_to_our_copy_then_an_icon_in_a_browser():
     html = main._deals_html({"checked_at": time.time(), "deals": [
         _deal("Toshiba Washer", "washers", image="https://cdn.store.test/ok.jpg"),
         _deal("Carrier AC", "acs", image="https://cdn.store.test/gone.jpg"),
-        _deal("Dell Laptop", "laptops", image="https://cdn.store.test/pixel.gif")]}, "https://x.test")
+        _deal("Dell Laptop", "laptops", image="https://cdn.store.test/pixel.gif"),
+        _deal("Hisense TV", "tvs", image="https://cdn.store.test/saved.jpg", pic=True)]}, "https://x.test")
     tries: dict[str, int] = {}
 
     def route(r):
@@ -132,6 +134,8 @@ def test_pictures_fall_back_to_our_copy_then_an_icon_in_a_browser():
             key = u.split("u=")[1].split("&")[0]
             tries[key] = tries.get(key, 0) + 1
             if "ok.jpg" in key and tries[key] == 2:  # our server busy the first time (503), fine a moment later
+                return r.fulfill(body=png, content_type="image/png")
+            if "saved.jpg" in key:  # our saved copy: shown straight away, the store never asked
                 return r.fulfill(body=png, content_type="image/png")
             return r.fulfill(status=503 if "ok.jpg" in key else 404, body="")
         if "pixel.gif" in u:  # loads, but it's a 1x1 placeholder
@@ -147,10 +151,11 @@ def test_pictures_fall_back_to_our_copy_then_an_icon_in_a_browser():
         page.route("**/*", route)
         page.goto("https://x.test/deals")
         page.wait_for_function("document.querySelectorAll('.pic .ph').length >= 2", timeout=15000)
-        page.wait_for_function("[...document.querySelectorAll('.pic img')].some(i => i.complete && i.naturalWidth > 16)",
+        page.wait_for_function("[...document.querySelectorAll('.pic img')].filter(i => i.complete && i.naturalWidth > 16).length >= 2",
                                timeout=15000)
         icons = page.eval_on_selector_all(".pic .ph", "els => els.map(e => e.textContent)")
         shown = page.eval_on_selector_all(".pic img", "els => els.map(e => e.getAttribute('src'))")
         b.close()
     assert sorted(icons) == sorted(["❄️", "💻"])
-    assert len(shown) == 1 and "ok.jpg" in shown[0] and shown[0].startswith("/img")
+    assert len(shown) == 2 and all(u.startswith("/img") for u in shown)
+    assert tries[next(k for k in tries if "saved.jpg" in k)] == 1 and any("ok.jpg" in u for u in shown)

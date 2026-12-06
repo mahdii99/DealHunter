@@ -397,3 +397,65 @@ def test_the_crossed_out_price_is_the_stores_own(monkeypatch):
     from app import main
     page = TestClient(main.app).get("/deals").text
     assert "<s>25,011 ج.م</s>" in page and "<s>20,000" not in page and "كان 20,000 ج.م عندنا" in page
+
+
+def test_every_card_keeps_a_picture_we_saved_and_a_re_check_never_swaps_it_for_a_broken_one(monkeypatch):
+    """Instinct, 2026-12-03..05: random /deals pictures went blank for about an hour, then came back. Each card's
+    picture is now saved by us and shown from our copy; a picture that can't be had now leaves the one shown before."""
+    import io
+    import httpx
+    from PIL import Image
+    from app import main
+    pic = io.BytesIO()
+    Image.new("RGB", (300, 300), "red").save(pic, "JPEG")
+    asked = []
+
+    async def fake_get(url, headers=None):
+        asked.append(url)
+        if "broken" in url:  # the store refuses it, or it's an address that ran out
+            return httpx.Response(403, request=httpx.Request("GET", url))
+        return httpx.Response(200, content=pic.getvalue(), headers={"content-type": "image/jpeg"},
+                              request=httpx.Request("GET", url))
+    monkeypatch.setattr(main._img_client, "get", fake_get)
+    monkeypatch.setattr(main, "IMG_RETRY_WAIT", 0)
+    main._thumbs.clear()
+    _list([_shown_deal(1, image="https://cdn.j.eg/1.jpg"), _shown_deal(2, image="https://cdn.j.eg/2.jpg")])
+    got = asyncio.run(main.keep_deal_pictures())
+    assert got["saved"] == 2
+    before = deals._saved()
+    assert all(d["pic"] for d in before["deals"])
+    html = main._deals_html(deals.current(), "https://x.test")
+    assert 'src="/img?u=https%3A%2F%2Fcdn.j.eg%2F1.jpg"' in html  # our copy first
+
+    # a new run: card 1's page now gives an address the store refuses, card 2's a new one that works
+    _list([_shown_deal(1, image="https://cdn.j.eg/broken-1.jpg"), _shown_deal(2, image="https://cdn.j.eg/2b.jpg")])
+    got = asyncio.run(main.keep_deal_pictures(before))
+    shown = {d["title"]: d for d in deals._saved()["deals"]}
+    assert shown["Phone 1"]["image"] == "https://cdn.j.eg/1.jpg" and shown["Phone 1"]["pic"]  # the good one stays
+    assert shown["Phone 2"]["image"] == "https://cdn.j.eg/2b.jpg" and got["older_kept"] == 1
+
+    # memory lost (the free server slept): the copy comes from the database, the store isn't asked
+    main._thumbs.clear()
+    n = len(asked)
+    r = TestClient(main.app).get("/img", params={"u": "https://cdn.j.eg/1.jpg"})
+    assert r.status_code == 200 and len(asked) == n
+
+    # a re-check of the prices keeps the saved picture even when the page now names another one
+    _list(list(shown.values()), hours_ago=16)
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        for p in picks:
+            p.verified, p.image = True, "https://cdn.j.eg/other.gif"
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    assert asyncio.run(deals.refresh())["saved"]
+    assert {d["image"] for d in deals._saved()["deals"]} == {"https://cdn.j.eg/1.jpg", "https://cdn.j.eg/2b.jpg"}
+
+
+def test_old_pictures_are_removed_from_the_database():
+    db.save_picture("https://cdn.j.eg/old.jpg", b"x", "image/webp")
+    db.save_picture("https://cdn.j.eg/new.jpg", b"y", "image/webp")
+    db._db.run("UPDATE pictures SET used_at = ?", (time.time() - (db.PICTURE_DAYS + 1) * 86400,))
+    db.pictures_used(["https://cdn.j.eg/new.jpg"])
+    assert db.pictures_saved(["https://cdn.j.eg/old.jpg", "https://cdn.j.eg/new.jpg"]) == {"https://cdn.j.eg/new.jpg"}
+    assert db.picture("https://cdn.j.eg/new.jpg") == (b"y", "image/webp")

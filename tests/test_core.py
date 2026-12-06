@@ -2455,10 +2455,12 @@ def test_suggestions_are_limited_to_what_the_agent_can_do():
     assert "أرخص من كده'" not in agent.JUDGE_PROMPT
 
 
-def test_image_proxy_asks_again_when_the_store_is_busy_and_keeps_the_deals_pictures(monkeypatch):
+def test_image_proxy_asks_again_when_the_store_is_busy_and_keeps_the_deals_pictures(monkeypatch, tmp_path):
     import io
     from PIL import Image
-    from app import main
+    from app import db, main
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setattr(main, "IMG_RETRY_WAIT", 0)
 
     async def fake_resolve(host):
@@ -2480,16 +2482,21 @@ def test_image_proxy_asks_again_when_the_store_is_busy_and_keeps_the_deals_pictu
     assert c.get("/img", params={"u": "https://cdn.shop.com/busy.jpg"}).status_code == 200  # 503 once, then fine
     assert c.get("/img", params={"u": "https://cdn.shop.com/down.jpg"}).status_code == 404
     assert calls.count("https://cdn.shop.com/down.jpg") == main.IMG_TRIES
-    import asyncio
-    got = asyncio.run(main.warm_thumbs(["https://cdn.shop.com/a.jpg", "https://cdn.shop.com/a.jpg", None,
-                                        "http://cdn.shop.com/b.jpg", "https://cdn.shop.com/down.jpg"]))
-    assert got == 1 and "https://cdn.shop.com/a.jpg" in main._thumbs
+    r = c.get("/img", params={"u": "https://cdn.shop.com/down.jpg"})
+    assert r.status_code == 404 and r.headers["cache-control"] == "no-store"  # a failure is never cached on the way
+    # saved by us: after a restart (memory empty) it's served from the database without asking the store again
+    main._thumbs.clear()
+    before = len(calls)
+    r = c.get("/img", params={"u": "https://cdn.shop.com/busy.jpg"})
+    assert r.status_code == 200 and r.headers["content-type"] == "image/webp" and len(calls) == before
 
 
-def test_pictures_are_warmed_a_few_at_a_time_and_a_huge_one_is_neither_decoded_nor_kept(monkeypatch):
+def test_deal_pictures_are_saved_a_few_at_a_time_and_a_huge_one_is_neither_decoded_nor_kept(monkeypatch, tmp_path):
     # all ~600 deal pictures at once ran the 512 MB free server out of memory (Render, 2026-11-29)
     import asyncio
-    from app import main
+    from app import db, deals, main
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     live = top = 0
 
     async def fake_thumb(u):
@@ -2498,10 +2505,13 @@ def test_pictures_are_warmed_a_few_at_a_time_and_a_huge_one_is_neither_decoded_n
         top = max(top, live)
         await asyncio.sleep(0.01)
         live -= 1
+        main._thumbs[u] = (b"x", "image/webp")
         return b"x", "image/webp"
     monkeypatch.setattr(main, "_thumb", fake_thumb)
-    got = asyncio.run(main.warm_thumbs([f"https://cdn.shop.com/{i}.jpg" for i in range(40)]))
-    assert got == 40 and top <= main.WARM_AT_ONCE
+    rows = [{"url": f"https://shop.com/{i}", "image": f"https://cdn.shop.com/{i}.jpg"} for i in range(40)]
+    deals._save({"checked_at": 1, "deals": rows})
+    got = asyncio.run(main.keep_deal_pictures())
+    assert got["saved"] == 40 and top <= main.WARM_AT_ONCE
     from PIL import Image
     import io
     import pytest
