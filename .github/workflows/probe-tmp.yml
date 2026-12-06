@@ -31,6 +31,11 @@ jobs:
           for x in d:
               if any(k in (x.get('title') or '').lower() for k in ('bosch','medjool','dates')): print(x.get('store'), x.get('title')[:80], x.get('image'), x.get('url'))
           " || true
+      - env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+        run: |
+          pip install -q playwright && python -m playwright install --with-deps chromium > /dev/null
+          python -m scripts.shot_tmp || true
       - uses: actions/upload-artifact@v4
         with:
           name: pages
