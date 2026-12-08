@@ -53,10 +53,13 @@ CONTENT_CHARS = 12000   # page text the search service already crawled: read it 
 _REST: dict[str, float] = {}
 _QUOTA_OUT: dict[str, float] = {}  # service -> until when we skip it because its free quota looked used up
 _turn = [0]
-# Free searches a month per service (one search = 1 Tavily/Exa credit, 2 Firecrawl credits). The services' own
+# Free uses a month per service: searches, except Firecrawl in credits (its own unit: a search is 2 credits, a page
+# read 1, so counting "searches" mixed the two and showed half its real room, live 2026-12-07). The services' own
 # dashboards have the exact count: these are for the owner's /admin page. Change with SEARCH_MONTHLY_LIMITS
-# ("tavily=1000, firecrawl=500").
-MONTHLY_LIMITS = {"keenable": 100000, "tavily": 1000, "exa": 1000, "firecrawl": 500, "brave": 2000}
+# ("tavily=1000, firecrawl=1000").
+MONTHLY_LIMITS = {"keenable": 100000, "tavily": 1000, "exa": 1000, "firecrawl": 1000, "brave": 2000}
+UNITS = {"firecrawl": "credits"}        # what a service's numbers count (default: searches)
+SEARCH_COST = {"firecrawl": 2}          # of those units, one search
 PERSIST = True     # save the month's counts in the database (off in tests)
 FLUSH_EVERY = 30   # seconds between saves
 _MONTH: dict[tuple[str, str], int] = {}     # (day, service) -> searches, this month's (and the db's)
@@ -121,12 +124,14 @@ def _load_month_now(month: str) -> None:
         log.warning("search usage: could not load %s: %s", month, e)
 
 
-def _count(service: str, what: str = "") -> None:
+def _count(service: str, what: str = "", n: int | None = None) -> None:
+    """One use of a service: n of its units (default: one search's cost)."""
     _tally(what or service)
+    n = SEARCH_COST.get(service, 1) if n is None else n
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     _load_month(day[:7])
     for book in (_MONTH, _UNSAVED):
-        book[(day, service)] = book.get((day, service), 0) + 1
+        book[(day, service)] = book.get((day, service), 0) + n
     if PERSIST and time.time() - _last_flush[0] >= FLUSH_EVERY:
         _last_flush[0] = time.time()
         threading.Thread(target=flush_usage, daemon=True).start()
@@ -191,9 +196,9 @@ async def _firecrawl_usage(client, key) -> dict | None:
     left, plan = _num(d.get("remainingCredits", d.get("remaining_credits"))), _num(d.get("planCredits"))
     if left is None:
         return None
-    out = {"left": left // 2}  # 2 credits per search
+    out = {"left": left}  # in credits, like our count (UNITS)
     if plan:
-        out.update(limit=plan // 2, used=max(0, plan - left) // 2)
+        out.update(limit=plan, used=max(0, plan - left))
     if end := _iso(d.get("billingPeriodEnd")):
         out["resets_at"] = end
     return out
@@ -262,6 +267,13 @@ def _month_used(p: str, month: str, before: str | None = None) -> int:
     return sum(n for (d, s), n in _MONTH.items() if s == p and d.startswith(month) and (before is None or d < before))
 
 
+def month_searches() -> int:
+    """Web searches our server made this month, all services (the owner's /admin page: searches per shopper search)."""
+    month = _today()[:7]
+    _load_month(month)
+    return sum(n // SEARCH_COST.get(s, 1) for (d, s), n in list(_MONTH.items()) if d.startswith(month))
+
+
 def daily_allowance(p: str) -> int | None:
     """Searches a monthly-quota service may answer today: what's left of its month spread evenly over the days left,
     so a busy day (or a loop of failing searches) can't use up the month in its first week and leave the site with
@@ -281,7 +293,9 @@ def daily_allowance(p: str) -> int | None:
             before = max(0, got["used"] - _MONTH.get((today, p), 0))
     now = datetime.now(timezone.utc)
     nxt = (now.replace(day=1) + timedelta(days=32)).replace(day=1)
-    days_left = (nxt.date() - now.date()).days
+    if hit and hit[1] and hit[1].get("resets_at"):  # Firecrawl renews on its billing day, not the 1st
+        nxt = datetime.fromtimestamp(hit[1]["resets_at"], timezone.utc)
+    days_left = max(1, (nxt.date() - now.date()).days)
     left = max(0, lim - before)
     return -(-left // days_left) if left else 0
 
@@ -322,7 +336,8 @@ def quota_report(live: dict[str, dict] | None = None) -> list[dict]:
             used = lim if lim and source == "ours" else used
         out.append({"name": p, "used": used, "limit": lim, "left": left, "resets_at": resets, "source": source,
                     "quota_out_until": out_until, "busy_until": _REST.get(p) if _REST.get(p, 0) > t else None,
-                    "today": _MONTH.get((_today(), p), 0), "today_allowance": daily_allowance(p)})
+                    "today": _MONTH.get((_today(), p), 0), "today_allowance": daily_allowance(p),
+                    "unit": UNITS.get(p, "searches"), "search_cost": SEARCH_COST.get(p, 1)})
     return out
 
 

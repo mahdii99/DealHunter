@@ -4,6 +4,7 @@ Off unless ADMIN_PASSWORD is set (in Render's environment, never in the code: th
 with it gives a signed cookie for ADMIN_DAYS days; changing the password signs every browser out. Too many wrong
 passwords from one visitor lock the form for a while.
 """
+import calendar
 import hashlib
 import hmac
 import os
@@ -58,3 +59,62 @@ def check(given: str, client: str) -> bool:
         _tries.clear()
     _tries.setdefault(client, []).append(time.time())
     return False
+
+
+# ---------- "how many more searches today" (the top number of the page) ----------
+DEFAULT_WEB_PER_SEARCH = 4  # web searches per shopper search until this month has enough searches to measure it
+
+
+def _days_left_in_month(now: float) -> int:
+    t = time.gmtime(now)
+    nxt = (t.tm_year + (t.tm_mon == 12), t.tm_mon % 12 + 1)
+    start = calendar.timegm((nxt[0], nxt[1], 1, 0, 0, 0, 0, 0, 0))
+    return max(1, int((start - now) // 86400) + 1)
+
+
+def capacity(llm_limits: list[dict], search_limits: list[dict], by_action: list[dict],
+             web_per_search: float | None, now: float | None = None) -> dict:
+    """About how many more shopper searches today's free quotas can carry: the lower of what the models' daily
+    requests and tokens allow (a search's average calls and tokens) and what the web search services allow today
+    (their daily share, at this month's web searches per search). Gemma isn't counted: it only reads pages, a search
+    can't be planned or judged on it. A model that is used up, gone, or failing all day counts 0."""
+    now = now or time.time()
+    s = next((r for r in by_action if r.get("action") == "search" and r.get("turns")), None)
+    calls = s["calls"] / s["turns"] if s and s.get("calls") else None
+    tokens = s["tokens"] / s["turns"] if s and s.get("tokens") else None
+    llm, models = 0.0, []
+    for r in llm_limits:
+        if "gemma" in r["name"].lower() or r.get("not_offered"):
+            continue
+        if r.get("out_until") or r.get("failing") or (r.get("limit") and not r.get("left")):
+            continue
+        caps = []
+        if r.get("limit") and calls:
+            caps.append(r["left"] / calls)
+        if r.get("token_limit") and tokens:
+            caps.append((r.get("tokens_left") or 0) / tokens)
+        if caps:
+            n = min(caps)
+            llm += n
+            models.append({"name": r["name"], "searches": int(n),
+                           "by": "tokens" if len(caps) > 1 and caps[1] < caps[0] else "requests"})
+    per = web_per_search or DEFAULT_WEB_PER_SEARCH
+    web, days, counted = 0.0, _days_left_in_month(now), False
+    for r in search_limits:
+        if r.get("limit") is None:
+            continue  # no known limit (keyless services: limited per hour, not counted)
+        counted = True
+        if r.get("quota_out_until"):
+            continue
+        if r.get("today_allowance") is not None:
+            room = max(0, r["today_allowance"] - (r.get("today") or 0))
+        else:
+            room = (r.get("left") or 0) / days
+        web += room / (r.get("search_cost") or 1)
+    web_searches = web / per
+    llm_n, web_n = (int(llm) if calls or tokens else None), (int(web_searches) if counted else None)
+    known = [x for x in (llm_n, web_n) if x is not None]
+    return {"searches": min(known) if known else None, "llm": llm_n, "web": web_n,
+            "bound": "web" if web_n is not None and (llm_n is None or web_n < llm_n) else "llm",
+            "per_search": {"calls": calls, "tokens": tokens, "web": per, "web_measured": web_per_search is not None},
+            "models": sorted(models, key=lambda m: -m["searches"])}

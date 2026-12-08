@@ -803,9 +803,20 @@ def _later(coro) -> None:
     task.add_done_callback(_background.discard)
 
 
+# Scripts, crawlers and headless browsers aren't people: their chat turns made "chatted" (127) read more than
+# "visitors" (84) on /admin (live 2026-12-07). Their LLM use is still counted (it uses the same free quotas).
+BOT_AGENT = re.compile(r"(?i)bot\b|bot/|spider|crawl|slurp|curl|wget|python|httpx|aiohttp|requests|go-http|java/|"
+                       r"okhttp|node-fetch|axios|undici|postman|insomnia|headless|phantom|playwright|puppeteer|"
+                       r"selenium|lighthouse|pagespeed|preview|scrapy|libwww|^$")
+
+
+def is_bot(request: Request) -> bool:
+    return bool(BOT_AGENT.search(request.headers.get("user-agent", "").strip()))
+
+
 async def _track(http: Request, kind: str, **fields) -> None:
-    """One usage event (db.events). The owner's own visits (signed in to /admin) aren't counted."""
-    if DEMO or admin.is_admin(http.cookies.get(admin.COOKIE)):
+    """One usage event (db.events). The owner's own visits (signed in to /admin) and bots aren't counted."""
+    if DEMO or admin.is_admin(http.cookies.get(admin.COOKIE)) or is_bot(http):
         return
     member = bool(accounts.read_session(http.cookies.get(accounts.COOKIE)))
     await _db(db.add_event, kind, client_id(http), member, **fields)
@@ -1060,6 +1071,26 @@ async def event(e: Event, request: Request):
     return {"ok": True}
 
 
+@app.middleware("http")
+async def _job_heartbeat(request: Request, call_next):
+    """Each scheduled job (a /api/cron/... call with the CRON_SECRET header) leaves a mark when it starts and when it
+    answers: /admin shows when GitHub really ran it, not when the data it makes last changed (a visitor opening
+    /deals refreshes that list too, which made a dead schedule look "on time")."""
+    path = request.url.path
+    if not path.startswith("/api/cron/") or DEMO or not _from_cron(request):
+        return await call_next(request)
+    job = path.removeprefix("/api/cron/")[:20]
+    await _db(db.add_event, "job", "cron", action=job, detail="start")
+    try:
+        response = await call_next(request)
+    except Exception:
+        await _db(db.add_event, "job", "cron", action=job, detail="failed")
+        raise
+    await _db(db.add_event, "job", "cron", action=job, detail="ok" if response.status_code < 400 else "failed",
+              results=response.status_code)
+    return response
+
+
 # ---------- the owner's /admin page (app/admin.py): off unless ADMIN_PASSWORD is set ----------
 NO_INDEX = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
 
@@ -1126,11 +1157,27 @@ async def admin_stats(request: Request, days: int = Query(7, ge=1, le=db.EVENTS_
         log.exception("admin: scheduled jobs failed")
     for row in stats.get("stores", []):  # which stores can pay us for these clicks (AFFILIATE_TAGS)
         row["affiliate"] = affiliate.store_has_code(row.get("store") or "")
+    stats["affiliate_on"] = bool(affiliate.rules())  # no code at all: every click earns nothing
+    try:  # how many more shopper searches today's free quotas can carry (the lowest of the models and web search)
+        month0 = calendar.timegm(time.strptime(time.strftime("%Y-%m-01", time.gmtime()), "%Y-%m-%d"))
+        web_per = await asyncio.to_thread(_web_per_search, month0)
+        stats["capacity"] = admin.capacity(stats.get("llm_limits") or [], stats.get("search_limits") or [],
+                                           (stats.get("llm") or {}).get("by_action") or [], web_per)
+    except Exception:
+        log.exception("admin: searches left failed")
     return JSONResponse(stats, headers=NO_INDEX)
+
+
+def _web_per_search(month_start: float) -> float | None:
+    """Web searches per shopper search this month (our own counts of both), None before there's enough to tell."""
+    n = db.count_searches(month_start)
+    return websearch.month_searches() / n if n >= 5 else None
 
 
 # A scheduled job is late once its last run is this many hours old: its schedule plus the delay GitHub often adds
 # (runs started up to ~8 h late, live 2026-12-01). Late jobs show in red on /admin.
+JOB_ENDPOINTS = {"prices": ("scrape",), "deals": ("deals", "deals-refresh"), "pages": ("pages",),
+                 "watches": ("check-watches",)}
 JOBS_LATE_HOURS = {"prices": 20, "deals": 2 * deals.REFRESH_HOURS, "pages": pages.SHOW_HOURS, "watches": 14}
 
 
@@ -1140,16 +1187,23 @@ def job_freshness(now: float | None = None) -> list[dict]:
     now = now or time.time()
     mk = market.current().code
     runs = db.last_job_runs(mk)
+    beats = db.job_beats()
     saved = db.cached_search(db.cache_key(deals.KEY, mk), 365 * 86400) or {}
     runs["deals"] = saved.get("checked_at")
     out = []
     for job in ("prices", "deals", "pages", "watches"):
         at = runs.get(job)
-        if job == "watches" and not at:
+        if job == "watches" and not at and "check-watches" not in beats:
             continue  # nobody follows a price yet
         late = JOBS_LATE_HOURS[job]
-        out.append({"job": job, "last": at, "late_after_hours": late,
-                    "late": not at or now - at > late * 3600})
+        mine = [beats[e] for e in JOB_ENDPOINTS[job] if e in beats]
+        ran = max((b["start"] or 0 for b in mine), default=0) or None   # GitHub's workflow really started it
+        ok = max((b["ok"] or 0 for b in mine), default=0) or None
+        failed = max((b["failed"] or 0 for b in mine), default=0) or None
+        # late = the data itself is old: the server's own clock runs overdue jobs too, so GitHub's heartbeat only
+        # tells whether that second way in still works
+        out.append({"job": job, "last": at, "ran": ran, "ok": ok, "failed": bool(failed and failed >= (ok or 0)),
+                    "late_after_hours": late, "late": not at or now - at > late * 3600})
     return out
 
 

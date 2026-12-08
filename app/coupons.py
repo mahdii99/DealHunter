@@ -161,6 +161,10 @@ _OFFER = re.compile(r"%|\boff\b|free|discount|\bsave\b|\bsavings?\b|cashback|gif
 # the page telling what happened to a code ("is saved to your account", "has been applied"), not what it gives
 _STATUS = re.compile(r"(?i)^(?:is|was|has been|have been|will be|successfully|got)\b|"
                      r"\b(?:saved|applied|added|copied|redeemed)\s+(?:to|in|on)\s+(?:your|the)\b|تم\s+(?:حفظ|تطبيق|النسخ)")
+# a page's small print, not what a code gives ("راجع الشروط والأحكام", "Terms and conditions apply", a footer)
+_FINE_PRINT = re.compile(r"(?i)^\W*(?:راجع|اطلع على|اقرأ|تطبق|تنطبق)\s+(?:ال)?شروط|الشروط\s+والأحكام|"
+                         r"terms\s*(?:&|and)\s*conditions|\bt\s*&\s*c|conditions\s+apply|all\s+rights\s+reserved|"
+                         r"جميع\s+الحقوق|©|copyright")
 _NOT_PROMO = re.compile(r"(?i)(product|item|model|zip|postal|verification|country|area|sku|qr|otp|security|"
                         r"reference|order)\s*$")
 
@@ -185,7 +189,7 @@ def _offer_text(text: str, start: int, end: int) -> str:
             break
     if not _OFFER.search(said):  # "Use Code: FIRST" alone: the words after it may say what it does
         said = " ".join(_BOUNDARY.split(text[end:end + 160])[0].split()).strip(" :-–,")
-    return said[:160] if _OFFER.search(said) and not _STATUS.search(said) else ""
+    return said[:160] if _OFFER.search(said) and not _STATUS.search(said) and not _FINE_PRINT.search(said) else ""
 
 
 def codes_on_page(page: str, url: str, now: float | None = None) -> list[dict]:
@@ -344,11 +348,16 @@ def source_label(source: str) -> str:
 
 def current() -> list[dict]:
     """Codes that still work, with the link the shopper opens (ours on it when the store has an affiliate code)."""
-    out = []
+    out, seen = [], set()
     for c in db.live_coupons(market.current().code):
         link = c["link"] if c["source"] == FEED_SOURCE else affiliate.link(c["link"])
-        if _STATUS.search(c["title"] or "") and c["source"].startswith((SITE_SOURCE, PAGE_SOURCE)):
-            continue  # an old row read before the page's own "is saved to your account" was told apart
+        if (_STATUS.search(c["title"] or "") or _FINE_PRINT.search(c["title"] or "")) \
+                and c["source"].startswith((SITE_SOURCE, PAGE_SOURCE)):
+            continue  # an old row read before the page's status line or small print was told apart from an offer
+        key = (domain_of(c["store"]), (c["code"] or "").upper() or c["link"])
+        if key in seen:  # the same code read from the store's site and from its product pages: shown once
+            continue
+        seen.add(key)
         out.append({**c, "link": link, "store_name": store_name(c["store"]), "from": source_label(c["source"]),
                     "bank": bank_of(c["code"], c["title"])})
     return out

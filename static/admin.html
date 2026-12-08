@@ -29,7 +29,7 @@
   .btn:hover, select:hover { border-color:var(--border2); }
   .btn.primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
   .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px; min-width:0; }
-  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:10px; margin-bottom:12px; }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px; margin-bottom:12px; }
   .tile .v { font-size:28px; font-weight:700; line-height:1.2; font-variant-numeric:tabular-nums; }
   .tile .k { color:var(--muted); font-size:13px; }
   .tile .s { color:var(--muted); font-size:12px; margin-top:2px; }
@@ -90,7 +90,7 @@
 
   <div id="dash" hidden>
     <header>
-      <h1>لوحة التحكم <span class="muted" id="updated"></span></h1>
+      <h1>لوحة التحكم <span class="muted" id="updated"></span> <span id="affPill"></span></h1>
       <select id="days" aria-label="المدة">
         <option value="1">آخر ٢٤ ساعة</option>
         <option value="7" selected>آخر ٧ أيام</option>
@@ -103,6 +103,7 @@
       <button class="btn" type="button" id="logout">خروج</button>
     </header>
     <p class="err" id="err"></p>
+    <p class="muted" id="range" hidden></p>
 
     <section class="tiles" id="tiles" aria-label="الأرقام الأساسية"></section>
 
@@ -117,11 +118,11 @@
       <section class="card wide"><h2>مشاكل السيرفر</h2><p class="muted">الحد المجاني لكل موديل ولخدمات البحث: اتصرف منه كام وفاضل كام. الزوار مش بيشوفوا الكلام ده.</p>
         <h3 class="sub">الموديلات: الحد اليومي</h3><p class="muted" id="llmReset"></p><div class="scroll" id="llmLimits"></div>
         <h3 class="sub">البحث: الحد الشهري</h3><p class="muted" id="searchReset"></p><div class="scroll" id="searchLimits"></div>
-        <h3 class="sub">الشغل المجدول: آخر مرة اتعمل</h3><p class="muted">السيرفر بقى عنده ساعة بتاعته: كل ١٠ دقايق بيشوف أي شغل متأخر ويشغّله بنفسه (GitHub بيفضل طريق تاني لأنه ساعات بيأخر لحد ٩ ساعات). لو حاجة هنا «متأخرة» شغّلها بإيدك من Actions.</p><p class="muted" id="clock"></p><div class="scroll" id="jobs"></div>
+        <h3 class="sub">الشغل المجدول: آخر مرة اتعمل</h3><p class="muted">السيرفر بقى عنده ساعة بتاعته: كل ١٠ دقايق بيشوف أي شغل متأخر ويشغّله بنفسه (GitHub بيفضل طريق تاني لأنه ساعات بيأخر لحد ٩ ساعات). «GitHub شغّله» = الـ workflow نفسه سجّل إنه بدأ (نبض حقيقي)، و«البيانات اتحدثت» = آخر مرة الشغل خلص، من أي طريق. لو حاجة هنا «متأخرة» شغّلها بإيدك من Actions.</p><p class="muted" id="clock"></p><div class="scroll" id="jobs"></div>
         <details class="muted" style="margin-top:12px"><summary id="problemsSummary">تفاصيل الأخطاء</summary><div id="problems" style="margin-top:8px"></div><div class="scroll" id="problemLog" style="margin-top:10px"></div></details></section>
       <section class="card wide"><h2>استهلاك الذكاء الاصطناعي</h2><p class="muted">كام طلب للموديلات المجانية في كل خطوة. الحصص اليومية المجانية محدودة، فكل ما الرقم ده يقل كل ما نقدر نخدم ناس أكتر في اليوم.</p><div id="llmTiles" class="llm-tiles"></div><div class="scroll" id="llmSteps"></div><div class="scroll" id="llmDaily" style="margin-top:10px"></div></section>
       <section class="card"><h2>أكتر حاجات اتدور عليها</h2><div class="scroll" id="searches"></div></section>
-      <section class="card"><h2>المتاجر اللي الناس فتحت لينكاتها</h2><div class="scroll" id="stores"></div></section>
+      <section class="card"><h2>المتاجر اللي الناس فتحت لينكاتها</h2><div class="scroll" id="stores"></div><h2 style="margin-top:16px">الضغطات جاية منين</h2><div id="clickSources"></div></section>
       <section class="card wide"><h2>المنتجات اللي اتفتحت أكتر</h2><div class="scroll" id="products"></div></section>
       <section class="card"><h2>بحث مالقاش نتايج</h2><p class="muted">دي حاجات الناس عايزاها ومش لاقيينها: فرصة نحسّن البحث.</p><div class="scroll" id="empty"></div></section>
       <section class="card"><h2>الشات عمل إيه</h2><div id="actions"></div><h2 style="margin-top:16px">بيضغطوا على النتيجة رقم كام</h2><div id="ranks"></div></section>
@@ -281,23 +282,29 @@ function drawLimits() {
   const llm = data.llm_limits || [], share = num(Math.round((data.llm_background_share ?? 0.6) * 100));
   const reset = llm.find(r => !r.name.startsWith('@cf/'));
   $('#llmReset').innerHTML = (reset ? `بيتجدد الساعة ${clock(reset.resets_at)} (${inHours(reset.resets_at)}). ` : '') +
-    `شغل الخلفية بيقف عند ${share}٪ من كل حد، والباقي للزوار. «رفض النهارده»: «مشغول» = الموديل رفض عشان حد الدقيقة (مش الحد اليومي)، و«بطيء» = مالحقش يرد في وقته. ده اللي بيبطّأ البحث حتى لو الحد اليومي لسه فاضل كتير. «عدّنا إحنا» مابيشملش نفس المفتاح لو اشتغل من جهازك، بس أول ما الخدمة ترد إن الحد خلص بيبان «خلص» على طول ويفضل كده لحد التجديد.`;
+    `شغل الخلفية بيقف عند ${share}٪ من كل حد، والباقي للزوار. «رفض النهارده»: «مشغول» = الموديل رفض عشان حد الدقيقة (مش الحد اليومي)، و«بطيء» = مالحقش يرد في وقته. ده اللي بيبطّأ البحث حتى لو الحد اليومي لسه فاضل كتير. «عدّنا إحنا» مابيشملش نفس المفتاح لو اشتغل من جهازك، بس أول ما الخدمة ترد إن الحد خلص بيبان «خلص» على طول ويفضل كده لحد التجديد. «توكن النهارده»: Groq بيدي كل موديل ٢٠٠ ألف توكن في اليوم، والبحث الواحد بياكل حوالي ١٦ ألف، فالتوكن بيخلص قبل عدد الطلبات بكتير. «محاولات النهارده»: كام مرة رد وكام مرة فشل (وليه)؛ موديل بيفشل كل مرة بيبان «بيحاول ويفشل» بدل «شغال».`;
+  const why = r => Object.entries(r.fail_why || {}).map(([k, n]) => `${esc(k)} ×${num(n)}`).join('، ');
   $('#llmLimits').innerHTML = table(llm, [
     ['الموديل', r => `<td class="t" dir="ltr" style="text-align:right">${modelName(r.name)}${limitBar(r)}</td>`],
-    ['اتصرف', r => `<td class="n">${r.limit ? `${num(r.used)} من ${num(r.limit)}` : r.out_until ? '' : num(r.used)}${source(r)}</td>`],
+    ['طلبات اتصرفت', r => `<td class="n">${r.limit ? `${num(r.used)} من ${num(r.limit)}` : r.out_until ? '' : num(r.used)}${source(r)}</td>`],
     ['فاضل', r => `<td class="n">${r.limit || r.out_until ? num(r.left) : '<span class="muted">مفيش حد يومي معروف</span>'}</td>`],
+    ['توكن النهارده', r => `<td class="n">${r.token_limit ? `${num(r.tokens_today)} من ${num(r.token_limit)}${limitBar({used: r.tokens_today, limit: r.token_limit})}` : r.tokens_today ? num(r.tokens_today) : '<span class="muted">—</span>'}</td>`],
+    ['محاولات النهارده', r => `<td class="n">${r.ok_today || r.fails_today ? `${num(r.ok_today)} ردّ · ${r.fails_today ? `<b style="color:var(--bad)">${num(r.fails_today)} فشل</b>` : '٠ فشل'}${r.fails_today ? `<div class="muted" style="font-size:11px" dir="ltr">${why(r)}</div>` : ''}` : '<span class="muted">محدش طلبه</span>'}</td>`],
     ['رفض النهارده', r => `<td class="n">${r.busy_today || r.slow_today ? `${r.busy_today ? `${num(r.busy_today)} مشغول` : ''}${r.busy_today && r.slow_today ? ' · ' : ''}${r.slow_today ? `${num(r.slow_today)} بطيء` : ''}` : '<span class="muted">—</span>'}</td>`],
     ['الحالة', r => `<td>${r.not_offered ? '<span class="pill warn">الخدمة مبقتش بتقدمه</span>'
-      : r.out_until || (r.limit && !r.left) ? `<span class="pill bad">خلص · يرجع ${clock(r.resets_at)}</span>`
+      : r.out_until || (r.limit && !r.left) || (r.token_limit && !r.tokens_left) ? `<span class="pill bad">خلص · يرجع ${clock(r.resets_at)}</span>`
+      : r.failing ? '<span class="pill bad">بيحاول ويفشل</span>'
       : r.resting_until ? `<span class="pill warn">مستريح لحد ${clock(r.resting_until)}</span>` : '<span class="pill search">شغال</span>'}</td>`]],
     'مفيش مفتاح موديلات متظبط.');
   const srch = data.search_limits || [];
-  $('#searchReset').textContent = srch.length ? 'Tavily وFirecrawl بنسألهم هما عن الرقم. Exa مابتقولش، فده عدّنا إحنا (وبيبان «خلص» أول ما ترفض). الخدمات اللي ليها حد شهري ليها نصيب يومي (الباقي ÷ الأيام الباقية) عشان الشهر مايخلصش بدري.' : '';
+  $('#searchReset').textContent = srch.length ? 'Tavily وFirecrawl بنسألهم هما عن الرقم. Exa مابتقولش، فده عدّنا إحنا (وبيبان «خلص» أول ما ترفض). الخدمات اللي ليها حد شهري ليها نصيب يومي (الباقي ÷ الأيام الباقية لحد التجديد) عشان الشهر مايخلصش بدري. Firecrawl بالكريدت: البحث ٢ كريدت وقراية الصفحة ١.' : '';
+  const unit = r => r.unit === 'credits' ? ' كريدت' : ' بحث';
   $('#searchLimits').innerHTML = table(srch, [
     ['الخدمة', r => `<td class="t" dir="ltr" style="text-align:right">${esc(r.name)}${limitBar(r)}</td>`],
-    ['اتصرف', r => `<td class="n">${r.limit ? `${num(r.used)} من ${num(r.limit)}` : num(r.used)}${source(r)}</td>`],
-    ['فاضل', r => `<td class="n">${r.left == null ? '' : num(r.left)}</td>`],
+    ['اتصرف', r => `<td class="n">${r.limit ? `${num(r.used)} من ${num(r.limit)}` : num(r.used)}${unit(r)}${source(r)}</td>`],
+    ['فاضل', r => `<td class="n">${r.left == null ? '' : num(r.left) + unit(r)}</td>`],
     ['النهارده', r => `<td class="n">${r.today_allowance == null ? num(r.today || 0) : `${num(r.today || 0)} من ${num(r.today_allowance)}`}</td>`],
+    ['بيتجدد', r => `<td class="n">${r.limit && r.resets_at ? day(r.resets_at) : '<span class="muted">—</span>'}</td>`],
     ['الحالة', r => `<td>${r.quota_out_until ? '<span class="pill bad">الحد خلص أو المفتاح اترفض</span>'
       : r.busy_until ? `<span class="pill warn">مشغولة لحد ${clock(r.busy_until)}</span>`
       : r.today_allowance != null && (r.today || 0) >= r.today_allowance ? '<span class="pill warn">خلّصت نصيب النهارده · ترجع بكره</span>'
@@ -310,7 +317,8 @@ const JOBS = {prices: ['قائمة الأسعار (read store prices)', 'scrape-
 function drawJobs() {
   $('#jobs').innerHTML = table(data.jobs || [], [
     ['الشغل', r => `<td class="t">${esc((JOBS[r.job] || [r.job])[0])}</td>`],
-    ['آخر مرة', r => `<td class="n">${r.last ? `${day(r.last)} ${clock(r.last)} <span class="muted">(${ago(r.last)})</span>` : '<span class="muted">ولا مرة</span>'}</td>`],
+    ['GitHub شغّله آخر مرة', r => `<td class="n">${r.ran ? `${day(r.ran)} ${clock(r.ran)} <span class="muted">(${ago(r.ran)})</span>${r.failed ? ' <span class="pill bad">وقع</span>' : ''}` : '<span class="muted">لسه مفيش تسجيل</span>'}</td>`],
+    ['البيانات اتحدثت', r => `<td class="n">${r.last ? `${day(r.last)} ${clock(r.last)} <span class="muted">(${ago(r.last)})</span>` : '<span class="muted">ولا مرة</span>'}</td>`],
     ['الحالة', r => `<td>${r.late ? `<span class="pill bad">متأخر · شغّل ${esc((JOBS[r.job] || [, r.job])[1])}</span>` : '<span class="pill search">في معاده</span>'}</td>`]],
     'مفيش بيانات لسه.');
   const c = data.clock;
@@ -322,16 +330,28 @@ function draw() {
   const tot = Object.fromEntries(data.totals.map(t => [t.kind, t]));
   const v = tot.visit || {n: 0, people: 0}, tn = tot.turn || {n: 0, people: 0}, c = tot.click || {n: 0, people: 0};
   const searches = (data.actions.find(a => a.action === 'search') || {n: 0}).n;
+  const src = Object.fromEntries((data.click_sources || []).map(r => [r.source, r]));
+  const chatClicks = (src.chat || {n: 0}).n, cap = data.capacity || {};
+  const people = data.people ?? v.people;
   const tiles = [
-    ['زوار', v.people, `${num(v.n)} زيارة`],
-    ['اتكلموا مع الشات', tn.people, `${num(tn.n)} رسالة`],
+    ['فاضل كام بحث النهارده', cap.searches, cap.searches == null ? 'لسه مفيش أبحاث كفاية نحسب منها'
+      : `تقدير · السقف: ${cap.bound === 'llm' ? 'الموديلات' : 'خدمات البحث'} (موديلات ${cap.llm == null ? '؟' : num(cap.llm)} · بحث ${cap.web == null ? 'مفيش حد معروف' : num(cap.web)})`, '', cap.searches == null ? '؟' : null],
+    ['زوار', people, `${num(v.people)} فتحوا الصفحة · ${num(v.n)} زيارة`],
+    ['اتكلموا مع الشات', tn.people, `${num(tn.n)} رسالة` + (data.chat_without_visit ? ` · ${num(data.chat_without_visit)} من غير فتح الصفحة` : '')],
     ['عمليات بحث عن أسعار', searches, ''],
     ['ضغطات على لينكات المتاجر', c.n, `من ${num(c.people)} زائر`],
-    ['نسبة الضغط', searches ? c.n / searches * 100 : 0, 'ضغطات لكل ١٠٠ بحث', '٪'],
-    ['تابعوا سعر منتج', (tot.follow || {n: 0}).n, `حفظوا ${num((tot.save || {n: 0}).n)} · شاركوا ${num((tot.share || {n: 0}).n)}`],
+    ['نسبة الضغط من البحث', searches ? chatClicks / searches * 100 : 0, `${num(chatClicks)} ضغطة على نتايج الشات لكل ${num(searches)} بحث`, '٪'],
+    ['تابعوا سعر منتج', (tot.follow || {n: 0}).n, `في المدة دي · ${num(data.accounts.watches)} متابعة شغالة دلوقتي`],
     ['حسابات جديدة', data.accounts.new_users, `${num(data.accounts.users)} حساب كلهم`],
   ];
-  $('#tiles').innerHTML = tiles.map(([k, n, s, unit]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${num(n)}${unit || ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`).join('');
+  $('#tiles').innerHTML = tiles.map(([k, n, s, unit, text]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${text ?? num(n)}${unit || ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`).join('');
+  const SRC = {chat: 'نتايج الشات', deals: 'صفحة العروض /deals', p: 'صفحات المنتجات /p'};
+  $('#clickSources').innerHTML = share(data.click_sources || [], 'n', r => esc(SRC[r.source] || r.source));
+  $('#affPill').innerHTML = data.affiliate_on ? '<span class="pill search">أكواد الشراكة: شغالة</span>'
+    : '<span class="pill bad" title="AFFILIATE_TAGS فاضي على Render: كل ضغطة على متجر مابتجيبش عمولة">أكواد الشراكة: مقفولة · الضغطات مابتجيبش فلوس</span>';
+  const have = data.first_at ? Math.ceil((data.now - data.first_at) / 86400) : 0;
+  $('#range').hidden = !(data.first_at && have < data.days);
+  $('#range').textContent = `البيانات موجودة من ${num(have)} يوم بس (أول تسجيل ${day(data.first_at || data.now)})، فـ«آخر ${num(data.days)} يوم» هنا = ${num(have)} يوم.`;
   drawChart();
   const maxS = Math.max(0, ...data.searches.map(r => r.n));
   $('#searches').innerHTML = table(data.searches, [
