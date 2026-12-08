@@ -2752,3 +2752,13 @@ def test_model_with_bad_replies_goes_last_for_that_step(monkeypatch):
         llm._LAST_GOOD[:] = ["openai/gpt-oss-20b"]
         assert asyncio.run(llm.ask_json("p", step="plan")) == {"ok": 1}
     assert asked == ["qwen/qwen3.8-27b"]  # after two bad replies it isn't asked first any more
+
+
+def test_model_json_with_notes_and_trailing_commas():
+    text = '''Here: {"action": "search", // what to do
+      "url": "https://x.com/a//b", "note": "say \\"hi\\" // not a comment",
+      "max_price": null, /* none */ "queries": ["a", "b",],
+    }'''
+    got = llm._json(text)
+    assert got == {"action": "search", "url": "https://x.com/a//b", "note": 'say "hi" // not a comment',
+                   "max_price": None, "queries": ["a", "b"]}

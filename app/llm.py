@@ -1064,14 +1064,48 @@ def _caller(provider: str):
 
 
 def _json(text: str):
-    """The reply as JSON, also when a model wraps it in ```json fences or adds a sentence around it."""
+    """The reply as JSON, also when a model wraps it in ```json fences or adds a sentence around it, or copies the
+    // notes of our format into its answer and leaves a comma before a closing bracket (live 2026-12-08: the plan's
+    answers from gpt-oss-20b and Cloudflare's llama were thrown away as "bad reply", ~7K tokens each)."""
     try:
         return json.loads(text)
     except ValueError:
         a, b = text.find("{"), text.rfind("}")
         if a < 0 or b <= a:
             raise
-        return json.loads(text[a:b + 1])
+        try:
+            return json.loads(text[a:b + 1])
+        except ValueError:
+            return json.loads(_loose_json(text[a:b + 1]))
+
+
+def _loose_json(text: str) -> str:
+    """// and /* */ notes outside strings removed, and commas before } or ]."""
+    out, i, n, in_str = [], 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return re.sub(r",(\s*[}\]])", r"\1", "".join(out))
 
 
 def _text(provider: str, r: httpx.Response) -> str:
