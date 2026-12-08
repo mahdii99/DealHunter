@@ -1,11 +1,15 @@
 name: tests
-on: [push, pull_request]
+# main pushes and pull requests only: a work-in-progress branch push no longer runs (and emails) on its own.
+on:
+  push:
+    branches: [main]
+  pull_request:
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt

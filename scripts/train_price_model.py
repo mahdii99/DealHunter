@@ -151,7 +151,9 @@ def main():
     print(f"unseen stores: top pick right {right}/{n}; sure {sure}/{n}; sure and wrong {wrong}")
     print("  sure at each threshold (pages, wrong):", sweep)
     if "--only-if-safe" in sys.argv and wrong:
-        sys.exit("sure and wrong on unseen stores: keeping the current weights")
+        # A safe "no" is the check doing its job, not a failed run: exit 0 so GitHub sends no failure email.
+        print("sure and wrong on unseen stores: keeping the current weights")
+        sys.exit(0)
     w = fit(data)
     with open(pricemodel.WEIGHTS_FILE, "w", encoding="utf-8") as f:
         json.dump({k: round(v, 4) for k, v in w.items()}, f, indent=0, sort_keys=True)
