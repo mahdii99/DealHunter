@@ -711,6 +711,16 @@ def load_reported() -> None:
             _SOFT.discard(row["name"])
 
 
+def _retired(model: str) -> None:
+    """Keep a retired model (410) in the database too: the cooldown file is lost when the free server restarts, and
+    the model was asked again after every restart (live 2026-12-08: @cf/qwen/qwen3-30b-a3b-fp8, 410 in each search)."""
+    until = time.time() + GONE_SECONDS
+    _REPORTED[model] = {"provider": _PROVIDER.get(model, ""), "lim": None, "remaining": 0, "reset_at": until,
+                        "out_until": until, "at": time.time()}
+    if PERSIST:
+        threading.Thread(target=_save_reported, args=([model],), daemon=True).start()
+
+
 def reported(provider: str, model: str) -> dict | None:
     """What the provider last said about this model's daily limit, while it's still today's."""
     got = _REPORTED.get(_limit_key(provider, model))
@@ -744,6 +754,26 @@ def _duration(text: str | None) -> float | None:
     return sum(float(n) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600}[u] for n, u in parts)
 
 
+_MINUTE_LEFT: dict[str, tuple[int, float]] = {}  # model -> (tokens left this minute, when the minute renews)
+CHARS_PER_TOKEN = 2.7  # our prompts (English instructions + Arabic chat): a plan of ~19K characters was ~7K tokens
+ANSWER_TOKENS = 800    # what an answer (and a gpt-oss model's thinking) adds to the prompt
+
+
+def need_tokens(prompt: str) -> int:
+    return int(len(prompt) / CHARS_PER_TOKEN) + ANSWER_TOKENS
+
+
+def minute_short(model: str, need: int, now: float | None = None) -> float:
+    """Seconds until this model's tokens-per-minute can take a request this big (0 = now). Groq's gpt-oss models
+    allow 8,000 tokens a minute and a plan is ~7,000: right after one, the next plan to it only earns a 429 and
+    costs the shopper's time (live 2026-12-08: plan then market plan, both to gpt-oss-120b, the second 429)."""
+    got = _MINUTE_LEFT.get(model)
+    now = now or time.time()
+    if not got or got[1] <= now or got[0] >= need:
+        return 0.0
+    return got[1] - now
+
+
 MINUTE_TOKENS_LOW = 3000  # tokens left this minute under which a model rests until its minute renews (a page read
                           # takes ~2,000-4,000): asking it before that only earns a 429
 
@@ -756,6 +786,8 @@ def _note_minute_left(model: str, r: httpx.Response) -> None:
     except ValueError:
         return
     wait = _duration(r.headers.get("x-ratelimit-reset-tokens"))
+    if wait and 0 < wait <= 120:
+        _MINUTE_LEFT[model] = (left, time.time() + wait)
     if left < MINUTE_TOKENS_LOW and wait and 0 < wait <= 120:
         _COOLDOWN[model] = max(_COOLDOWN.get(model, 0), time.time() + wait)
         _SOFT.discard(model)
@@ -774,6 +806,7 @@ def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> No
     unpaid = r is not None and r.status_code == 402
     if r is not None and r.status_code == 410:  # the provider retired this model: don't try it again for a month
         _COOLDOWN[model] = time.time() + GONE_SECONDS
+        _retired(model)
         log.warning("LLM %s was retired by its provider, using other models", model)
     else:
         _COOLDOWN[model] = (time.time() + UNPAID_SECONDS if unpaid
@@ -852,6 +885,16 @@ def _big_model(model: str) -> bool:
                                                                       "qwen3-235")))
 
 
+GIANT_SIZE = 300  # billions of parameters: too slow on a free tier for a shopper's wait
+
+
+def _giant(model: str) -> bool:
+    """A model too big (or a slow "ultra"/"pro" version) to answer within a shopper's wait on a free tier."""
+    name = model.lower()
+    return _size(name) >= GIANT_SIZE or bool(re.search(r"\d+(\.\d+)?t\b", name)) \
+        or any(x in name for x in ("ultra", "-pro", "kimi"))
+
+
 def gemma(model: str) -> bool:
     return model.lower().startswith("gemma")
 
@@ -880,8 +923,11 @@ def _pick(available: list[str], preferred: tuple[str, ...], custom: str | None, 
         extra = sorted((m for m in available if "flash" in m and not any(
             x in m for x in ("image", "tts", "audio", "live", "embedding", "thinking", "exp", "preview", "omni"))),
             reverse=True)
-    elif provider == "nvidia":  # models get retired often (410): fall back to the other big models it lists
-        extra = sorted((m for m in available if _big_model(m)), key=_size, reverse=True)
+    elif provider == "nvidia":  # models get retired often (410): fall back to the other big models it lists,
+        # the ones that answer in time first: NVIDIA's free tier has no daily cap, but its giant models (550B,
+        # 1T, "ultra"/"pro") took longer than a shopper's 12-20 s every time (live 2026-12-08: nemotron-3-ultra-550b,
+        # kimi-k3.1-pro, mistral-large-1t out of time on every plan and judge), and as the "biggest" they went first
+        extra = sorted((m for m in available if _big_model(m)), key=lambda m: (_giant(m), -min(_size(m), 150)))
     elif provider in ("mistral", "cloudflare", "cerebras"):  # big catalogs: only our known-good picks
         extra = []
         if not picked:
@@ -988,10 +1034,12 @@ async def _stream(client: httpx.AsyncClient, url: str, headers: dict, body: dict
                 event = json.loads(data)
             except ValueError:
                 continue
+            if not isinstance(event, dict):
+                continue
             usage = event.get("usage") or (event.get("x_groq") or {}).get("usage") or usage
             for choice in event.get("choices") or []:
-                piece = (choice.get("delta") or {}).get("content")
-                if piece:
+                piece = (choice.get("delta") or {}).get("content") if isinstance(choice, dict) else None
+                if isinstance(piece, str) and piece:
                     text += piece
                     on_text(text)
     return httpx.Response(200, json={"choices": [{"message": {"content": text}}], "usage": usage or {}})
@@ -1030,6 +1078,7 @@ def _text(provider: str, r: httpx.Response) -> str:
 
 async def _attempts(client: httpx.AsyncClient) -> list[tuple]:
     """Every (provider, model, caller) this server could ask, in no particular order."""
+    load_reported()  # (models retired or used up before a restart are skipped from the start)
     attempts = []
     if os.getenv("GEMINI_API_KEY"):
         listed = await _list_models(client, "gemini")
@@ -1101,6 +1150,10 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         # last model that worked goes first; models that just failed go last (or are skipped)
         now = time.time()
         bulk = prefer == "bulk"
+        need = need_tokens(prompt)
+
+        def resting(a) -> bool:
+            return _COOLDOWN.get(a[1], 0) > now or minute_short(a[1], need, now) > 0
 
         def tier(a) -> int:
             """Bulk work (reading pages, light steps): the fast providers' smaller models (the biggest daily
@@ -1120,13 +1173,15 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             if prefer == "strong":
                 return strong(a[1], a[0])
             return bool(prefer) and a[0] == prefer
-        attempts.sort(key=lambda a: (_COOLDOWN.get(a[1], 0) > now, tier(a) if bulk else 0,
+        attempts.sort(key=lambda a: (resting(a),
+                                     not behind and _giant(a[1]),  # too slow for a shopper: only when all else fails
+                                     tier(a) if bulk else 0,
                                      bulk and behind and not gemma(a[1]),
                                      not bulk and gemma(a[1]),  # planning/talk: Gemma only when nothing else answers
                                      not preferred(a),
                                      prefer == "strong" and "gpt-oss-120b" not in a[1],  # fast + strong judge
                                      a[1] not in _LAST_GOOD))
-        ready = [a for a in attempts if _COOLDOWN.get(a[1], 0) <= now]
+        ready = [a for a in attempts if not resting(a)]
         if not ready:
             # every model is resting: only the ones free again within this call's time are worth waiting for. A model
             # retired (410) or out of its daily quota can't answer now; asking it again only adds another failure

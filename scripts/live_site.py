@@ -80,7 +80,8 @@ def report(text: str, got: dict) -> str:
              (f"  action {d.get('action')} | cached {d.get('cached')} | results {len(d.get('results') or [])} | "
               f"checked {d.get('candidates_checked')} | error {s.get('error', '-')}"),
              f"  LLM calls {used.get('calls')}, tokens {used.get('tokens')} (+{used.get('cached') or 0} cached): " + ", ".join(
-                 f"{k} {v.get('calls')} ({v.get('tokens')} t)" for k, v in (used.get("by_step") or {}).items()),
+                 f"{k} {v.get('calls')} ({v.get('tokens')} t{', ' + str(v['cached']) + ' cached' if v.get('cached') else ''}"
+                 f"{', ' + v['model'] if v.get('model') else ''})" for k, v in (used.get("by_step") or {}).items()),
              "  failed models: " + ("; ".join(f"{k}: " + ", ".join(f"{m} x{n}" for m, n in v["fails"].items())
                                           for k, v in (used.get("by_step") or {}).items() if v.get("fails")) or "-"),
              "  time per step: " + ", ".join(f"{k} {v}" for k, v in (d.get("timings") or {}).items()),
