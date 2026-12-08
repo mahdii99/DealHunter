@@ -2694,3 +2694,29 @@ def test_light_steps_ask_groq_to_think_little(monkeypatch):
     asyncio.run(go("read_page"))
     asyncio.run(go("judge"))
     assert sent[0].get("reasoning_effort") == "low" and "reasoning_effort" not in sent[1]
+
+
+def test_a_model_short_of_minute_tokens_waits(monkeypatch):
+    monkeypatch.setattr(llm, "_MINUTE_LEFT", {"openai/gpt-oss-120b": (1200, time.time() + 40)})
+    assert llm.minute_short("openai/gpt-oss-120b", llm.need_tokens("x" * 19000)) > 30  # a plan: ~7,800 tokens
+    assert llm.minute_short("openai/gpt-oss-120b", 1000) == 0  # a small call fits
+    assert llm.minute_short("openai/gpt-oss-20b", 9000) == 0  # nothing known
+
+
+def test_nvidia_fast_models_before_giant_ones():
+    listed = ["nvidia/nemotron-3-ultra-550b-a55b", "moonshotai/kimi-k3.1-pro", "mistralai/mistral-large-4-1t-a52b",
+              "meta/llama-3.3-70b-instruct", "qwen/qwen3-next-80b-a3b-instruct"]
+    picked = llm._pick(listed, (), None, "nvidia")
+    assert picked[:2] == ["qwen/qwen3-next-80b-a3b-instruct", "meta/llama-3.3-70b-instruct"]
+    assert set(picked[2:]) == {"nvidia/nemotron-3-ultra-550b-a55b", "moonshotai/kimi-k3.1-pro",
+                               "mistralai/mistral-large-4-1t-a52b"}
+
+
+def test_retired_model_remembered_after_restart(monkeypatch):
+    monkeypatch.setattr(llm, "PERSIST", False)
+    monkeypatch.setattr(llm, "_REPORTED", {})
+    monkeypatch.setattr(llm, "_COOLDOWN", {})
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+    llm._rest("@cf/qwen/qwen3-30b-a3b-fp8", httpx.Response(410))
+    assert llm._REPORTED["@cf/qwen/qwen3-30b-a3b-fp8"]["out_until"] > time.time() + 86400
+    assert llm._gone("@cf/qwen/qwen3-30b-a3b-fp8")
