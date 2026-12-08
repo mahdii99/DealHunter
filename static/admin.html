@@ -117,7 +117,7 @@
       <section class="card wide"><h2>مشاكل السيرفر</h2><p class="muted">الحد المجاني لكل موديل ولخدمات البحث: اتصرف منه كام وفاضل كام. الزوار مش بيشوفوا الكلام ده.</p>
         <h3 class="sub">الموديلات: الحد اليومي</h3><p class="muted" id="llmReset"></p><div class="scroll" id="llmLimits"></div>
         <h3 class="sub">البحث: الحد الشهري</h3><p class="muted" id="searchReset"></p><div class="scroll" id="searchLimits"></div>
-        <h3 class="sub">الشغل المجدول: آخر مرة اتعمل</h3><p class="muted">GitHub ساعات بيأخر الشغل المجدول لحد ٨ ساعات أو مابيشغلوش خالص. صفحة العروض بتتحدّث لوحدها لما حد يفتحها، بس لو حاجة هنا «متأخرة» شغّلها بإيدك من Actions.</p><div class="scroll" id="jobs"></div>
+        <h3 class="sub">الشغل المجدول: آخر مرة اتعمل</h3><p class="muted">السيرفر بقى عنده ساعة بتاعته: كل ١٠ دقايق بيشوف أي شغل متأخر ويشغّله بنفسه (GitHub بيفضل طريق تاني لأنه ساعات بيأخر لحد ٩ ساعات). لو حاجة هنا «متأخرة» شغّلها بإيدك من Actions.</p><p class="muted" id="clock"></p><div class="scroll" id="jobs"></div>
         <details class="muted" style="margin-top:12px"><summary id="problemsSummary">تفاصيل الأخطاء</summary><div id="problems" style="margin-top:8px"></div><div class="scroll" id="problemLog" style="margin-top:10px"></div></details></section>
       <section class="card wide"><h2>استهلاك الذكاء الاصطناعي</h2><p class="muted">كام طلب للموديلات المجانية في كل خطوة. الحصص اليومية المجانية محدودة، فكل ما الرقم ده يقل كل ما نقدر نخدم ناس أكتر في اليوم.</p><div id="llmTiles" class="llm-tiles"></div><div class="scroll" id="llmSteps"></div><div class="scroll" id="llmDaily" style="margin-top:10px"></div></section>
       <section class="card"><h2>أكتر حاجات اتدور عليها</h2><div class="scroll" id="searches"></div></section>
@@ -313,6 +313,10 @@ function drawJobs() {
     ['آخر مرة', r => `<td class="n">${r.last ? `${day(r.last)} ${clock(r.last)} <span class="muted">(${ago(r.last)})</span>` : '<span class="muted">ولا مرة</span>'}</td>`],
     ['الحالة', r => `<td>${r.late ? `<span class="pill bad">متأخر · شغّل ${esc((JOBS[r.job] || [, r.job])[1])}</span>` : '<span class="pill search">في معاده</span>'}</td>`]],
     'مفيش بيانات لسه.');
+  const c = data.clock;
+  $('#clock').textContent = !c ? '' : !c.on ? 'ساعة السيرفر مقفولة هنا (CLOCK).' :
+    `ساعة السيرفر شغالة: ${num(c.rounds)} لفة` + (c.last_job ? ` · آخر شغل شغّلته: ${(JOBS[c.last_job] || [c.last_job])[0]} ${ago(c.last_at)}` : '') +
+    (c.last_error ? ` · آخر خطأ: ${c.last_error}` : '') + (c.awake_ping && c.awake_ping !== 200 ? ` · صحيان السيرفر: ${c.awake_ping}` : '');
 }
 function draw() {
   const tot = Object.fromEntries(data.totals.map(t => [t.kind, t]));
