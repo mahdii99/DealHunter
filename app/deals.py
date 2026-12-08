@@ -28,7 +28,7 @@ import math
 import re
 import time
 
-from . import agent, catalog, coupons, db, extract, market, pricechart, query
+from . import agent, catalog, coupons, db, extract, market, pages, pricechart, query
 from .models import Product
 
 log = logging.getLogger("uvicorn.error")
@@ -218,7 +218,8 @@ async def build() -> dict:
             if was <= p.price:
                 continue
             about = _attrs(d)
-            deals.append({"title": tidy_title(p.title), "store": p.store, "url": p.url,
+            key = pages.product_key(about, d["title"], pages.section(d["category"], about) or d["category"])
+            deals.append({"pkey": key[0] if key else None, "title": tidy_title(p.title), "store": p.store, "url": p.url,
                           "image": _secure(p.image) or _secure(d["image"]), "price": p.price, "was": was,
                           "was_from": "store" if store_was else "ours",
                           "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
@@ -514,7 +515,40 @@ def one_per_product(rows: list[dict]) -> list[dict]:
             continue
         groups.setdefault(key, []).append(title)
         kept.append(d)
-    return kept
+    return cheapest_store(kept)
+
+
+def cheapest_store(rows: list[dict]) -> list[dict]:
+    """One card per product across the stores: the one at the lowest price (mahdy 2026-12-08: the same phone on
+    Jumia and on Amazon is Jumia's deal when Jumia's price is lower, even when Amazon's % off is bigger: a shopper
+    wants the cheapest place to buy it). The same product is the same product page key (pages.product_key: brand,
+    line, size from the price list's reading of its title) or, for a deal without one, the same name in the same
+    section, strictly: the same words but for colour words, or the same long model code with no size that differs
+    (query.same_item's "most words shared" called "iPhone 16 Pro" and "iPhone 16 Pro Max" one product, and across
+    stores at different prices the dearer model would be hidden). The page's order is kept."""
+    by_price = sorted(range(len(rows)), key=lambda i: float(rows[i].get("price") or 0))
+    keys: set[str] = set()
+    words_seen: set[tuple] = set()          # (section, the name's words): the same name
+    codes_seen: dict[tuple, list] = {}      # (section, model code): the names that carry it
+    keep: set[int] = set()
+    for i in by_price:  # each name read once: the page asks for this list on every visit
+        d = rows[i]
+        key, title, cat = d.get("pkey"), d.get("title") or "", d.get("category") or ""
+        words = frozenset(query.title_words(title))
+        codes = query.model_codes(title)
+        if key and key in keys:
+            continue
+        if words and (cat, words) in words_seen:
+            continue
+        if any(not query._other_size(words, other) for c in codes for other in codes_seen.get((cat, c), [])):
+            continue
+        if key:
+            keys.add(key)
+        words_seen.add((cat, words))
+        for c in codes:
+            codes_seen.setdefault((cat, c), []).append(words)
+        keep.add(i)
+    return [d for i, d in enumerate(rows) if i in keep]
 
 
 def tidy_title(title: str) -> str:

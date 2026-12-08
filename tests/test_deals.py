@@ -491,3 +491,26 @@ def test_a_store_whose_pages_did_not_answer_stays_on_the_page(monkeypatch):
     shown = {d["title"]: d for d in deals.current()["deals"]}
     assert set(shown) == {"Phone 1", "Phone 2", "Phone 5"} and got["carried"] == 2
     assert time.time() - shown["Phone 2"]["checked_at"] > 9 * 3600  # its card says when it was last checked
+
+
+def test_the_same_product_in_several_stores_is_one_card_at_the_cheapest_store():
+    """mahdy 2026-12-08: a phone with a deal on Jumia and on Amazon shows Jumia's when Jumia is cheaper, even when
+    Amazon's % off is bigger. Another model of the line (Pro / Pro Max) or another size stays its own card."""
+    amazon = _shown_deal(1, price=15000, was=20000, store="Amazon.eg", pkey="samsung-galaxy-a17-5g-256gb",
+                         title="Samsung Galaxy A17 5G 256GB")
+    jumia = _shown_deal(2, price=14500, was=15500, pkey="samsung-galaxy-a17-5g-256gb",
+                        title="سامسونج جالاكسي A17 5G 256 جيجا")
+    other = _shown_deal(3, price=14000, was=16000, store="B.TECH", pkey="samsung-galaxy-a17-5g-128gb",
+                        title="Samsung Galaxy A17 5G 128GB")
+    pro = _shown_deal(4, price=50000, was=60000, store="Amazon.eg", title="Apple iPhone 16 Pro 256GB")
+    pro_max = _shown_deal(5, price=60000, was=70000, title="Apple iPhone 16 Pro Max 256GB")
+    same_name = _shown_deal(6, price=49000, was=55000, store="B.TECH", title="Apple iPhone 16 Pro 256GB - Black")
+    got = deals.one_per_product([amazon, jumia, other, pro, pro_max, same_name])
+    assert [d["title"] for d in got] == [jumia["title"], other["title"], pro_max["title"], same_name["title"]]
+
+
+def test_one_card_per_product_is_quick_on_a_full_list():
+    rows = [_shown_deal(i, price=1000 + i, title=f"Samsung Galaxy A{i} {64 << (i % 3)}GB", pkey=f"k{i}") for i in range(800)]
+    t = time.monotonic()
+    assert len(deals.one_per_product(rows)) == 800
+    assert time.monotonic() - t < 2
