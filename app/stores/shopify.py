@@ -81,6 +81,29 @@ def parse_collection(text: str, url: str, store: str) -> list[Product]:
     return out
 
 
+# What a product page fetched as Shopify's own data stands in for its HTML with (agent._verify_stock): no words to
+# read, the data itself is the shop's live price and stock.
+LIVE_MARK = "<!-- shopify product data -->"
+
+# Shops known to run on Shopify: their product pages are checked through the small ".js" data first. Their HTML is
+# huge (Source Beauty's product page ~970 KB, live 2026-12-08) and on the free server it often didn't arrive or parse
+# in time: 98 of 106 Source Beauty deals and all 72 Kimo Store deals of a run went unchecked, so those stores were
+# on /deals one day and gone the next. Seeded with the shops our price list reads as Shopify; any other shop joins
+# the first time one of its pages shows it's Shopify (remember).
+_HOSTS: set[str] = {"sourcebeauty.com", "www.bloompharmacy.com", "bloompharmacy.com", "kimostore.net",
+                    "www.compumarts.com", "compumarts.com", "dreamstores-eg.com"}
+
+
+def remember(url: str) -> None:
+    _HOSTS.add((urlparse(url).hostname or "").lower())
+
+
+def known(url: str) -> bool:
+    """A product page (/products/<handle>) of a shop we know runs on Shopify."""
+    parts = urlparse(url)
+    return "/products/" in parts.path and (parts.hostname or "").lower() in _HOSTS
+
+
 def is_product_page(url: str, html: str) -> bool:
     """A Shopify shop's product page (/products/<handle>): its live product data is at the same address + ".js"."""
     return "/products/" in urlparse(url).path and ("cdn.shopify.com" in html or "Shopify.shop" in html
@@ -103,6 +126,9 @@ def parse_product_js(text: str, url: str, store: str) -> list[Product]:
     if not isinstance(data, dict) or not isinstance(data.get("variants"), list) or not data.get("title"):
         return []
     title = " ".join(str(data["title"]).split())
+    image = data.get("featured_image") if isinstance(data.get("featured_image"), str) else None
+    if image and image.startswith("//"):
+        image = "https:" + image
     out = []
     for v in data["variants"]:
         if not isinstance(v, dict) or not isinstance(v.get("available"), bool):
@@ -113,7 +139,7 @@ def parse_product_js(text: str, url: str, store: str) -> list[Product]:
             continue
         old_cents = v.get("compare_at_price")
         old = old_cents / 100 if isinstance(old_cents, (int, float)) else None
-        out.append(Product(store=store, title=title[:200], price=price, url=url.split("?")[0],
+        out.append(Product(store=store, title=title[:200], price=price, url=url.split("?")[0], image=image,
                            old_price=old if old and old > price else None, in_stock=v["available"]))
     sale = [p for p in out if p.in_stock]
     return sale or out[:1]

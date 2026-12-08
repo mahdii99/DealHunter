@@ -300,12 +300,15 @@ def test_a_run_that_confirms_nothing_keeps_the_shown_deals(monkeypatch):
         return [], [{"url": p.url} for p in picks], 0  # the stores didn't answer (or the server restarted)
     monkeypatch.setattr(agent, "checked_only", checked)
     got = asyncio.run(deals.build())
-    assert got["deals"] == [] and got["kept_shown"] == 10
+    assert got["carried"] == 10  # their pages didn't answer: each keeps its last check (its card says when)
     assert len(deals.current()["deals"]) == 10
+    assert all(time.time() - d["checked_at"] > 2 * 3600 for d in deals.current()["deals"])
 
 
 def test_a_thin_run_keeps_the_shown_list_and_a_whole_one_replaces_it(monkeypatch):
     _list([_shown_deal(i) for i in range(20)], hours_ago=3)
+    for i in range(20):  # the price list now prices the shown ones out of being deals
+        _seen(f"https://j.eg/s{i}", f"Phone {i}", 9900)
     for i in range(3):
         _seen(f"https://j.eg/n{i}", f"New {i}", 8000, old=10000)
 
@@ -459,3 +462,32 @@ def test_old_pictures_are_removed_from_the_database():
     db.pictures_used(["https://cdn.j.eg/new.jpg"])
     assert db.pictures_saved(["https://cdn.j.eg/old.jpg", "https://cdn.j.eg/new.jpg"]) == {"https://cdn.j.eg/new.jpg"}
     assert db.picture("https://cdn.j.eg/new.jpg") == (b"y", "image/webp")
+
+
+def test_a_store_whose_pages_did_not_answer_stays_on_the_page(monkeypatch):
+    """Live 2026-12-03..08: Kimo Store had 72 of 72 pages unanswered one run and 71 of 73 shown the next; Amazon 43
+    then 262. A run replaced the whole list, so those stores vanished for half a day. Their last checked deals stay
+    (until SHOW_HOURS); a deal whose page answered dearer or sold out, or that the price list no longer has as a
+    deal, goes."""
+    _list([_shown_deal(1), _shown_deal(2), _shown_deal(3), _shown_deal(4), _shown_deal(5, store="Kimo Store")],
+          hours_ago=10)
+    _seen("https://j.eg/s1", "Phone 1", 8000, old=10000)    # still a deal: its page answers below
+    _seen("https://j.eg/s2", "Phone 2", 8000, old=10000)    # its page doesn't answer this run
+    _seen("https://j.eg/s3", "Phone 3", 8000, old=10000)    # sold out now
+    _seen("https://j.eg/s4", "Phone 4", 9900)               # the price list has it dearer: no longer a deal
+    # Phone 5: its store's category pages weren't read in the last day: nothing new is known about it
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        out, waiting = [], []
+        for p in picks:
+            if p.title == "Phone 1":
+                p.verified = True
+                out.append(p)
+            elif p.title == "Phone 2":
+                waiting.append({"url": p.url, "store": p.store})
+        return out, waiting, 1
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = asyncio.run(deals.build())
+    shown = {d["title"]: d for d in deals.current()["deals"]}
+    assert set(shown) == {"Phone 1", "Phone 2", "Phone 5"} and got["carried"] == 2
+    assert time.time() - shown["Phone 2"]["checked_at"] > 9 * 3600  # its card says when it was last checked

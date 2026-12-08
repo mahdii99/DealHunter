@@ -4068,7 +4068,8 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 if q.in_stock is False:
                     sold.add(id(p))
                     return
-                if by_link and abs(q.price - p.price) >= 1 and _price_moved(html, p.price, q.price):
+                if by_link and abs(q.price - p.price) >= 1 and (html == shopify.LIVE_MARK
+                                                                 or _price_moved(html, p.price, q.price)):
                     log.info("agent: %s price now %g (was %g)", p.store, q.price, p.price)
                     p.price, p.old_price, p.coupon_price = q.price, q.old_price, q.coupon_price
                     p.discount_pct = _discount(p)
@@ -4101,10 +4102,29 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
 
         checks: dict[int, asyncio.Future] = {}
 
+        async def shop_data(p: Product):
+            """A known Shopify shop's product: its small live data (address + ".js"), not its huge page. None when
+            that didn't answer (the page is opened instead)."""
+            url = shopify.product_data_url(p.url)
+            try:
+                if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
+                    return None
+                async with sem, _host_sem(url):
+                    r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+            except Exception as e:
+                log.info("agent: %s data: %s", p.store, type(e).__name__)
+                return None
+            got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
+            return (got, shopify.LIVE_MARK) if got else None
+
         async def fetch(i: int, p: Product):
+            if shopify.known(p.url) and (res := await shop_data(p)) is not None:
+                checks[i] = asyncio.ensure_future(check(p, res))
+                return res
             res = await (_fetch_page(client, sem, p.url, patient=True) if patient else _fetch_page(client, sem, p.url))
-            if not shopify.is_product_page(p.url, res[1]):  # (a Shopify page is checked with its live data below)
-                # checked as soon as it arrives, outside the pages' deadline: a page that came in time is never lost
+            if shopify.is_product_page(p.url, res[1]):  # checked with its live data below; next time data first
+                shopify.remember(p.url)
+            else:  # checked as soon as it arrives, outside the pages' deadline: a page that came in time is never lost
                 checks[i] = asyncio.ensure_future(check(p, res))
             return res
         pages = await _within(deadline, [fetch(i, p) for i, p in enumerate(todo)],

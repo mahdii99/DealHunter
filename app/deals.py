@@ -54,11 +54,14 @@ PER_CATEGORY = None         # no cap on a category's deals (mahdy 2026-11-28: sh
 PER_STORE = 400
 
 
-def candidates(now: float | None = None) -> list[dict]:
-    """Price list products seen in the last day, with how their price moved, best deals first."""
+def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
+    """Price list products seen in the last day, with how their price moved, best deals first. `seen` gets the address
+    of every product the price list saw in that day (a deal or not)."""
     now = now or time.time()
     mk = market.current().code
     rows = db.catalog_since(mk, now - 26 * 3600)
+    if seen is not None:
+        seen.update(r["url"] for r in rows)
     if not rows:
         return []
     rows = _accessories_apart(rows)
@@ -191,7 +194,9 @@ async def build() -> dict:
     """Opens the best candidates on their store pages and keeps those still at (or under) that price."""
     # the candidates in the page's order (every category in turn, phones first): ordered by % alone, the 800 checks
     # went to fashion and beauty and not one phone was checked (live 2026-11-28 night: 0 phones, 86 fashion)
-    found = shopper_order(await asyncio.to_thread(candidates))[:CHECK]  # the database: off the event loop
+    listed: set[str] = set()
+    every = shopper_order(await asyncio.to_thread(candidates, None, listed))  # the database: off the event loop
+    found = every[:CHECK]
     # no picture given: the product page opened for the check gives its own (a list page's can be broken or old)
     picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
                      old_price=d.get("old_price"), trusted=True, trust_score=100) for d in found]
@@ -220,10 +225,12 @@ async def build() -> dict:
                           "checked_at": p.checked_at, "hist": d.get("hist") or [],
                           "real": d["kind"] == "drop" or bool(d.get("real")),
                           "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
-        deals = shopper_order(one_per_product(deals))
-        payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
-                   "unchecked": len(unchecked), "by_store": _by_store(found, deals, unchecked)}
         before = await asyncio.to_thread(_saved)
+        carried = _carried(before, deals, unchecked, {d["url"] for d in every[CHECK:]}, {p.url for p in picks}, listed)
+        deals = shopper_order(one_per_product(deals + carried))
+        payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
+                   "unchecked": len(unchecked), "carried": len(carried),
+                   "by_store": _by_store(found, deals, unchecked)}
         if _replaces(deals, before):
             await asyncio.to_thread(_save, payload)
         else:  # this run failed or came out thin (stores not answering, the server restarted...): the shown list stays
@@ -235,6 +242,28 @@ async def build() -> dict:
         log.warning("deals: page codes not saved: %s", type(e).__name__)
     log.info("deals: %d of %d candidates checked on their page (%d sold out)", len(deals), len(found), gone)
     return payload
+
+
+def _carried(before: dict, new: list[dict], unchecked: list[dict], not_opened: set[str], opened: set[str],
+             listed: set[str]) -> list[dict]:
+    """The shown list's deals that this run couldn't say anything new about, kept with their last check (until
+    SHOW_HOURS, and the 6-hourly refresh opens them again): a page that didn't answer this time, a deal past this
+    run's CHECK places, or one whose store's category pages weren't read in the last day. A run used to replace the
+    whole list, so a store whose pages were slow that night (Kimo Store: 72 of 72 unanswered, then 71 of 73 shown the
+    next run; Amazon 43 one run, 262 the next, live 2026-12-03..08) vanished from /deals for half a day. A deal
+    whose page answered with a dearer price, sold out or without the discount, or one the price list now prices
+    out of being a deal, is not kept."""
+    now = time.time()
+    have = {d["url"] for d in new}
+    waiting = {u["url"] for u in unchecked}
+    out = []
+    for d in _timed(before):
+        url = d.get("url")
+        if not url or url in have or not _fresh(d, now) or not _believable(d):
+            continue
+        if url in waiting or url in not_opened or (url not in opened and url not in listed):
+            out.append(d)
+    return out
 
 
 RETRY_AFTER = 3600          # seconds between refresh attempts of a list nothing confirmed
