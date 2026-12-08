@@ -39,7 +39,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, pricechart, problems, query, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -353,7 +353,8 @@ async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text:
     log.info("DONE in %.1fs: %d results (%s)", time.monotonic() - t, len(payload["results"]), payload.get("source"))
     log.info("=" * 70 + "\n")
     payload.update(query=q, count=len(payload["results"]), cached=False, demo=DEMO, market=mk)
-    if not DEMO and payload["results"]:
+    payload = await _older_answer(payload, key)
+    if not DEMO and payload["results"] and not payload.get("older_from"):
         await _db(db.add_price_context, payload["results"])  # before saving today's prices
         await _db(db.record_prices, payload["results"], mk)
         await _db(catalog.remember_found, payload["results"])  # the next shopper gets them from the index first
@@ -361,6 +362,28 @@ async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text:
         if payload["mode"] == "llm":
             await _db(db.save_search, key, mk, payload)
     return payload
+
+
+OLDER_DAYS = 14  # an answer to the same request this many days back stands in when no model could review now
+
+
+async def _older_answer(payload: dict, key: str) -> dict:
+    """No model could review the offers found now (agent.run's `review_failed`) and none is shown: never "0 fit", which
+    reads as "we looked and there's nothing" (live 2026-12-07: a T-shirt, 47 offers, "0 مناسب"). The answer says we
+    couldn't review now, and an earlier answer to the same request (reviewed then) is shown with its date, each price
+    checked on its store page again just now (agent.recheck)."""
+    if DEMO or payload.get("results") or not payload.get("review_failed"):
+        return payload
+    hit = await _db(db.cached_search_at, key, OLDER_DAYS * 86400)
+    if not hit or not hit[1].get("results"):
+        return payload
+    older = await agent.recheck(hit[1])
+    if not older.get("results"):
+        return payload
+    log.info("chat: no model could review now: an answer to the same request from %s, prices checked again",
+             time.strftime("%Y-%m-%d", time.gmtime(hit[0])))
+    return {**payload, "results": older["results"], "count": len(older["results"]), "older_from": hit[0],
+            "summary": agent.REVIEW_FAILED + " " + agent.OLDER_NOTE, "suggestions": []}
 
 
 MORE_PREFIX = "__more__:"  # `searches` rows: what another round in more stores needs, per saved answer
@@ -892,8 +915,11 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     # no LLM: the earlier request plus the new message; at the start, all their messages (the product is often in
     # the first one and the newest is a tapped option like 'دورلي على طول')
     # (an earlier message that only asked what to get, "مش عارف أجيب إيه", isn't searched with the product named after)
-    request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if turn.request else \
-        agent.plain_request([m["text"] for m in messages if m["role"] == "user"
+    # (another product than the earlier request, "حلة ضغط 6 لتر" after "دمبل 10 كيلو": searched alone, glued to the
+    # old request it searched the old product again, live 2026-12-07)
+    joins = turn.request and not query.another_product(newest, turn.request)
+    request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if joins else \
+        agent.plain_request([newest]) if turn.request else agent.plain_request([m["text"] for m in messages if m["role"] == "user"
                              and (m["text"] == newest or not agent.open_request(m["text"]))])
     if rng:  # the range set in the box is the budget: always applied, and part of the request (and its cache key)
         if plan:
@@ -926,6 +952,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
             return {"action": "ask", "question": payload["ask"], "options": [], "outage": True,
                     "request": turn.request, "results": [], "demo": DEMO, **budget}
         payload.update(query=request, count=len(payload["results"]), cached=False, demo=DEMO)
+        payload = await _older_answer(payload, db.cache_key(request, market.current().code))
     else:
         cached = await _db(db.cached_search, db.cache_key(request, market.current().code), CACHE_TTL)
         if client and not cached:  # counted before searching, so many searches sent at once can't pass the limit

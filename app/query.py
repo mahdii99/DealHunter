@@ -1033,6 +1033,43 @@ def unknown_names(text: str) -> list[str]:
     return out
 
 
+# words a shopper adds to the request on screen that name no product of their own: a color, a size, a brand, the
+# warranty, "another one", "lighter" ("عايزه لون تاني", "مقاس اكبر شوية", "وبيكون ضمان سنتين")
+_FOLLOW_WORDS = {
+    "يكون", "تكون", "بيكون", "بتكون", "يبقى", "يبقي", "تبقى", "تبقي", "لون", "اللون", "الوان", "ألوان", "الألوان",
+    "الالوان", "اسود", "أسود", "الاسود", "الأسود", "ابيض", "أبيض", "الابيض", "الأبيض", "احمر", "أحمر", "ازرق", "أزرق",
+    "اخضر", "أخضر", "رمادي", "فضي", "ذهبي", "دهبي", "بني", "بيج", "كحلي", "وردي", "بينك", "مقاس", "المقاس", "مقاسات",
+    "حجم", "الحجم", "اكبر", "أكبر", "اصغر", "أصغر", "كبير", "كبيرة", "كبيره", "صغير", "صغيرة", "صغيره", "تاني", "تانى",
+    "تانية", "تانيه", "غير", "براند", "ماركة", "ماركه", "الماركة", "نوع", "النوع", "انواع", "أنواع", "ضمان", "الضمان",
+    "سنة", "سنه", "سنتين", "خفيف", "خفيفة", "تقيل", "اغلى", "أغلى", "شوية", "شويه", "احسن", "أحسن", "افضل", "أفضل",
+    "جديد", "مستعمل", "اصلي", "أصلي", "متاح", "متوفر", "توصيل", "شحن", "تقسيط", "قسط", "كمان", "برضه", "بدل", "طيب",
+    "تمام", "ماشي", "ايوه", "أيوه", "لا", "اه", "ده", "دي", "دول", "اللي", "الي", "حاجة", "حاجه", "واحد", "واحدة",
+}
+# how a message that adds to the request on screen starts ("بس سامسونج", "مش بيسيب لمعان", "من غير سلك")
+_FOLLOW_START = re.compile(r"^\s*(?:بس|و|مش|من غير|يكون|تكون|يبقى|ويكون|او|أو|ولا|طب|طيب|لا|بدل)(?:\s|$)")
+
+
+def another_product(newest: str, earlier: str) -> bool:
+    """With no model to read the chat: whether the newest message asks for another product than the earlier request
+    ("حلة ضغط 6 لتر" after "دمبل 10 كيلو"), not something to add to it ("بس يكون خفيف", "اللون الاسود"). Then it is
+    searched alone: glued to the earlier request it searched the old product again (live 2026-12-07)."""
+    if not (earlier or "").strip():
+        return True
+    new_kinds = kinds_in(english_words(newest))
+    if new_kinds:  # it names a kind of product: another one than the earlier request's
+        return not new_kinds & kinds_in(english_words(earlier))
+    words = [w.strip(".,!?؟،()") for w in normalize(newest).split()]
+    if len(words) < 2 or _FOLLOW_START.match(normalize(newest)):
+        return False
+    before = set(normalize(earlier).split())
+    if any(w in before for w in words if not w.isdigit()):  # it repeats a word of the request: it adds to it
+        return False
+    names = [w for w in unknown_names(newest)
+             if w not in _FOLLOW_WORDS and w.removeprefix("و") not in _FOLLOW_WORDS
+             and not re.match(r"^و?(?:بي|بت|بن|هي|هت|هن)", w)]  # a verb ("بيسيب", "وبتشحن"): what it does
+    return bool(names)
+
+
 def heard_name(title: str, word: str) -> str | None:
     """The Latin word (or two words run together: "la vie") of the title that sounds like this Arabic word, or None."""
     want = _ar_skeleton(word)
