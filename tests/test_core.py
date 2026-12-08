@@ -2720,3 +2720,35 @@ def test_retired_model_remembered_after_restart(monkeypatch):
     llm._rest("@cf/qwen/qwen3-30b-a3b-fp8", httpx.Response(410))
     assert llm._REPORTED["@cf/qwen/qwen3-30b-a3b-fp8"]["out_until"] > time.time() + 86400
     assert llm._gone("@cf/qwen/qwen3-30b-a3b-fp8")
+
+
+def test_judge_ids_written_as_text():
+    assert [agent._index(v) for v in (3, 3.0, "3", "#3", " 12 ", True, "x", 2.5, None)] == \
+        [3, 3, 3, 3, 12, None, None, None, None]
+
+
+def test_model_with_bad_replies_goes_last_for_that_step(monkeypatch):
+    monkeypatch.setattr(llm, "_BAD", {})
+    monkeypatch.setattr(llm, "_COOLDOWN", {})
+    monkeypatch.setattr(llm, "PERSIST", False)
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+    asked = []
+
+    async def bad(client, model, prompt, on_text=None):
+        asked.append(model)
+        return httpx.Response(200, json={"choices": [{"message": {"content": "not json"}}]})
+
+    async def good(client, model, prompt, on_text=None):
+        asked.append(model)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    async def attempts(client):
+        return [("groq", "openai/gpt-oss-20b", bad), ("groq", "qwen/qwen3.8-27b", good)]
+    monkeypatch.setattr(llm, "_attempts", attempts)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "_LAST_GOOD", ["openai/gpt-oss-20b"])
+    for _ in range(3):
+        asked.clear()
+        llm._LAST_GOOD[:] = ["openai/gpt-oss-20b"]
+        assert asyncio.run(llm.ask_json("p", step="plan")) == {"ok": 1}
+    assert asked == ["qwen/qwen3.8-27b"]  # after two bad replies it isn't asked first any more
