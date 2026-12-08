@@ -172,7 +172,6 @@ The search fields (need_based and everything after "request") are needed for "se
 empty for "ask" and "answer".
 
 {can_do}
-{chat}
 Reply JSON (in this order):
 {
   "need_specs": ["what this shopper's use really requires, in short English, e.g. 'NVIDIA RTX GPU 8GB+ VRAM',
@@ -235,7 +234,10 @@ Reply JSON (in this order):
   "min_price": number or null,
   "budget_kind": "around" | "under" | "over" | "between" | "cheaper" | null,
   "budget_cleared": true only if the shopper dropped their budget, else false
-}"""
+}
+
+The chat to answer (reply with the JSON above for its newest message):
+{chat}"""
 # What a tapped suggestion can really get done: every suggestion is a button that sends its text as the shopper's
 # next message, so one we can't deliver costs the shopper time and us an LLM call for nothing.
 CAN_DO = """Suggestions are buttons: tapping one sends its text as the shopper's next message. Offer ONLY what this site
@@ -726,16 +728,8 @@ async def _check_plan(plan: dict, request: str) -> tuple[dict, list[dict]]:
     return plan, hits
 
 
-JUDGE_PROMPT = """You are the judge of a price-comparison agent for Egypt. Shopper request: {raw}
-Requirements: {req}
-Model numbers of the requested product (from the planner, may be incomplete): {codes}
-Products the planner thinks fit the shopper's need (examples, NOT a complete list): {suggested}
-{kinds}Avoid: {avoid}
-Budget (EGP): min {minp}, max {maxp} (every candidate is inside it already; for a need or a gift, things worth
-about the budget fit better than the cheapest trinkets)
-{known}Candidates (id, store, store trust 0-100 with the signals found on its site, condition if not new,
-price EGP, discount, title, product link path (often holds the model number):
-{items}
+JUDGE_PROMPT = """You are the judge of a price-comparison agent for Egypt: you get the shopper's request and a list of candidate offers
+(both at the end) and decide which fit.
 
 Return EVERY candidate that fits (often 10-25), not just the best few: the shopper wants to compare offers from
 as many different stores as have it (but never add a wrong product just to have another store). Check each
@@ -797,12 +791,26 @@ product meet, keep the matches of one kind together in your order (best kind fir
   "suggestions": ["0-4 short Egyptian Arabic next messages the shopper may want to tap after seeing these results,
                    written as the shopper would say them, e.g. 'إيه الفرق بين أول اتنين؟', 'فيه لون تاني؟', 'سامسونج
                    بس'. Only what we can do (below)"]}}
-{can_do}"""
+{can_do}
+
+The request and the candidates to judge (reply with the JSON above):
+Shopper request: {raw}
+Requirements: {req}
+Model numbers of the requested product (from the planner, may be incomplete): {codes}
+Products the planner thinks fit the shopper's need (examples, NOT a complete list): {suggested}
+{kinds}Avoid: {avoid}
+Budget (EGP): min {minp}, max {maxp} (every candidate is inside it already; for a need or a gift, things worth
+about the budget fit better than the cheapest trinkets)
+{known}Candidates (id, store, store trust 0-100 with the signals found on its site, condition if not new,
+price EGP, discount, title, product link path (often holds the model number):
+{items}
+"""
 
 
 PAGE_READ_PROMPT = """This is the text of a web page found while searching Egyptian online stores (links shown as
 [link: url] or markdown [text](url)). Extract the products for sale on it that could fit this shopper's request (any
-brand or model that may fit, not only the one in the search words; a later step judges the exact match): {query}
+brand or model that may fit, not only the one in the search words; a later step judges the exact match;
+the request is given below the format).
 Reply JSON: {{"page": "shop" (a store's product or listing page, where you can buy) or "article" (news, blog, review,
 guide, price list or specs page: it only talks about products),
 "currency": "currency of the prices on the page, e.g. EGP, USD, SAR",
@@ -812,6 +820,7 @@ guide, price list or specs page: it only talks about products),
 "in_stock": true | false | null (false if the page shows out of stock / sold out / غير متوفر / نفذت الكمية)}}]}}
 At most 12 products. Use only prices written on the page; never guess. Empty list if none, if the page is an
 article, or if the prices are monthly installments.
+REQUEST: {query}
 PAGE:
 {text}"""
 MAX_READER_PAGES = 8  # failed pages retried through a reader service per search

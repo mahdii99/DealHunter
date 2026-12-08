@@ -33,6 +33,11 @@ TOTAL_BUDGET = float(os.getenv("LLM_BUDGET_SECONDS", "25"))  # give up and use t
 
 
 _TEMPERATURE: contextvars.ContextVar = contextvars.ContextVar("temperature", default=0.0)  # set per ask_json call
+# How long a reasoning model (Groq's gpt-oss) thinks before it answers. Its thinking is output tokens on the same
+# per-minute (8K) and daily (200K) limits as the answer; copying a page's names and prices or picking words needs
+# little of it, so those steps think "low". Planning and judging decide what the shopper sees: provider default.
+_EFFORT: contextvars.ContextVar = contextvars.ContextVar("reasoning_effort", default=None)
+DEEP_STEPS = {"plan", "plan_market", "judge", "check", "widen"}
 # Live searches first: the free models' per-minute limits are shared by everything. Work nobody is waiting for (the
 # deals list, reading new titles, checking followed products, learning a store's page) waits while a shopper's search
 # is running, so twice a day the cron jobs don't make shoppers' searches slow or empty (live test 2026-11-24).
@@ -139,22 +144,42 @@ def fails_today(model: str) -> dict[str, int]:
     return dict(_FAILS.get((quota_day(model), model)) or {})
 
 
-def _count(provider: str, r: httpx.Response, step: str, model: str = "") -> None:
+def used_tokens(provider: str, r: httpx.Response) -> tuple[int, int]:
+    """(tokens this answer counts on the free limits, prompt tokens the provider had cached). Groq doesn't count
+    cached prompt tokens on its limits (console.groq.com/docs/prompt-caching, gpt-oss models, 2026-12): our prompts
+    put their long fixed instructions first and the shopper's words last, so most of a plan or a judge call is cached
+    from the previous search and only the rest is counted here (as it is by Groq)."""
     try:
         data = r.json()
-        u = data.get("usageMetadata", {}).get("totalTokenCount") if provider == "gemini" else \
-            (data.get("usage") or {}).get("total_tokens")
     except ValueError:
-        u = None
+        return 0, 0
+    if not isinstance(data, dict):
+        return 0, 0
+    if provider == "gemini":
+        meta = data.get("usageMetadata") or {}
+        return int(meta.get("totalTokenCount") or 0), 0  # (Gemini's free limits count requests, cached or not)
+    u = data.get("usage") or {}
+    total = int(u.get("total_tokens") or 0)
+    cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
+    if provider != "groq":  # other providers count the whole prompt on their limits
+        return total, cached
+    return max(0, total - cached), cached
+
+
+def _count(provider: str, r: httpx.Response, step: str, model: str = "") -> None:
+    u, cached = used_tokens(provider, r)
     now = usage()
     now["calls"] += 1
-    now["tokens"] += int(u or 0)
+    now["tokens"] += u
+    now["cached"] = now.get("cached", 0) + cached
     s = now["by_step"].setdefault(step, {"calls": 0, "tokens": 0})
     s["calls"] += 1
-    s["tokens"] += int(u or 0)
+    s["tokens"] += u
+    if cached:
+        s["cached"] = s.get("cached", 0) + cached
     if model:
         s["model"] = model  # which model answered this step last (e.g. who judged)
-        _tally(provider, model, step, int(u or 0))
+        _tally(provider, model, step, u)
         _note_reported(provider, model, r)
 
 
@@ -375,9 +400,24 @@ def over_budget(provider: str, model: str, background: bool) -> bool:
     used, rpd = real_use(provider, model)
     if used is None:
         return True  # the provider said it's used up
+    share = BACKGROUND_SHARE if background else 1.0
+    # Groq's free daily TOKENS run out long before its requests (200K a model ~ a dozen searches): background work
+    # stops at its share of them too, and nobody asks a model whose tokens are gone (it only answers 429 all day)
+    if (tpd := daily_tokens(provider, model)) and tokens_today(model) >= tpd * share - TOKENS_MARGIN:
+        return True
     if rpd is None:
         return False
-    return used >= (rpd * BACKGROUND_SHARE if background else rpd)
+    return used >= rpd * share
+
+
+TOKENS_MARGIN = 3000  # a call's own tokens: a model this close to its daily token limit can't take one more
+
+
+def tokens_today(model: str) -> int:
+    """Tokens this model used today on its free limits (cached prompt tokens not counted, see used_tokens)."""
+    day = quota_day(model)
+    _load_day(day)
+    return sum(v[1] for (d, m, _), v in _DAY.items() if d == day and m == model)
 
 
 def real_use(provider: str, model: str) -> tuple[int | None, int | None]:
@@ -911,6 +951,8 @@ async def _compat(provider: str, client: httpx.AsyncClient, model: str, prompt: 
             "messages": [{"role": "user", "content": prompt + "\nReply with JSON only."}]}
     if provider != "openrouter":  # not every free OpenRouter model accepts it; the prompt asks for JSON anyway
         body["response_format"] = {"type": "json_object"}
+    if provider == "groq" and "gpt-oss" in model and (effort := _EFFORT.get()):
+        body["reasoning_effort"] = effort
     if provider == "cloudflare":  # its default is 256 tokens: a reasoning model (gpt-oss) uses them up thinking and
         body["max_tokens"] = 4096  # returns no answer at all
     if on_text:
@@ -919,6 +961,9 @@ async def _compat(provider: str, client: httpx.AsyncClient, model: str, prompt: 
             return r
         # this model can't stream (or not with these settings): one normal request instead
     r = await client.post(url, headers=headers, json=body)
+    if r.status_code in (400, 422) and "reasoning_effort" in body:  # (a model that doesn't take it)
+        body.pop("reasoning_effort")
+        r = await client.post(url, headers=headers, json=body)
     if r.status_code in (400, 422) and "response_format" in body:  # model without JSON mode: ask in the prompt only
         body.pop("response_format")
         r = await client.post(url, headers=headers, json=body)
@@ -1032,9 +1077,11 @@ async def ask_json(prompt: str, timeout: float = 10, prefer: str | None = None, 
             await asyncio.sleep(1)
             waited += 1
     token = _TEMPERATURE.set(temperature)
+    effort = _EFFORT.set(None if step in DEEP_STEPS else "low")
     try:
         return await _ask_json(prompt, timeout, prefer, spread, budget, step, on_text)
     finally:
+        _EFFORT.reset(effort)
         _TEMPERATURE.reset(token)
 
 
