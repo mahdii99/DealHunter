@@ -3,8 +3,10 @@ store page just before they're listed.
 
 A shopper trusts a deal only when it's real. Stores often show a high "old price" that the product never sold at, so
 what counts most here is our own history: a price below what the same store page asked for it in the last 30 days.
-A store's own discount is listed after those, and says it's the store's number, not ours; one from a "before" price
-the page never asked in our 30 days of history is left out (app/pricechart.verdict says "fake").
+A store's own discount is listed after those (its own tab), and says it's the store's number, not ours: no big "-N%"
+badge or crossed-out price on its card unless our history backs it (proven). One from a "before" price the page
+never asked in our 30 days of history is left out (app/pricechart.verdict says "fake"), and so is any over
+UNPROVEN_MAX% that our history doesn't back.
 
 Prices on the page are never older than their check: every deal was opened on its store page (the same check as a
 search result, agent.checked_only) when the list was made, and the page shows when that was. The list is made
@@ -40,7 +42,10 @@ MIN_DROP = 5                # % below the lowest price seen before today, to cou
 MIN_STORE_DISCOUNT = 15     # % off the store's own old price, for the store-discount part
 BIG_SAVING = 1000           # EGP: a phone or TV 1,000 pounds cheaper is a deal to a shopper even at 8% off
 BIG_SAVING_PCT = 8
-UNPROVEN_MAX = 50           # % off a store's "before" price that our own history must back (100,000 -> 29,999)
+UNPROVEN_MAX = 20           # % off a store's "before" price that our own history must back (reviewer 2026-12-06:
+                            # 50 let 375 of 528 store cards through with up to -49% from a "before" we never saw, e.g.
+                            # a phone at 25,595 "instead of" 50,000; a shopper who opens the store and sees no such
+                            # price stops trusting the page)
 CHECK = 800                 # candidates opened per run (each one is a store page, read with no LLM call: ~1 s each)
 BATCH = 25                  # opened together (agent.checked_only checks at most VERIFY_MAX pages per call)
 PER_STORE_BATCH = 4         # pages of one store in a batch (2 open at a time per site): each one gets its full time
@@ -124,7 +129,7 @@ def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
 def _store_deal(price: float, old: float, judged: dict | None) -> bool:
     """A store's own discount worth listing: 15% off, or 8% off when that is 1,000 pounds or more (big-ticket things
     rarely go 15% off, and 1,500 pounds off a phone draws shoppers). Never one our history calls fake, and a very big
-    one (over 50%: "100,000 -> 29,999") only when our own history saw the page ask about that "before" price."""
+    one (over UNPROVEN_MAX: "50,000 -> 25,595") only when our own history saw the page ask about that "before" price."""
     off = round((old - price) / old * 100)
     if judged and judged["kind"] == "fake":
         return False
@@ -387,9 +392,19 @@ def current() -> dict:
     return {**got, "deals": shopper_order(one_per_product(rows))}
 
 
+def proven(d: dict) -> bool:
+    """We measured this deal ourselves: a drop below the lowest price we saw in 30 days, or a store discount our history
+    calls real (cheaper than any price of 30 days) or whose "before" price we saw the page really ask. Only these get
+    the big "-N%" badge and a crossed-out price; the rest are the store's own claim and say so."""
+    if d.get("kind") == "drop" or d.get("real"):
+        return True
+    seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
+    return bool(seen) and max(seen) >= (d.get("was") or 0) * 0.9
+
+
 def _believable(d: dict) -> bool:
     """A listed deal still passes today's rule (a list made before it is filtered too): a store's "before" price
-    over 50% above today's must be one our history saw the page ask."""
+    more than UNPROVEN_MAX% above today's must be one our history saw the page ask."""
     if d.get("kind") != "store" or (d.get("pct") or 0) <= UNPROVEN_MAX:
         return True
     seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]

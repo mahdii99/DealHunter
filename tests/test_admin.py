@@ -3,8 +3,8 @@ import asyncio
 import os
 import time
 
-import pytest
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app import accounts, admin, affiliate, db, llm, main
@@ -251,3 +251,44 @@ def test_admin_shows_when_each_scheduled_job_last_ran_and_which_are_late(monkeyp
     assert jobs["deals"]["late"] and jobs["deals"]["last"] == now - 20 * 3600 and jobs["pages"]["late"]
     c = _admin(monkeypatch)
     assert {j["job"] for j in c.get("/api/admin/stats").json()["jobs"]} == {"prices", "deals", "pages"}
+
+
+def test_the_server_clock_runs_the_overdue_job_first_and_leaves_running_ones(monkeypatch):
+    """GitHub's scheduled jobs ran hours late (live 2026-12-08: "every 2 hours" ran 2-3 times a day): the server
+    runs whatever is overdue itself, the price list first, never one started lately by GitHub or by itself."""
+    import time
+
+    from app import main
+    now = time.time()
+    monkeypatch.setattr(main, "_JOB_STARTED", {})
+    fresh = {"prices": now - 3600, "deals": now - 3600, "pages": now - 3600, "watches": None}
+    assert main.clock_due(fresh, now) == []  # nobody follows a price: no followed-price check
+    late = {"prices": now - 20 * 3600, "deals": now - 7 * 3600, "pages": now - 3 * 3600, "watches": now - 7 * 3600}
+    assert main.clock_due(late, now) == ["prices", "deals", "pages", "watches"]
+    main._started("prices")  # GitHub's run is reading the stores right now
+    assert main.clock_due(late, time.time())[0] == "deals"
+
+
+def test_the_clock_runs_only_on_the_live_server(monkeypatch):
+    from app import main
+    for env, want in (({}, False), ({"RENDER": "true"}, True), ({"RENDER": "true", "CLOCK": "0"}, False),
+                      ({"CLOCK": "1"}, True)):
+        monkeypatch.delenv("RENDER", raising=False)
+        monkeypatch.delenv("CLOCK", raising=False)
+        for k, v in env.items():
+            monkeypatch.setenv(k, v)
+        assert main.clock_wanted() is want, env
+
+
+def test_one_clock_round_runs_the_overdue_job(monkeypatch):
+    import asyncio
+
+    from app import main
+    ran = []
+
+    async def job():
+        ran.append("pages")
+    monkeypatch.setattr(main, "_JOB_STARTED", {})
+    monkeypatch.setattr(main, "_CLOCK_JOBS", {**main._CLOCK_JOBS, "prices": job, "pages": job})
+    monkeypatch.setattr(main, "clock_due", lambda runs, now=None: ["pages"])
+    assert asyncio.run(main._clock_round()) == "pages" and ran == ["pages"] and main._CLOCK["last_job"] == "pages"
