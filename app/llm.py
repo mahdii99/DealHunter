@@ -754,6 +754,11 @@ def _duration(text: str | None) -> float | None:
     return sum(float(n) * {"ms": 0.001, "s": 1, "m": 60, "h": 3600}[u] for n, u in parts)
 
 
+# Answers that weren't JSON, per (day, model, step): the reply's tokens still count on the free limits, and a model
+# that answers one step this way keeps doing it (live 2026-12-08: gpt-oss-20b on every plan, ~8K tokens each time).
+# After BAD_REPLIES of them it goes last for that step for the rest of the day.
+_BAD: dict[tuple[str, str, str], int] = {}
+BAD_REPLIES = 2
 _MINUTE_LEFT: dict[str, tuple[int, float]] = {}  # model -> (tokens left this minute, when the minute renews)
 CHARS_PER_TOKEN = 2.7  # our prompts (English instructions + Arabic chat): a plan of ~19K characters was ~7K tokens
 ANSWER_TOKENS = 800    # what an answer (and a gpt-oss model's thinking) adds to the prompt
@@ -1153,7 +1158,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         need = need_tokens(prompt)
 
         def resting(a) -> bool:
-            return _COOLDOWN.get(a[1], 0) > now or minute_short(a[1], need, now) > 0
+            return (_COOLDOWN.get(a[1], 0) > now or minute_short(a[1], need, now) > 0
+                    or _BAD.get((quota_day(a[1]), a[1], step), 0) >= BAD_REPLIES)
 
         def tier(a) -> int:
             """Bulk work (reading pages, light steps): the fast providers' smaller models (the biggest daily
@@ -1315,6 +1321,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         try:
                             data = _json(_text(provider, r))
                         except (KeyError, IndexError, ValueError, TypeError):  # TypeError: no text in the reply (cut off)
+                            _BAD[(quota_day(model), model, step)] = _BAD.get((quota_day(model), model, step), 0) + 1
                             errors.append(f"{model}: bad reply")
                             _failed(step, model, "bad reply")
                             _fail(provider, model, "bad reply")

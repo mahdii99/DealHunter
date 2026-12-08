@@ -3079,8 +3079,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             follow_ups = _strs(verdict.get("suggestions"), 4, 60)
             if isinstance(verdict.get("typical_price"), (int, float)) and verdict["typical_price"] > 0:
                 typical = float(verdict["typical_price"])
-            best = verdict.get("best_deal_id")
-            if isinstance(best, int) and 0 <= best < len(fresh):
+            best = _index(verdict.get("best_deal_id"))
+            if best is not None and 0 <= best < len(fresh):
                 fresh[best].best_deal = True
             # alternatives only when nothing at all fits (not when earlier offers already do)
             alternatives = not verdict.get("matches") and not picks and not known
@@ -3091,8 +3091,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                                                 if alternatives else None) or []
             now, fits, ranked_before = time.time(), {}, len(picks)
             for place, m in enumerate(chosen):
-                i = m.get("id") if isinstance(m, dict) else None
-                if isinstance(i, int) and 0 <= i < len(fresh):
+                i = _index(m.get("id") if isinstance(m, dict) else m)
+                if i is not None and 0 <= i < len(fresh):
                     p = fresh[i]
                     if fit_first and not alternatives:  # the judge's order: best fit for this shopper first
                         p.fit_rank = ranked_before + place
@@ -3150,6 +3150,20 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         # those offers stay, marked to check, never as the best deal
         picks = _named_product_offers(pool, plan, raw)
     return pool, picks, summary, typical, follow_ups
+
+
+def _index(v) -> int | None:
+    """A candidate's id as the judge wrote it: 3, 3.0, "3" or "#3" (smaller models write ids as text: live
+    2026-12-08 an air conditioner search judged by a Cloudflare model kept nothing of 60 checked offers)."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    if isinstance(v, str) and (m := re.fullmatch(r"\s*#?\s*(\d{1,4})\s*", v)):
+        return int(m.group(1))
+    return None
 
 
 # the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
