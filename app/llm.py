@@ -114,6 +114,31 @@ def _failed(step: str, model: str, why: str) -> None:
     fails[key] = fails.get(key, 0) + 1
 
 
+def _fail(provider: str, model: str, why: str) -> None:
+    """A request to this model that brought no answer (timeout, 429, 503, bad reply...), counted per day for the
+    owner's /admin page and saved with the day's calls: a model that fails every time (Gemma timing out all day,
+    live 2026-12-07) must not look "working" just because its daily count is 0."""
+    day = quota_day(model)
+    _load_day(day)
+    if provider:
+        _PROVIDER[model] = provider
+    why = why[:18]
+    for book in (_FAILS, _FAILS_UNSAVED):
+        got = book.setdefault((day, model), {})
+        got[why] = got.get(why, 0) + 1
+    if len(_FAILS) > 500:
+        _FAILS.clear()
+    if PERSIST and time.time() - _last_flush[0] >= FLUSH_EVERY:
+        _last_flush[0] = time.time()
+        threading.Thread(target=flush_usage, daemon=True).start()
+
+
+def fails_today(model: str) -> dict[str, int]:
+    """{why: n} of today's failed requests to this model."""
+    _load_day(quota_day(model))
+    return dict(_FAILS.get((quota_day(model), model)) or {})
+
+
 def _count(provider: str, r: httpx.Response, step: str, model: str = "") -> None:
     try:
         data = r.json()
@@ -144,6 +169,8 @@ def available() -> bool:
 # Gemma (open models, free on the same Gemini key): ~14,400 requests a day each, against 20-500 for the Gemini
 # models (free limits as of 2026-11). Slower and weaker than Gemini Flash, so they read pages and titles; planning
 # and judging keep using the strong models. They don't take JSON mode or a thinking setting.
+GEMMA_BACKGROUND_TIMEOUT = 30  # seconds a Gemma answer may take in background work (no one waits; a page read
+                               # takes it ~19 s even without thinking, live 2026-12-08, against 10 s for shoppers)
 GEMMA_MIN_SIZE = 12  # billions of parameters: the small Gemma models get product names and prices wrong
 
 # lite first: it answers in ~3s; the full flash model often times out on the free tier (mahdy's check, 2026-11-10)
@@ -239,11 +266,19 @@ DAILY_LIMITS = [
     ("groq", "llama-3.1-8b", 14400), ("groq", "", 1000),
     ("openrouter", "*", 50),
 ]
+# Free tokens per day: Groq's real daily cap (200K a model on its free plan, console.groq.com/docs/rate-limits,
+# 2026-12-08). A search spends ~16,600 tokens, so a Groq model carries ~12 searches a day: far fewer than its 1,000
+# requests suggest (the /admin page showed "10 of 1,000 used" while the day's tokens were nearly gone).
+DAILY_TOKENS = [("groq", "llama-3.1-8b", 500_000), ("groq", "", 200_000)]
+FAILING_AFTER = 3  # failed requests today, with no answer at all, after which /admin says "trying and failing"
 BACKGROUND_SHARE = float(os.getenv("LLM_BACKGROUND_SHARE", "0.4"))  # the rest of each daily quota is kept for shoppers
 PERSIST = True        # save the day's counts in the database (off in tests)
 FLUSH_EVERY = 30      # seconds between saves
 _DAY: dict[tuple[str, str, str], list[int]] = {}    # (day, model, step) -> [calls, tokens], today's (and the db's)
 _UNSAVED: dict[tuple[str, str, str], list[int]] = {}
+_FAILS: dict[tuple[str, str], dict[str, int]] = {}  # (day, model) -> {why: failed requests}, saved as step "!why"
+_FAILS_UNSAVED: dict[tuple[str, str], dict[str, int]] = {}
+FAIL_STEP = "!"
 _PROVIDER: dict[str, str] = {}  # model -> provider, for the limits and /admin
 _loaded_days: set[str] = set()
 _last_flush = [0.0]
@@ -262,6 +297,12 @@ def _limit_entry(provider: str, model: str) -> tuple[str, str, int] | None:
         if prov == provider and (part == "*" or part in name):
             return prov, part, rpd
     return None
+
+
+def daily_tokens(provider: str, model: str) -> int | None:
+    """Free tokens a day of this model, or None when not known (or none)."""
+    name = model.lower()
+    return next((n for prov, part, n in DAILY_TOKENS if prov == provider and part in name), None)
 
 
 def daily_limit(provider: str, model: str) -> tuple[str, int] | None:
@@ -294,6 +335,13 @@ def _load_day_now(day: str) -> None:
     try:
         from . import db
         for row in db.llm_usage_day(day):
+            if row["step"].startswith(FAIL_STEP):  # failed requests, not calls of the quota
+                got = _FAILS.setdefault((day, row["model"]), {})
+                why = row["step"][len(FAIL_STEP):]
+                got[why] = got.get(why, 0) + row["calls"]
+                if row.get("provider"):
+                    _PROVIDER.setdefault(row["model"], row["provider"])
+                continue
             key = (day, row["model"], row["step"])
             got = _DAY.setdefault(key, [0, 0])
             got[0] += row["calls"]
@@ -361,16 +409,23 @@ def _tally(provider: str, model: str, step: str, tokens: int) -> None:
 
 def flush_usage() -> None:
     """Adds the calls counted since the last save to the database."""
-    if not PERSIST or not _UNSAVED:
+    if not PERSIST or not (_UNSAVED or _FAILS_UNSAVED):
         return
     rows = [(d, m, s, _PROVIDER.get(m, ""), v[0], v[1]) for (d, m, s), v in list(_UNSAVED.items())]
+    rows += [(d, m, FAIL_STEP + why, _PROVIDER.get(m, ""), n, 0)
+             for (d, m), got in list(_FAILS_UNSAVED.items()) for why, n in got.items()]
     _UNSAVED.clear()
+    _FAILS_UNSAVED.clear()
     try:
         from . import db
         db.add_llm_usage(rows)
     except Exception as e:  # kept in memory: counted again on the next save
         log.warning("llm usage: could not save: %s", e)
         for d, m, s, _, c, t in rows:
+            if s.startswith(FAIL_STEP):
+                f = _FAILS_UNSAVED.setdefault((d, m), {})
+                f[s[len(FAIL_STEP):]] = f.get(s[len(FAIL_STEP):], 0) + c
+                continue
             got = _UNSAVED.setdefault((d, m, s), [0, 0])
             got[0] += c
             got[1] += t
@@ -439,6 +494,7 @@ def quota_report() -> list[dict]:
             if listed and part and part != "other models" and not any(part in x.lower() for x in listed[1]):
                 row["not_offered"] = True  # the provider's model list has no such model any more
         row["busy_today"], row["slow_today"] = m["busy"], m["slow"]
+        _usage_of_row(row)
         row["resets_at"] = _daily_quota_reset(row["name"].startswith("@cf/"))
         row["source"] = "ours"
         got = _REPORTED.get(row["name"])
@@ -457,6 +513,39 @@ def quota_report() -> list[dict]:
             row["resting_until"] = None
     return sorted(rows.values(), key=lambda r: (not r.get("out_until"), r["limit"] is None,
                                                 -(r["used"] / r["limit"] if r["limit"] else 0), -r["used"], r["name"]))
+
+
+def _row_models(row: dict) -> set[str]:
+    """The models a quota_report row covers: itself, or ("gemini gemma", "openrouter:*") every model of that kind."""
+    name, provider = row["name"], row["provider"]
+    if not (name.endswith(":*") or name.startswith(provider + " ")):
+        return {name}
+    part = "" if name.endswith(":*") or name.endswith(" other models") else name.split(" ", 1)[1]
+    known = set(_PROVIDER) | {m for _, m in _FAILS} | {m for _, m, _ in _DAY}
+    out = {m for m in known if _PROVIDER.get(m) == provider and part in m.lower()}
+    if name.endswith(" other models"):  # "groq other models": the provider's models no other row of it covers
+        out = {m for m in out if _limit_entry(provider, m) == (provider, "", row.get("limit"))}
+    return out
+
+
+def _usage_of_row(row: dict) -> None:
+    """Adds today's answered requests, failed requests (and why) and tokens of a quota_report row's models."""
+    ok = tokens = 0
+    fails: dict[str, int] = {}
+    for m in _row_models(row):
+        day = quota_day(m)
+        for (d, model, _), (c, t) in _DAY.items():
+            if d == day and model == m:
+                ok += c
+                tokens += t
+        for why, n in (_FAILS.get((day, m)) or {}).items():
+            fails[why] = fails.get(why, 0) + n
+    row["ok_today"], row["tokens_today"] = ok, tokens
+    row["fails_today"], row["fail_why"] = sum(fails.values()), dict(sorted(fails.items(), key=lambda x: -x[1])[:3])
+    row["token_limit"] = daily_tokens(row["provider"], row["name"])
+    row["tokens_left"] = None if row["token_limit"] is None else max(0, row["token_limit"] - tokens)
+    # asked again and again today and never answered: not "working", whatever its daily count says
+    row["failing"] = row["fails_today"] >= FAILING_AFTER and ok == 0
 
 
 def _daily_quota_reset(utc_midnight: bool = False) -> float:
@@ -780,19 +869,38 @@ def _gone(model: str) -> bool:
     return _COOLDOWN.get(model, 0) > time.time() + 2 * 86400
 
 
+# How each model is told not to "think" before it answers (thinking makes a page read take 20-40 s, so it timed out
+# every time, live 2026-12-07: gemma-4-31b-it 40 s with 600 thought tokens, gemini-flash-lite-latest = 3.5 flash-lite
+# refuses thinkingBudget with a 400 and then thought by default). Gemini 2.5 takes a budget, Gemini 3 and Gemma 4 a
+# level; Gemma 3 neither. The first setting a model accepts is remembered.
+_THINK_GEMINI = ({"thinkingBudget": 0}, {"thinkingLevel": "minimal"}, None)
+_THINK_GEMMA = ({"thinkingLevel": "minimal"}, None)
+_THINKING: dict[str, int] = {}  # model -> the setting (index) it accepted
+
+
+def _gemma_version(model: str) -> int:
+    m = re.match(r"gemma-(\d+)", model.lower())
+    return int(m.group(1)) if m else 0
+
+
 async def _gemini(client: httpx.AsyncClient, model: str, prompt: str) -> httpx.Response:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     headers = {"x-goog-api-key": os.environ["GEMINI_API_KEY"]}
-    if gemma(model):  # no JSON mode and no thinking setting for Gemma: the prompt asks for JSON
-        body = {"contents": [{"parts": [{"text": prompt + "\nReply with JSON only."}]}],
-                "generationConfig": {"temperature": _TEMPERATURE.get()}}
-        return await client.post(url, headers=headers, json=body)
-    config = {"responseMimeType": "application/json", "temperature": _TEMPERATURE.get(),
-              "thinkingConfig": {"thinkingBudget": 0}}  # no "thinking": much faster, enough for this task
-    r = await client.post(url, headers=headers, json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": config})
-    if r.status_code == 400:  # e.g. a model that can't turn thinking off: retry with defaults
-        config.pop("thinkingConfig")
-        r = await client.post(url, headers=headers, json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": config})
+    if gemma(model):  # no JSON mode for Gemma: the prompt asks for JSON
+        text, base = prompt + "\nReply with JSON only.", {"temperature": _TEMPERATURE.get()}
+        options = _THINK_GEMMA if _gemma_version(model) >= 4 else (None,)
+    else:
+        text, base = prompt, {"responseMimeType": "application/json", "temperature": _TEMPERATURE.get()}
+        options = _THINK_GEMINI
+    first = min(_THINKING.get(model, 0), len(options) - 1)
+    for i in range(first, len(options)):
+        config = dict(base, **({"thinkingConfig": options[i]} if options[i] else {}))
+        r = await client.post(url, headers=headers, json={"contents": [{"parts": [{"text": text}]}],
+                                                          "generationConfig": config})
+        if r.status_code != 400 or i == len(options) - 1:
+            if r.status_code != 400:
+                _THINKING[model] = i
+            return r
     return r
 
 
@@ -933,10 +1041,10 @@ async def ask_json(prompt: str, timeout: float = 10, prefer: str | None = None, 
 async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int, budget: float | None, step: str,
                     on_text) -> dict:
     errors, start = [], time.monotonic()
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    behind = _BACKGROUND.get()
+    async with httpx.AsyncClient(timeout=max(timeout, GEMMA_BACKGROUND_TIMEOUT) if behind else timeout) as client:
         # a model whose free daily requests are used up (or, for background work, all but the shoppers' share) is
         # not asked: a 429 would only cost time, and background work must leave the rest of the day to shoppers
-        behind = _BACKGROUND.get()
         attempts = [a for a in await _attempts(client) if not over_budget(a[0], a[1], behind)]
         if not attempts:
             _failed(step, "every model", "daily budget used")
@@ -1047,7 +1155,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 if leader[0] in (None, model):
                     leader[0] = model
                     on_text(text)
-            limit = max(1.0, min(timeout, left_now()))
+            own = GEMMA_BACKGROUND_TIMEOUT if behind and gemma(model) else timeout  # nobody waits: let Gemma finish
+            limit = max(1.0, min(max(timeout, own), left_now()))
             t = time.monotonic()
             try:
                 r = await asyncio.wait_for(call(client, model, prompt, typed) if on_text and provider != "gemini"
@@ -1091,6 +1200,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                             leader[0] = None
                         errors.append(f"{model}: {type(err).__name__}")
                         _failed(step, model, type(err).__name__)
+                        _fail(provider, model, type(err).__name__)
                         timed_out = isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException))
                         log.warning("LLM %s failed after %.1fs: %s", model, took, type(err).__name__)
                         _rest(model, slow=timed_out and limit >= timeout - 0.5)
@@ -1105,6 +1215,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         except (KeyError, IndexError, ValueError, TypeError):  # TypeError: no text in the reply (cut off)
                             errors.append(f"{model}: bad reply")
                             _failed(step, model, "bad reply")
+                            _fail(provider, model, "bad reply")
                             exhausted, last_launch = False, -1e9
                             continue
                         if not isinstance(data, dict):  # e.g. a bare list: callers expect an object
@@ -1117,6 +1228,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         return data
                     errors.append(f"{model}: {r.status_code}")
                     _failed(step, model, str(r.status_code))
+                    _fail(provider, model, str(r.status_code))
                     log.warning("LLM %s said: %s", model, r.text[:200].replace("\n", " "))
                     if r.status_code in RETRY_STATUS or r.status_code in (401, 402, 403, 404, 410):  # busy/quota/not allowed/gone
                         _note_reported(provider, model, r)
@@ -1131,6 +1243,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 _failed(step, model, "out of time")
                 if time.monotonic() - since >= hedge:  # it was slow too: let the others go first next time
                     _missed(model, "slow")
+                    if not answered:  # beaten by a faster model is no failure; no answer in the whole time is
+                        _fail(_PROVIDER.get(model, ""), model, "out of time")
                     if not answered:  # (a model only beaten by a faster one is not put to rest: it wasn't failing)
                         _rest(model)
             if running:

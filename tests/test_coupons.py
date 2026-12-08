@@ -195,3 +195,20 @@ def test_coupons_page_hides_old_message_titles_and_marks_bank_codes():
     assert [c["code"] for c in coupons.current()] == ["NBE10"]
     html = TestClient(main.app).get("/coupons").text
     assert "is saved to your account" not in html and "الكود ده لكروت البنك الأهلي بس" in html
+
+
+def test_the_same_code_from_two_sources_is_shown_once_and_small_print_is_no_offer():
+    # live 2026-12-07: AAIB25 listed twice (store site + product pages), a cairovolt row titled with the page footer
+    later = time.time() + 3600
+    db.replace_feed_coupons("EG", "site:amazon.eg", [
+        {"store": "amazon.eg", "code": "AAIB25", "title": "25% off with AAIB cards", "link": "https://www.amazon.eg/",
+         "expires_at": later}])
+    db.replace_feed_coupons("EG", "page:amazon.eg", [
+        {"store": "www.amazon.eg", "code": "aaib25", "title": "25% off with AAIB cards", "link": "https://www.amazon.eg/",
+         "expires_at": later}])
+    db.replace_feed_coupons("EG", "site:cairovolt.com", [
+        {"store": "cairovolt.com", "code": "VOLT10", "title": "راجع الشروط والأحكام قبل استخدام كود الخصم",
+         "link": "https://cairovolt.com/", "expires_at": later}])
+    assert [c["code"].upper() for c in coupons.current()] == ["AAIB25"]
+    page = "<footer>راجع الشروط والأحكام لكل خصم. كود: VOLT10</footer>"
+    assert coupons.codes_on_page(page, "https://cairovolt.com/") == []

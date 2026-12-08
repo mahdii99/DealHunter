@@ -801,6 +801,23 @@ def catalog_since(market: str, since: float) -> list[dict]:
     return [dict(zip(_CATALOG_COLS, r)) for r in rows]
 
 
+def job_beats() -> dict[str, dict]:
+    """{cron endpoint: {"start": last start, "ok": last good finish, "failed": last failed finish}}: the heartbeat
+    each scheduled job leaves when GitHub actually runs it (main.py's middleware), so a dead schedule can't hide
+    behind data a visitor's page refreshed."""
+    out: dict[str, dict] = {}
+    for action, detail, at in _db.run("SELECT action, detail, MAX(at) FROM events WHERE kind = 'job' "
+                                      "GROUP BY action, detail"):
+        out.setdefault(action, {"start": None, "ok": None, "failed": None})[detail] = at
+    return out
+
+
+def count_searches(since: float) -> int:
+    """Chat searches since then that weren't answered from the price database (they used the web search)."""
+    return _db.run("SELECT COUNT(*) FROM events WHERE kind = 'turn' AND action = 'search' AND at > ? "
+                   "AND (cached IS NULL OR cached = 0)", (since,))[0][0]
+
+
 def last_job_runs(market: str) -> dict[str, float | None]:
     """When each scheduled job last left its mark (the owner's /admin page: GitHub runs many scheduled jobs hours late
     or not at all, live 2026-11-30..12-02). Read from what the jobs saved, so it survives a server restart."""
@@ -980,10 +997,21 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
     devices = _rows("SELECT action, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND at > ? "
                     "GROUP BY action", (since,), "device people")
     recent = _rows("SELECT at, kind, client, member, detail, request, store, title, price, action, results, cached "
-                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm') AND at > ? ORDER BY at DESC LIMIT 80", (since,),
+                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm', 'job') AND at > ? ORDER BY at DESC LIMIT 80",
+                   (since,),
                    "at kind client member detail request store title price action results cached")
     for r in recent:
         r["client"] = r["client"][:6]  # enough to tell visitors apart on the page
+    # people = anyone who did anything (opened the page, chatted, opened a store link): the page's own "visit" is
+    # sent by the browser and an ad blocker or a script skips it, so "visitors" alone read fewer than chatters
+    acts = "('visit', 'turn', 'click', 'follow', 'save', 'share')"
+    people = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND at > ?", (since,))[0][0]
+    no_visit = _db.run("SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'turn' AND at > ? AND client NOT IN "
+                       "(SELECT client FROM events WHERE kind = 'visit' AND at > ?)", (since, since))[0][0]
+    # where store links were opened: the chat's results (?q=), /deals (src=deals) or the product pages (src=p)
+    click_sources = _rows("SELECT CASE WHEN request IN ('deals', 'p') THEN request ELSE 'chat' END AS src, COUNT(*), "
+                          f"COUNT(DISTINCT client) {click} GROUP BY src ORDER BY 2 DESC", (since,), "source n people")
+    first_at = _db.run(f"SELECT MIN(at) FROM events WHERE kind IN {acts}")[0][0]
     accounts = {
         "users": _db.run("SELECT COUNT(*) FROM users")[0][0],
         "new_users": _db.run("SELECT COUNT(*) FROM users WHERE created_at > ?", (since,))[0][0],
@@ -1024,6 +1052,7 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
             "products": products, "ranks": ranks, "sources": sources, "devices": devices, "recent": recent,
             "accounts": accounts, "feedback": feedback, "reports": reports,
             "problems": problems, "problem_log": problem_log,
+            "people": people, "chat_without_visit": no_visit, "click_sources": click_sources, "first_at": first_at,
             "llm": {"steps": llm_steps, "by_action": llm_by_action, "daily": llm_daily, "models": llm_models},
             "blocked_sites": _db.run("SELECT COUNT(*) FROM blocked_sites WHERE blocked = 1")[0][0]}
 

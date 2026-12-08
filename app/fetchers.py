@@ -128,7 +128,7 @@ async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[st
         return {}
     from . import websearch
     for _ in range(0, len(urls), 5):  # 5 pages = 1 credit, counted with the searches on /admin
-        websearch._count("tavily", "tavily_extract")
+        websearch._count("tavily", "tavily_extract", 1)
     r = await client.post("https://api.tavily.com/extract", timeout=15,
                           headers={"Authorization": f"Bearer {key}"},
                           json={"urls": urls, "extract_depth": "basic", "format": "markdown"})
@@ -143,7 +143,7 @@ async def _exa_contents(client: httpx.AsyncClient, urls: list[str]) -> dict[str,
     if not key or not urls:
         return {}
     from . import websearch
-    websearch._count("exa", "exa_contents")
+    websearch._count("exa", "exa_contents", 1)
     # crawled now, not Exa's stored copy: a price from an old copy may differ from the store page
     r = await client.post("https://api.exa.ai/contents", timeout=15, headers={"x-api-key": key},
                           json={"urls": urls, "text": {"maxCharacters": MAX_TEXT_CHARS}, "livecrawl": "always"})
@@ -160,7 +160,7 @@ async def _firecrawl_scrape(client: httpx.AsyncClient, urls: list[str]) -> dict[
     from . import websearch
 
     async def one(u):
-        websearch._count("firecrawl", "firecrawl_scrape")  # 1 credit a page
+        websearch._count("firecrawl", "firecrawl_scrape", 1)  # 1 credit a page
         r = await client.post("https://api.firecrawl.dev/v2/scrape", timeout=15,
                               headers={"Authorization": f"Bearer {key}"},
                               json={"url": u, "formats": ["markdown"], "maxAge": 0})  # fresh, not a stored copy

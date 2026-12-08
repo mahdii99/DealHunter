@@ -310,7 +310,9 @@ def test_search_services_own_usage_wins_and_used_up_survives_a_restart(monkeypat
     websearch._QUOTA_OUT.clear(); websearch._REST.clear()  # the server restarts
     rows = {r["name"]: r for r in websearch.quota_report(live)}
     assert rows["tavily"]["used"] == 997 and rows["tavily"]["left"] == 3 and rows["tavily"]["source"] == "provider"
-    assert rows["firecrawl"]["left"] == 150 and rows["firecrawl"]["limit"] == 500 and rows["firecrawl"]["used"] == 350
+    # Firecrawl in its own unit (credits: a search is 2, a page read 1), not halved into "searches"
+    assert rows["firecrawl"]["left"] == 300 and rows["firecrawl"]["limit"] == 1000 and rows["firecrawl"]["used"] == 700
+    assert rows["firecrawl"]["unit"] == "credits" and rows["firecrawl"]["search_cost"] == 2
     assert rows["exa"]["source"] == "ours" and rows["exa"]["left"] == 0 and rows["exa"]["quota_out_until"]
     assert websearch._REST["exa"] > time.time()   # skipped by searches too
     db.close()
