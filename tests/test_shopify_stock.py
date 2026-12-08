@@ -61,3 +61,39 @@ def test_the_option_at_our_price_is_the_one_checked():
     assert [(p.price, p.in_stock) for p in got] == [(9000.0, True), (10900.0, True)]
     assert shopify.parse_product_js("<html>", URL, "x") == []
     assert shopify.product_data_url(URL + "/") == URL + ".js"
+
+
+def _count(monkeypatch, data, url, page=PAGE):
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        if request.url.path.endswith(".js"):
+            return httpx.Response(200, text=data)
+        return httpx.Response(200, text=page, headers={"content-type": "text/html"})
+    real = httpx.AsyncClient
+    monkeypatch.setattr(agent.httpx, "AsyncClient", lambda *a, **k: real(transport=httpx.MockTransport(handler)))
+    agent.new_search()
+    got = asyncio.run(agent.checked_only([Product("Shop", "Anker SoundCore C30I", 2580, url)], patient=True,
+                                         use_llm=False))
+    return got, asked
+
+
+def test_a_known_shopify_shop_is_checked_with_its_small_data_not_its_huge_page(monkeypatch):
+    """Source Beauty's product page is ~970 KB: on the free server 98 of 106 of its deals went unchecked in a run
+    (live 2026-12-08). A shop known to run on Shopify is checked with its ".js" data alone."""
+    data = json.dumps({"title": "Anker SoundCore C30I", "featured_image": "//cdn.shopify.com/a.jpg", "variants": [
+        {"title": "White", "price": 249900, "compare_at_price": 300000, "available": True}]})
+    (shown, unchecked, gone), asked = _count(monkeypatch, data, URL)
+    assert asked == ["/products/anker-soundcore-c30i.js"]  # the page itself never opened
+    assert [(p.price, p.old_price) for p in shown] == [(2499.0, 3000.0)]  # the shop's own data: its new price taken
+    assert shown[0].image == "https://cdn.shopify.com/a.jpg"
+
+
+def test_a_new_shopify_shop_is_learned_from_its_page(monkeypatch):
+    url = "https://newshop.example/products/anker-soundcore-c30i"
+    monkeypatch.setattr(shopify, "_HOSTS", set(shopify._HOSTS))
+    assert not shopify.known(url)
+    (shown, _, _), asked = _count(monkeypatch, _data(("White", 258000, True)), url)
+    assert "/products/anker-soundcore-c30i" in asked and shown  # page first, then its live data
+    assert shopify.known(url) and not shopify.known("https://newshop.example/collections/all")
