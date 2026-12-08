@@ -891,7 +891,7 @@ def _preview(offers: list[Product], plan: dict, raw: str, options: str, note: st
         return False
     return _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts),
                      "request": plan.get("request") or raw, "understood": plan.get("understood", ""),
-                     "summary": _honest_summary("", firsts), "note": note}, grow=grow)
+                     "summary": _honest_summary("", firsts, pending=True), "note": note}, grow=grow)
 
 
 class Shown:
@@ -3017,6 +3017,10 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     return pool, picks, summary, typical, follow_ups
 
 
+# the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
+REVIEW_FAILED = ("الموديلات الذكية مشغولة دلوقتي فمقدرناش نراجع العروض اللي لقيناها ونتأكد إنها مناسبة لطلبك، "
+                 "ده مش معناه إن مفيش. جرب تاني كمان دقيقة.")
+OLDER_NOTE = "ودي نتيجة نفس الطلب من بحث سابق، والأسعار اتأكدنا منها تاني دلوقتي من صفحة كل متجر."
 NAMED_ONLY_NOTE = "اسمه ومقاسه مطابقين لطلبك بس ماقدرناش نأكد كل التفاصيل، اتأكد منه في صفحة المتجر"
 
 
@@ -3112,7 +3116,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                plan)
         SHELF_SHOWN.set(None)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
-                  "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
+                  "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts, pending=True),
                   "note": "دي أول اختيارات في ميزانيتك من صفحات الأسعار بتاعتنا (أسعارها اتشيّكت النهارده)، ولسه بدور في باقي المتاجر..."})
         SHELF_SHOWN.set([p.to_dict() for p in firsts])
     else:
@@ -3219,9 +3223,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         products = [p for p in _dedupe(products) if _vid(p) not in early_ids]
     else:
         products = _dedupe(stocked + products)
+    review: dict = {}  # review["failed"]: no model could judge these offers now
     try:
         pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
-                                                                 vkey, known=pre["picks"] if pre else None)
+                                                                 vkey, known=pre["picks"] if pre else None, info=review)
         early = await first if first and pre else None
     except BaseException:
         for task in (first, fast, noon_task, shelf_ranked):
@@ -3416,6 +3421,11 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         summary = (f"مالقيناش عرض مناسب لطلبك في ميزانيتك ({_budget_text(minp, maxp)}) واتأكدنا من سعره وتوفره من "
                    "صفحة المتجر دلوقتي." + (" اللي لقيناه من النوع ده سعره فوق ميزانيتك، ومكتوب تحت."
                                              if over else "") + (f" {summary}" if summary else ""))
+    review_failed = bool(review.get("failed")) and not picks
+    if review_failed and (minp is not None or maxp is not None):  # (what the price alone settles is said first)
+        summary = f"{summary} {REVIEW_FAILED}".strip()
+    elif review_failed:  # not "0 fit": we couldn't look at them (main shows an earlier answer to it, if any)
+        summary = REVIEW_FAILED
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
@@ -3447,6 +3457,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "options": options,
         "max_price": maxp, "min_price": minp,
         "summary": summary,
+        "review_failed": review_failed,
         "over_budget": over[:4],  # left out after their page showed a price over the budget (named on the page)
         "suggestions": follow_ups,
         "candidates_checked": pool_size,
@@ -4169,7 +4180,7 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
     return [p for p in picks if p.verified], unchecked, gone
 
 
-def _honest_summary(summary: str, picks: list[Product]) -> str:
+def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
     the answer says so first, and the alternatives are named as alternatives."""
@@ -4183,6 +4194,12 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
     exact = [p for p in picks if not p.alternative]
     what = ("للسعة اللي طلبتها" if any(p.other_size for p in picks) else "للموديل ده"
             if any(p.other_model for p in picks) else "للي طلبته بالظبط")
+    if not exact and pending:  # a preview while the search goes on: no verdict yet (live 2026-12-07: "0 تطابق" at
+        # 4 offers, then 10 matches in the answer)
+        best = min(picks, key=_paid)
+        looked = {"للسعة اللي طلبتها": "السعة اللي طلبتها", "للموديل ده": "الموديل ده"}.get(what, "اللي طلبته بالظبط")
+        return (f"لسه بنراجع باقي المتاجر وبندوّر على {looked}. لحد دلوقتي دي أقرب "
+                f"بدائل لقيناها ومتعلم على كل واحدة إنها بديل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
     if not exact:
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
@@ -4198,7 +4215,7 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
 
 
 # the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
-_LEAD = re.compile(r"^(?:مفيش تطابق مؤكد .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
+_LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
                    r"|أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?\.(?=\s|$)"
                    r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
@@ -4257,7 +4274,8 @@ def match_cards(d: dict) -> dict:
         names = {f.name for f in fields(Product)}
         picks = [Product(**{k: v for k, v in r.items() if k in names}) for r in results
                  if isinstance(r.get("price"), (int, float))]
-        summary = f"{_honest_summary('', picks)} {summary[m.end():]}".strip()
+        pending = summary.startswith("لسه بنراجع")  # (a preview's lead stays one)
+        summary = f"{_honest_summary('', picks, pending=pending)} {summary[m.end():]}".strip()
     summary = _says_only(summary, brands, not results)
     if summary != (d.get("summary") or ""):
         out["summary"] = summary

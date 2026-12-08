@@ -141,6 +141,10 @@
   [dir="ltr"] .u { border-radius:18px 18px 6px 18px; }
   .a { display:flex; flex-direction:column; gap:12px; }
   .a.stale .grid { opacity:.45; transition:opacity .2s; }  /* found before the shopper's addition: being re-checked */
+  /* an answer to an earlier message: faded, and its next-step buttons go (they were about that request, live
+     2026-12-07: dumbbell chips under a new pressure-cooker search looked like its answer) */
+  .a.past .grid, .a.past .early, .a.past > .sum, .a.past .und, .a.past .meta { opacity:.5; transition:opacity .2s; }
+  .a.past .chips { display:none; }
   .und { font-weight:600; }
   .sugg, .req, .meta, .hint-line { font-size:13px; color:var(--muted); }
   .meta.live { display:flex; align-items:center; gap:8px; font-size:14px; }
@@ -571,6 +575,7 @@ const T = {
     open: 'افتح في المتجر', save: 'احفظ', savedOne: 'اتحفظ', share: 'شارك', copied: 'اتنسخ الرابط', report: 'النتيجة دي غلط؟',
     thanks: 'شكرًا، هنراجعها ونصلحها.', understanding: 'بفهم طلبك...', steering: 'بضيف كلامك للطلب...',
     addMore: 'ضيف تفاصيل لطلبك وأنا بدور...', stopped: 'وقفت البحث ده عشان طلبك الجديد.',
+    queued: 'هدوّر على ده أول ما البحث اللي شغال يخلص...',
     steered: x => `ضفت "${x}" لطلبك وبراجع النتايج عليه، والنتيجة هتتحدث هنا لوحدها.`, error: 'حصلت مشكلة، جرب تاني.', retrying: 'ثانية واحدة، بحاول تاني...', sec: 'ث',
     fbTitle: 'صندوق الشكاوى والمقترحات', fbSub: 'رأيك بيفرق معانا، وبنرد على كل رسالة فيها وسيلة تواصل.', fbKind: 'نوع الرسالة',
     kComplaint: 'شكوى', kSuggestion: 'اقتراح', kResult: 'مشكلة في نتيجة', kQuestion: 'سؤال', fbMsg: 'رسالتك',
@@ -606,6 +611,7 @@ const T = {
     open: 'Open in store', save: 'Save', savedOne: 'Saved', share: 'Share', copied: 'Link copied', report: 'Wrong result?',
     thanks: 'Thanks, we’ll review and fix it.', understanding: 'Understanding your request...', steering: 'Adding this to your request...',
     addMore: 'Add details to your request while I search...', stopped: 'Stopped this search for your new request.',
+    queued: 'I’ll search for this as soon as the running search ends...',
     steered: x => `Added "${x}" to your request; checking the results against it, they’ll update here by themselves.`, error: 'Something went wrong, try again.', retrying: 'One moment, trying again...', sec: 's',
     fbTitle: 'Complaints & suggestions', fbSub: 'Your opinion matters. We reply to every message that includes a way to reach you.', fbKind: 'Message type',
     kComplaint: 'Complaint', kSuggestion: 'Suggestion', kResult: 'Problem with a result', kQuestion: 'Question', fbMsg: 'Your message',
@@ -864,7 +870,12 @@ function render(d, turn) {  // one assistant turn
     (d.region_note ? `<div class="err">${esc(d.region_note)}</div>` : '') +
     (d.understood ? `<div class="und">${esc(d.understood)}</div>` : '') +
     (d.suggested_products && d.suggested_products.length ? `<div class="sugg">${L('حاجات تناسب طلبك دوّرت عليها: ', 'Things that fit your request I searched for: ')}${d.suggested_products.map(esc).join('، ')}</div>` : '') +
-    `<div class="meta">${alts ? L(`راجعنا ${d.candidates_checked} منتج ولقينا ${exact} مطابق و${alts} بديل`, `Checked ${d.candidates_checked} products, ${exact} match, ${alts} alternatives`)
+    `<div class="meta">${d.review_failed ? (d.older_from
+        ? L(`مقدرناش نراجع العروض الجديدة دلوقتي، فدي نتيجة نفس الطلب (${ago(d.older_from * 1000)}) بأسعار اتأكدنا منها دلوقتي`,
+            `Couldn’t review new offers now, so this is the same request’s answer (${ago(d.older_from * 1000)}), prices checked now`)
+        : L('مقدرناش نراجع العروض دلوقتي عشان الموديلات الذكية مشغولة', 'Couldn’t review the offers now: the AI models are busy'))
+      : d.pending ? L(`لحد دلوقتي اتأكدنا من ${d.results.length} عرض، ولسه بنراجع باقي المتاجر`, `${d.results.length} offers checked so far, still reviewing other stores`)
+      : alts ? L(`راجعنا ${d.candidates_checked} منتج ولقينا ${exact} مطابق و${alts} بديل`, `Checked ${d.candidates_checked} products, ${exact} match, ${alts} alternatives`)
       : L(`راجعنا ${d.candidates_checked} منتج ولقينا ${d.count} مناسب`, `Checked ${d.candidates_checked} products, ${d.count} match`)}` + (d.min_price && d.max_price ? ` · ${L('من', 'from')} ${fmt(d.min_price)} ${L('لحد', 'to')} ${fmt(d.max_price)}`
       : d.max_price ? ` · ${L('تحت', 'under')} ${fmt(d.max_price)}` : d.min_price ? ` · ${L('فوق', 'over')} ${fmt(d.min_price)}` : '') + '</div>' +
     (d.results.length > 1 ? `<div class="sorts" role="group" aria-label="${t('sortLabel')}">${(fitFirst(d) ? ['fit', 'cheap', 'trust', 'deals'] : ['cheap', 'trust', 'deals']).map(k =>
@@ -872,11 +883,13 @@ function render(d, turn) {  // one assistant turn
     (d.summary ? `<div class="sum">${SPARK}<span>${esc(d.summary)}</span></div>` : '') +
     (d.pending ? `<div class="hint-line pending">${L('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.', 'Still searching other stores; more offers will appear here by themselves.')}</div>` : '') +
     (errs.length ? `<div class="err">${L('صفحات مقدرناش نفتحها: ', 'Pages we couldn’t open: ')}${errs.map(k => esc(k) + ' (' + esc(d.store_errors[k]).slice(0, 60) + ')').join('، ')}</div>` : '') +
-    (alt ? `<div class="err">${otherSize ? L('مفيش السعة اللي طلبتها متاحة بسعر مؤكد دلوقتي. دي نفس الموديل بسعة تانية' + (otherModel ? ' وموديلات قريبة' : '') + '، متعلم على كل واحدة إنها بديل:', 'The storage you asked for isn’t available at a confirmed price now. These are the same model in another storage' + (otherModel ? ' and close models' : '') + ', each marked as an alternative:') : otherModel ? L('مفيش تطابق مؤكد للموديل ده. دي بدائل قريبة (موديلات تانية) متعلم على كل واحدة إنها بديل:', 'No confirmed match for this model. These are close alternatives (other models), each marked as one:')
+    (alt && d.pending ? `<div class="hint-line">${L('لسه بندوّر على المطلوب بالظبط. دي أقرب بدائل لقيناها لحد دلوقتي، متعلم على كل واحدة إنها بديل:', 'Still looking for the exact match. These are the closest alternatives so far, each marked as one:')}</div>` : '') +
+    (alt && !d.pending ? `<div class="err">${otherSize ? L('مفيش السعة اللي طلبتها متاحة بسعر مؤكد دلوقتي. دي نفس الموديل بسعة تانية' + (otherModel ? ' وموديلات قريبة' : '') + '، متعلم على كل واحدة إنها بديل:', 'The storage you asked for isn’t available at a confirmed price now. These are the same model in another storage' + (otherModel ? ' and close models' : '') + ', each marked as an alternative:') : otherModel ? L('مفيش تطابق مؤكد للموديل ده. دي بدائل قريبة (موديلات تانية) متعلم على كل واحدة إنها بديل:', 'No confirmed match for this model. These are close alternatives (other models), each marked as one:')
       : L('مالقيناش المطلوب بالظبط، ودي أقرب بدائل من متاجر حقيقية:', 'We didn’t find exactly that; these are the closest alternatives from real stores:')}</div>` : '') +
     `<div class="grid">${list.length ? list.map((x, rank) => (x.p.alternative && !alt && (rank === 0 || !list[rank - 1].p.alternative)
-      ? `<div class="alt-head">${list.slice(rank).every(y => !y.p.alternative || y.p.other_size) ? L('نفس الموديل بسعة تانية (السعة اللي طلبتها مش متاحة)', 'The same model in another storage (the one you asked for isn’t available)') : list.slice(rank).every(y => !y.p.alternative || y.p.other_version) ? L('نفس المنتج بنوع تاني (مختلف في المواصفات والسعر)', 'The same product in another version (other specs and price)') : L('بدائل قريبة: مش نفس الموديل اللي طلبته', 'Close alternatives: not the model you asked for')}</div>` : '') + card(x.p, x.i, rank, turn)).join('') : d.outage ? '' : `<div class="hint-line">${d.results.length ? t('noDeals') : L('ملقيناش عرض نقدر نتأكد من سعره من صفحة المتجر دلوقتي. جرّب تكتب الطلب بشكل تاني.', 'No offer whose price we could confirm on the store page right now. Try wording it differently.')}</div>`}</div>` +
+      ? `<div class="alt-head">${list.slice(rank).every(y => !y.p.alternative || y.p.other_size) ? L('نفس الموديل بسعة تانية (السعة اللي طلبتها مش متاحة)', 'The same model in another storage (the one you asked for isn’t available)') : list.slice(rank).every(y => !y.p.alternative || y.p.other_version) ? L('نفس المنتج بنوع تاني (مختلف في المواصفات والسعر)', 'The same product in another version (other specs and price)') : L('بدائل قريبة: مش نفس الموديل اللي طلبته', 'Close alternatives: not the model you asked for')}</div>` : '') + card(x.p, x.i, rank, turn)).join('') : d.outage || d.review_failed ? '' : `<div class="hint-line">${d.results.length ? t('noDeals') : L('ملقيناش عرض نقدر نتأكد من سعره من صفحة المتجر دلوقتي. جرّب تكتب الطلب بشكل تاني.', 'No offer whose price we could confirm on the store page right now. Try wording it differently.')}</div>`}</div>` +
     noonBox(d) +
+    (d.review_failed && (d.query || d.request) ? `<div class="chips"><button class="chip" type="button" data-say="${esc(d.query || d.request)}">${L('جرّب تاني', 'Try again')}</button></div>` : '') +
     (d.deals_link ? `<div class="chips"><a class="deals-btn" href="/deals">${esc(t('dealsBtn'))}</a></div>` : '') +
     (d.more_stores && d.results.length && !d.pending ? `<div class="chips"><button class="chip more" type="button" data-more="1">${t('moreStores')}</button></div>` : '') +
     (d.suggestions && d.suggestions.length ? nexts(d.suggestions)
@@ -917,6 +930,8 @@ function showTurns(c) {
     add('u', esc(x.u));
     const a = add('a', ''); a.dataset.turn = shown.length; shown.push(x.d); a.innerHTML = render(x.d, shown.length - 1);
   });
+  const answers = [...chat.querySelectorAll('.a')];
+  answers.slice(0, -1).forEach(x => x.classList.add('past'));
   chat.lastElementChild?.previousElementSibling?.scrollIntoView({block: 'start'});
 }
 function restoreChat() {
@@ -962,12 +977,13 @@ async function send(text, opts = {}) {
   if (!opts.quiet) add('u', esc(text));  // quiet: its bubble is on screen already (written while the last search ran)
   if (!history.length) remember(text);
   if (!opts.inHistory) history.push({role: 'user', text});
+  chat.querySelectorAll('.a').forEach(x => x.classList.add('past'));  // the answers above were to earlier messages
   const a = add('a', `<div class="sum" hidden>${SPARK}<div><span class="typing"></span></div></div>` +
-                     `<div class="meta live"><span class="step">${t('understanding')}</span> <span class="secs"></span></div>`, !!opts.quiet);
+                     `<div class="meta live"><span class="step">${t('understanding')}</span> <span class="secs"></span></div>`);
   const step = a.querySelector('.step'), secs = a.querySelector('.secs'), t0 = Date.now();
   const live = a.querySelector('.sum'), liveText = live.querySelector('span');
   let finish;
-  const run = running = {id: newId(), a, steered: [], reply: '', inHistory: false, aborted: false,
+  const run = running = {id: newId(), a, steered: [], reply: '', inHistory: false, aborted: false, interim: false,
                          ctrl: new AbortController(), done: new Promise(res => { finish = res; })};
   run.say = (said, note) => {  // an addition the search took: the answer moves under it and says what changed
     chat.appendChild(a); a.classList.add('stale');
@@ -1003,7 +1019,7 @@ async function send(text, opts = {}) {
     saveChat();
     a.classList.remove('stale');
     a.innerHTML = render(d, idx);
-    if (pending && !interimShown) { interimShown = true; clearInterval(timer); q.focus(); }
+    if (pending && !interimShown) { interimShown = run.interim = true; clearInterval(timer); q.focus(); }
   };
   try {
     // progress arrives line by line (what the agent is doing now, and its reply while it's written),
@@ -1055,6 +1071,11 @@ async function send(text, opts = {}) {
   } catch (err) {
     if (run.aborted) {  // the shopper asked for another product meanwhile: this search stopped for it
       a.classList.remove('stale');
+      if (interimShown) {  // the checked offers it showed stay (as an answer to that earlier message), only the rest stopped
+        const idx = Number(a.dataset.turn);
+        if (shown[idx]) { shown[idx] = {...shown[idx], pending: false}; a.innerHTML = render(shown[idx], idx); }
+        return;
+      }
       a.innerHTML = `<div class="hint-line">${t('stopped')}</div>`;
       return;
     }
@@ -1100,11 +1121,14 @@ async function steer(text) {
     note.dataset.turn = shown.length; shown.push(r.answer); note.innerHTML = render(r.answer, shown.length - 1);
     return;
   }
-  note.remove();
-  if (r && r.reason === 'new' && running === run && !run.inHistory) {  // another product: no use finishing the old one
+  // another product: no use finishing the old one. Once it answered with the offers checked so far (the rest still
+  // coming), any message that isn't an addition to it is the next turn: it starts now, not after the old search's
+  // last store (live 2026-12-07: "حلة ضغط 6 لتر" after "دمبل 10 كيلو" waited on the dumbbells)
+  if (running === run && (r && r.reason === 'new' || run.interim && !(r && r.reason === 'ended'))) {
     run.aborted = true; run.ctrl.abort();
-  }
+  } else if (running === run) note.innerHTML = `<div class="meta live"><span class="step">${t('queued')}</span></div>`;
   await run.done;
+  note.remove();
   send(text, {quiet: true, inHistory: true});
 }
 // "search more stores" under an answer with few offers: one more round in other stores (about a minute); the new
