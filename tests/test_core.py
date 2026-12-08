@@ -411,7 +411,9 @@ def test_chat_follow_up_refines_previous_request(monkeypatch):
     assert d["suggested_products"] == ["Samsung Galaxy A16 (5000 mAh)"]
     assert d["max_price"] is None  # the shopper never wrote a budget, the planner guessed 7000
     assert "Current request (from the previous search): موبايل مش غالي" in prompts[0]
-    assert prompts[0].rstrip().endswith("}") and "لا انا عايز سامسونج بس" in prompts[0]
+    # the chat comes last: the long fixed instructions before it are a prefix the provider caches between searches
+    assert prompts[0].rstrip().endswith("لا انا عايز سامسونج بس")
+    assert prompts[0].index('"budget_cleared"') < prompts[0].index("لا انا عايز سامسونج بس")
     assert "Samsung Galaxy A16" in prompts[1]  # the judge knows which products fit the need
 
 
@@ -2631,3 +2633,64 @@ def test_a_lower_price_of_other_sellers_on_the_same_page_is_named_not_shown_as_t
     q = Product("B.TECH", "Anker R50i", 832, "https://btech.com/en/p/y")  # others dearer (From 999): nothing to say
     agent._note_other_sellers(q, BTECH_OTHER_SELLERS.replace("8,600", "999"))
     assert q.other_sellers_from is None
+
+
+def _fixed_prefix(a: str, b: str) -> int:
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
+def test_prompts_put_the_fixed_instructions_first():
+    """Groq caches a prompt's exact beginning and doesn't count cached tokens on its free limits: the long fixed
+    instructions of planning and judging must come before anything that changes from one search to the next."""
+    one = agent.UNDERSTAND_PROMPT.replace("{chat}", "Shopper: موبايل سامسونج")
+    two = agent.UNDERSTAND_PROMPT.replace("{chat}", "Shopper: غسالة توشيبا")
+    assert _fixed_prefix(one, two) > 0.95 * len(one)
+
+    def judge(raw, items):
+        return agent.JUDGE_PROMPT.format(raw=raw, req="[]", codes="[]", suggested="[]", kinds="", avoid="[]",
+                                         minp=None, maxp=None, known="", items=items, can_do=agent.CAN_DO)
+    a, b = judge("سماعة جي بي ال", "0. [Jumia] JBL Tune"), judge("لابتوب لينوفو", "0. [B.TECH] Lenovo IdeaPad")
+    assert _fixed_prefix(a, b) > 0.85 * len(a)
+    assert "سماعة جي بي ال" in a and "JBL Tune" in a
+
+
+def test_groq_cached_prompt_tokens_dont_count():
+    r = httpx.Response(200, json={"usage": {"total_tokens": 6000, "prompt_tokens_details": {"cached_tokens": 4500}}})
+    assert llm.used_tokens("groq", r) == (1500, 4500)
+    assert llm.used_tokens("nvidia", r) == (6000, 4500)  # other providers count the whole prompt
+    g = httpx.Response(200, json={"usageMetadata": {"totalTokenCount": 900}})
+    assert llm.used_tokens("gemini", g) == (900, 0)
+
+
+def test_daily_tokens_stop_a_model_and_background_first(monkeypatch):
+    monkeypatch.setattr(llm, "_DAY", {})
+    day = llm.quota_day("openai/gpt-oss-120b")
+    llm._DAY[(day, "openai/gpt-oss-120b", "judge")] = [20, 100_000]
+    # half of Groq's 200K a day used: shoppers go on, background work (40% share) has had its part
+    assert not llm.over_budget("groq", "openai/gpt-oss-120b", False)
+    assert llm.over_budget("groq", "openai/gpt-oss-120b", True)
+    llm._DAY[(day, "openai/gpt-oss-120b", "judge")] = [40, 199_000]
+    assert llm.over_budget("groq", "openai/gpt-oss-120b", False)  # tokens gone, though only 40 of 1,000 requests
+
+
+def test_light_steps_ask_groq_to_think_little(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "x")
+    sent = []
+
+    class Client:
+        async def post(self, url, headers=None, json=None):
+            sent.append(dict(json))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+
+    async def go(step):
+        token = llm._EFFORT.set(None if step in llm.DEEP_STEPS else "low")
+        try:
+            await llm._compat("groq", Client(), "openai/gpt-oss-120b", "p")
+        finally:
+            llm._EFFORT.reset(token)
+    asyncio.run(go("read_page"))
+    asyncio.run(go("judge"))
+    assert sent[0].get("reasoning_effort") == "low" and "reasoning_effort" not in sent[1]
