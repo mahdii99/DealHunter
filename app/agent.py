@@ -132,7 +132,8 @@ prices (e.g. 'سعر لابتوب RTX 4070 استيراد', 'اسعار سماع
 results. When a Market check is given, base the prices on it and set market_query to null.
 
 A budget the shopper gave anywhere in the chat (or the price range set below) stays for every later search and
-recommendation until they change it: put it in max_price/min_price again each time.
+recommendation until they change it or start a new, unrelated request: put it in max_price/min_price again each
+time (never for a new request it wasn't given for).
 Read the budget the way a shopper means it, and say which kind it is in budget_kind:
 - "around": "في حدود 500", "حوالي 500", "ب 500", "around 500", "بـ 500 كده" = roughly that amount, not far below
   or far above: min_price about 70% of it and max_price about 105% (e.g. 350 and 525). Something for 70 is not
@@ -150,7 +151,14 @@ The chat is a conversation. A new message usually CHANGES THE CURRENT REQUEST in
 "سامسونج بس" / "عايزه أرخص" / "بلاش الأحمر" / "مقاس XL" / "تحت 5000" -> keep everything from the current request
 that still applies and apply the change. "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
 all one model -> "recommend" again with suggested_products that are OTHER models than the ones on screen (different
-brands where the budget allows), never the same list again. Start fresh only if the shopper clearly asks for a different product.
+brands where the budget allows), never the same list again.
+Shoppers don't say when they start something new: decide it yourself from the meaning, and set new_request.
+- Related (new_request false): it changes, narrows or adds to the current request, answers your question, asks about
+  the offers on screen, or wants something for the same item or need (a case for the phone on screen: search the
+  case, for that phone). Keep everything from the current request that still applies.
+- New (new_request true): it asks for something unrelated to the current request ("حلة ضغط 6 لتر" after dumbbells,
+  a fridge after a phone). Then plan it on its own as if the chat started now: nothing from the earlier request
+  carries over (no budget, brand, size, color or requirement from it) unless the shopper says it again.
 Never change the product type the shopper named: if you don't recognize a model name (e.g. "anker r50i nc"),
 search the shopper's own words as they are instead of guessing a category.
 Every word the shopper wrote matters: never drop one from the request. A word that looks out of place often names
@@ -179,6 +187,7 @@ Reply JSON (in this order):
             only prices we check on the store page), and never say how many products you'll show or suggest;
             budget amounts belong only in the tap answers",
   "action": "search" or "ask" or "recommend" or "answer",
+  "new_request": true if the newest message starts a request unrelated to the current one (see above), else false,
   "options": ["if ask: 2-4 short quick answers the shopper can tap, else []"],
   "recommendations": [{"name": "if recommend: a specific product, e.g. 'Samsung Galaxy A16'", "tier": "2-3 words,
      e.g. 'الأوفر' / 'أحسن قيمة' / 'الأعلى جودة' / 'لو تقدر تزود شوية'", "why": "one short Egyptian Arabic line:
@@ -566,6 +575,12 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["suggestions"] = _strs(plan.get("suggestions"), 4, 60)
     if not isinstance(plan.get("request"), str) or not plan["request"].strip():
         plan["request"] = last
+    # the planner's reading of the chat: something unrelated to the request on screen, planned on its own (only
+    # when there was an earlier request; the first message is new anyway)
+    plan["new_request"] = plan.get("new_request") is True and bool(current or shown)
+    if plan["new_request"]:
+        current = ""  # (nothing of the old request is kept below)
+        log.info("agent: the planner reads %r as a new request, not an addition to the one on screen", last)
     recs = [{"name": str(r["name"]).strip()[:120], "why": shopper_text(str(r.get("why") or "").strip()[:200], shown),
              "tier": str(r.get("tier") or "").strip()[:40]}
             for r in plan.get("recommendations") or [] if isinstance(r, dict) and str(r.get("name") or "").strip()]

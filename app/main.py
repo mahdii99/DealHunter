@@ -713,9 +713,8 @@ async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, ne
     rng = agent.price_range_text(lo, hi)
     log.info("STEER: %s (running: %s)", newest, steer.request or "-")
     plan = await agent.plan_turn(messages, steer.request or turn.request, shown, (lo, hi), market_check=False)
-    said = " | ".join([m["text"] for m in messages if m["role"] == "user"] + ([rng] if rng else []))
-    agent.settle_budget(plan, said, [r["price"] for r in shown if r.get("price")],
-                        (turn.budget_min or None, turn.budget_max or None))
+    said, shown_prices, earlier = _budget_context(plan, messages, newest, rng, shown, turn)
+    agent.settle_budget(plan, said, shown_prices, earlier)
     if rng:
         plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]}
@@ -730,7 +729,10 @@ async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, ne
     if plan["action"] == "recommend":
         plan["need_based"] = True
         plan["suggested_products"] = plan.get("suggested_products") or [r["name"] for r in plan.get("recommendations") or []]
-    if plan["action"] in ("search", "recommend") and not steer.closed and agent.same_product(steer.product, plan.get("product")):
+    # the planner decides whether it belongs to the running search (new_request); a plan for another kind of
+    # product can't be merged into it either way
+    if (plan["action"] in ("search", "recommend") and not steer.closed and not plan.get("new_request")
+            and agent.same_product(steer.product, plan.get("product"))):
         steer.add(newest, plan)
         reply = plan.get("reply") or plan.get("understood") or ""
         if steer.notify:
@@ -740,6 +742,17 @@ async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, ne
         _PLANNED.clear()
     _PLANNED[_planned_key(client, newest)] = (time.time(), plan)
     return {"live": False, "reason": "ended" if steer.closed else "new"}
+
+
+def _budget_context(plan: dict, messages: list[dict], newest: str, rng: str, shown: list[dict], turn: ChatTurn
+                    ) -> tuple[str, list[float], tuple[float | None, float | None]]:
+    """What the budget is read from: the shopper's messages, the prices on screen and the budget in force. For a new
+    request unrelated to the earlier one (the planner's new_request), only the newest message (and the range set in
+    the box): a dumbbell budget is no budget for a pressure cooker."""
+    if plan.get("new_request"):
+        return " | ".join([newest] + ([rng] if rng else [])), [], (None, None)
+    said = " | ".join([m["text"] for m in messages if m["role"] == "user"] + ([rng] if rng else []))
+    return said, [r["price"] for r in shown if r.get("price")], (turn.budget_min or None, turn.budget_max or None)
 
 
 async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | None = None) -> dict:
@@ -892,7 +905,8 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     shown = [r.model_dump() for r in turn.shown]
     earlier = (turn.budget_min or None, turn.budget_max or None)  # the budget in force from the last turn
     if plan:  # the planner's reading of the budget, applied the same way every time (a real filter on the offers)
-        agent.settle_budget(plan, said, [r["price"] for r in shown if r.get("price")], earlier)
+        said, shown_prices, earlier = _budget_context(plan, messages, newest, rng, shown, turn)
+        agent.settle_budget(plan, said, shown_prices, earlier)
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]} if plan else \
         {"max_price": earlier[1], "min_price": earlier[0]}
     if plan and plan["action"] == "ask":  # like a salesperson: one question first, to recommend the right thing

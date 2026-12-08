@@ -196,3 +196,14 @@ def test_the_next_turn_reuses_the_plan_made_while_the_last_search_ran(monkeypatc
     turn = main.ChatTurn(messages=[{"role": "user", "text": "غسالة"}, {"role": "user", "text": "لا خليها تلاجة"}])
     d = asyncio.run(main._chat_turn_in_market(turn, "visitor", 0))
     assert d["action"] == "ask" and d["question"] == "تلاجة كام قدم؟"
+
+
+def test_the_planner_says_another_product_of_the_same_kind_word_is_a_new_request(monkeypatch):
+    """mahdy 2026-12-08: the shopper doesn't notice they start a new request; the planner decides (new_request), not
+    a rule on product kinds: same kind word, still a new search."""
+    new = {**ADDED, "request": "غسالة اطباق", "product": {"kind": "washing machine"}, "new_request": True}
+    _stream_with_steer(monkeypatch, new)
+    run_id = "ce" * 12
+    _, steered = _both({"run_id": run_id, "messages": [{"role": "user", "text": "غسالة توشيبا فوق اوتوماتيك"}]},
+                       _steer_body(run_id))
+    assert steered == {"live": False, "reason": "new"}
