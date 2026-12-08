@@ -124,6 +124,14 @@
   .deals-btn { display:inline-flex; align-items:center; gap:8px; padding:8px 16px; border-radius:999px; text-decoration:none;
     font-weight:600; color:var(--deal); background:var(--deal-soft); border:1px solid transparent; }
   .deals-btn:hover { border-color:var(--deal); }
+  /* the deals page is one tap away from the header the whole time, not only on the empty home screen */
+  .btn.deals-nav { color:var(--deal); background:var(--deal-soft); border-color:transparent; font-weight:600; }
+  .btn.deals-nav:hover { border-color:var(--deal); }
+  /* header: logo on one side, everything else grouped on the other */
+  header .bar { justify-content:flex-start; }
+  header .tools.desktop-only { margin-inline-start:auto; }
+  a.sheet-item { text-decoration:none; color:var(--text); }
+  .sheet-item.deals-item { color:var(--deal); font-weight:600; }
   .hero p { margin:0; max-width:560px; color:var(--muted); font-size:16px; }
   .sugs { display:flex; flex-wrap:wrap; justify-content:center; gap:8px; margin-top:8px; max-width:640px; }
   .sug { min-height:44px; padding:0 16px; border-radius:22px; border:1px solid var(--border); background:var(--card); font-size:14px; }
@@ -317,6 +325,12 @@
     .tools, .acct { gap:6px; flex-shrink:0; }
     .btn.icon { width:40px; height:40px; border-radius:11px; }
     .mobile-only [data-act="theme"] { display:none; }  /* dark mode is in the menu; the header has no room for it */
+    .btn.deals-nav { height:40px; padding:0 12px; gap:6px; border-radius:11px; font-size:14px; flex-shrink:0; margin-inline-start:auto; }
+  }
+  /* a signed-in phone header (bell + account + deals + menu) has no room left for the name: the logo stands for it */
+  @media (max-width:420px) { .bar:has(.acct .me) .brand .name { display:none; } }
+  @media (max-width:350px) { header .brand .name { display:none; } }
+  @media (max-width:760px) {
     /* iPhones zoom in on any box whose text is under 16px when it's tapped, and stay zoomed */
     input, select, textarea, .field, .range input { font-size:16px; }
     .layout { padding:16px 16px 0; }
@@ -405,6 +419,7 @@
       <button class="btn" type="button" data-act="feedback">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg><span data-t="feedback"></span></button>
     </nav>
+    <a class="btn deals-nav" href="/deals"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg><span data-t="dealsShort"></span></a>
     <div class="acct pop-wrap" id="acct"><span id="gbtn"></span><div class="pop" id="panel" hidden></div></div>
     <div class="tools mobile-only">
       <button class="btn icon" type="button" data-act="theme" data-t-aria="darkMode">
@@ -485,6 +500,8 @@
       <button class="x" type="button" data-act="close" data-t-aria="close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="sheet-items">
       <button class="sheet-item primary" type="button" data-act="new"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-t="newChat"></span></button>
+      <a class="sheet-item deals-item" href="/deals"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg><span data-t="dealsLink"></span></a>
+      <a class="sheet-item" href="/coupons"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V6h18v3a3 3 0 0 0 0 6v3H3v-3a3 3 0 0 0 0-6z"/><path d="M14 6v2M14 11v2M14 16v2"/></svg><span data-t="couponsLink"></span></a>
       <div class="chats-box" hidden><div class="sheet-label" data-t="chatsTitle"></div>
         <div class="chats-list" style="display:grid;gap:2px"></div></div>
       <div class="sheet-label" data-t="historyTitle"></div>
@@ -582,7 +599,7 @@ const T = {
     fbMsgPh: 'احكيلنا حصل إيه، أو نفسك الموقع يعمل إيه...', fbContact: 'إيميلك أو رقمك', optional: '(اختياري، عشان نرد عليك)',
     cancel: 'إلغاء', fbSend: 'ابعت الرسالة', fbErr: 'مقدرناش نبعت الرسالة، جرب تاني.', fbThanks: 'وصلتنا رسالتك، شكرًا!',
     fbThanksSub: 'هنراجعها في أقرب وقت، ولو سبت وسيلة تواصل هنرد عليك.', ok: 'تمام',
-    dealsLink: 'أحسن العروض النهارده', couponsLink: 'أكواد الخصم', dealsBtn: 'شوف أحسن العروض النهارده', privacy: 'الخصوصية', terms: 'شروط الاستخدام', follow: 'تابع السعر', following: 'بتتابعه', signInToFollow: 'سجّل دخول بجوجل فوق عشان نبلغك',
+    dealsLink: 'أحسن العروض النهارده', couponsLink: 'أكواد الخصم', dealsBtn: 'شوف أحسن العروض النهارده', dealsShort: 'العروض', privacy: 'الخصوصية', terms: 'شروط الاستخدام', follow: 'تابع السعر', following: 'بتتابعه', signInToFollow: 'سجّل دخول بجوجل فوق عشان نبلغك',
     hello: 'أهلاً', whereShop: 'انت بتشتري منين؟ هندورلك في متاجر بلدك وبعملتها.', mailAlerts: 'ابعتلي إيميل لما سعر منتج بتابعه ينزل',
     letsGo: 'يلا نبدأ', notes: 'الإشعارات', watches: 'بتتابعها', settings: 'الإعدادات', account: 'حسابك', wait: 'ثانية...',
     noNotes: 'مفيش إشعارات لسه. دوس «تابع السعر» على أي منتج وهنبلغك هنا أول ما سعره ينزل.', noWatches: 'مش بتتابع حاجة لسه.',
@@ -618,7 +635,7 @@ const T = {
     fbMsgPh: 'Tell us what happened, or what you wish the site could do...', fbContact: 'Email or phone', optional: '(optional, so we can reply)',
     cancel: 'Cancel', fbSend: 'Send message', fbErr: 'Couldn’t send it, please try again.', fbThanks: 'Got it, thank you!',
     fbThanksSub: 'We’ll review it soon, and reply if you left a way to reach you.', ok: 'Done',
-    dealsLink: 'Today’s best deals', couponsLink: 'Promo codes', dealsBtn: 'See today’s best deals', privacy: 'Privacy', terms: 'Terms', follow: 'Follow price', following: 'Following', signInToFollow: 'Sign in with Google above to get alerts',
+    dealsLink: 'Today’s best deals', couponsLink: 'Promo codes', dealsBtn: 'See today’s best deals', dealsShort: 'Deals', privacy: 'Privacy', terms: 'Terms', follow: 'Follow price', following: 'Following', signInToFollow: 'Sign in with Google above to get alerts',
     hello: 'Welcome', whereShop: 'Where do you shop? We’ll search your country’s stores in its currency.', mailAlerts: 'Email me when a followed product gets cheaper',
     letsGo: 'Let’s go', notes: 'Notifications', watches: 'Following', settings: 'Settings', account: 'Your account', wait: 'One moment...',
     noNotes: 'No notifications yet. Tap “Follow price” on any product and we’ll tell you here when it drops.', noWatches: 'You’re not following anything yet.',
