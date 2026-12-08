@@ -124,6 +124,15 @@ _SIGNALS = [
     ("صفحات سوشيال", 5, r"facebook\.com/|instagram\.com/"),
 ]
 _RED_FLAGS = [("كوبي/تقليد", 40, r"replica|first copy|high copy|copy 1:1|\bmaster copy\b|هاي كوبي|كوبي ون|تقليد")]
+# A shop whose own pages say it sells used or refurbished goods (live audit 2026-12-06: a shop "specialised in
+# imported and used" laptops, its listings with no word of it, shown as new): a sign, not a verdict, so no points off.
+# Its offers whose own data doesn't say "new" are marked "check it's new" (agent._label_doubtful). Never the bare
+# word "used" ("can be used") or "مجددا" ("again").
+USED_SHOP = "بيبيع مستعمل/مجدد"
+_USED_SHOP_RX = re.compile(
+    r"\b(?:refurbished|pre-?owned|second[\s-]?hand|used\s+(?:laptops?|phones?|mobiles?|devices?|items?|products?|"
+    r"electronics|condition))\b|(?<![\u0600-\u06ff])(?:مستعمل|مستعمله|مستعملة|مستعملين|مجدد|مجدده|مجددة|ريفربش|"
+    r"استيراد\s+مستعمل)(?![\u0600-\u06ff])|كسر\s*(?:ال)?زيرو|استعمال\s+(?:خارج|بره|برا)", re.I)
 
 
 def page_signals(html: str, url: str, has_product_data: bool) -> tuple[int, list[str]]:
@@ -145,5 +154,17 @@ def page_signals(html: str, url: str, has_product_data: bool) -> tuple[int, list
             score, found = score + pts, found + [label]
     for label, pts, rx in _RED_FLAGS:
         if re.search(rx, text, re.I):
-            score, found = score - pts, found + ["⚠ " + label]
+            score, found = score - pts, ["⚠ " + label] + found  # (first: the judge reads the first few signals)
+    if _USED_SHOP_RX.search(text):
+        found = ["⚠ " + USED_SHOP] + found
     return max(0, min(100, score)), found
+
+
+def sells_used(signals: list | None) -> bool:
+    """The shop's own pages say it sells used or refurbished goods (page_signals)."""
+    return any(USED_SHOP in str(s) for s in signals or [])
+
+
+def looks_copy(signals: list | None) -> bool:
+    """The shop's own pages speak of copies / replicas (page_signals)."""
+    return any("كوبي/تقليد" in str(s) for s in signals or [])

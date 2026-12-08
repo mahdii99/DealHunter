@@ -36,7 +36,8 @@ from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
-                    other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words, wanted_sizes,
+                    names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
+                    wanted_sizes,
                     wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind)
 from .ranking import rank
 from .stores import ALL_STORES
@@ -108,6 +109,11 @@ that shares a word with the request. Read the WHOLE message for who it's for, th
   "هدية" when you suggest a mix of gift ideas) is a set: fill "kinds" with 2-5 of those kinds and give ONE web query
   per kind, so the shopper gets a varied set (e.g. for a navy suit: tie, pocket square, belt, cufflinks), never one
   item of one kind. "دوّرلي على طول" / "اختارلي" after you listed several kinds = search ALL of them.
+- A product name that covers clearly different kinds, where the kind changes what they'd buy and its price (e.g. an
+  electric vs a stovetop pressure cooker, a split vs a portable air conditioner, a gaming vs an office chair), and
+  nothing in the chat says which: never pick one silently. When one short answer would settle it and they gave no
+  other detail, "ask" which kind (tap answers in everyday words); otherwise search BOTH: fill "kinds" with them (one
+  web query each) and say in reply that you brought both kinds so they can compare.
 - A gift: think about the person (sister, mother, friend...), the occasion (wedding, birthday, graduation) and what
   people really give for it in Egypt (quality, nice to receive, worth the money), not the cheapest trinket. If you
   know neither what she likes nor a budget, "ask" one short question about that; otherwise suggest a varied set.
@@ -740,7 +746,8 @@ person selling their own item: links like /ad/ or /listing/, titles like "للب
 with no shop behind it, even if the site looks organized), and prices
 suspiciously far below the others for the same item. A branded item sold by a shop that isn't the brand or a big
 retailer, far below what that brand charges in Egypt (common with clothes, shoes, perfume, bags), is likely a copy:
-drop it, or keep it with "sure": false and a note saying it may not be original. For beauty products: an "inspired
+drop it, or keep it with "sure": false, "copy": true and a note saying it may not be original (same for any offer you
+keep that may not be genuine: a "⚠ كوبي/تقليد" shop, a price far under the others). For beauty products: an "inspired
 by" / dupe / alternative item, a tester or a body splash is not the perfume they named, another size (ml / g) is
 another product, a perfume's other edition sold under the same name (Intense, Elixir, Absolu, Privé, Night, a refill)
 is another product unless they named it (its concentration is not an edition: with none named, the Eau de Toilette,
@@ -748,9 +755,15 @@ Eau de Parfum and Parfum of the named perfume all fit, keep them, each is labele
 that one), and a makeup item in another shade than the one they named isn't it. Check every price against what that product really costs in
 Egypt today (your market knowledge + the other candidates): a price far below it (e.g. an 18 ft fridge for 2,000 EGP)
 is a wrong currency, a monthly installment, a deposit or an accessory, so drop it. Drop used / refurbished / open-box items unless the shopper
-asked for them. Real discounts are a plus. Reply JSON:
+asked for them; a shop whose signals say "بيبيع مستعمل/مجدد" sells those too: keep its offer only when the title or
+link says new, else drop it (an old model sold there, e.g. a laptop of years ago, is used).
+The kind of product: when the shopper named one (a moisturizer, an air cooler), a candidate of ANOTHER kind that only
+serves a similar need (a sunscreen, a plain fan) is not it: drop it, or when few candidates are the kind asked, keep
+it with "other_kind": true and a note naming its kind. When the shopper described a need that different kinds of
+product meet, keep the matches of one kind together in your order (best kind first), never mixed. Real discounts are a plus. Reply JSON:
 {{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check",
-                 "kind": "what kind of product it is, in 1-3 English words (e.g. 'necktie', 'car cover')"}}],
+                 "kind": "what kind of product it is, in 1-3 English words (e.g. 'necktie', 'car cover')",
+                 "copy": true only if it may not be genuine, "other_kind": true only if it's another kind (above)}}],
              // for a need, a gift or a set: best for THIS shopper first (fit to the need and the occasion, quality,
              // value, a trusted store), not cheapest first; otherwise any order
   "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if matches is empty: the closest good
@@ -891,7 +904,7 @@ def _preview(offers: list[Product], plan: dict, raw: str, options: str, note: st
         return False
     return _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts),
                      "request": plan.get("request") or raw, "understood": plan.get("understood", ""),
-                     "summary": _honest_summary("", firsts), "note": note}, grow=grow)
+                     "summary": _honest_summary("", firsts, pending=True), "note": note}, grow=grow)
 
 
 class Shown:
@@ -2477,7 +2490,15 @@ def _show_order(picks: list[Product]) -> list[Product]:
     "cheapest" sort): the cheapest trinket isn't what a gift needs (mahdy, 2026-12-02)."""
     if any(p.fit_rank is not None for p in picks if not p.alternative):
         return _fit_order(picks)
-    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _link_says_other(p), _paid(p)))
+    return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _doubtful(p), _link_says_other(p),
+                                        _paid(p)))
+
+
+def _doubtful(p: Product) -> bool:
+    """It may not be genuine or new (a copy, a price far under the others, a shop that sells used goods and doesn't
+    say this one is new): after the offers that aren't, whatever its price (live 2026-12-07: a 103 EGP cream marked
+    "may be a copy" was the first result, a pressure cooker the same)."""
+    return p.suspect or p.condition in DOUBT_CONDITIONS
 
 
 def _link_says_other(p: Product) -> bool:
@@ -2490,7 +2511,7 @@ def _fit_order(picks: list[Product]) -> list[Product]:
     """Best fit first by the judge's ranks; for a set of kinds, the kinds take turns (tie, pocket square, belt, tie,
     ...) so the first screen shows the whole set. Offers with no rank (shown before the judge) follow cheapest first,
     then narrower kinds and alternatives as usual."""
-    main = [p for p in picks if not p.alternative and p.variant not in NARROWER_LABELS]
+    main = [p for p in picks if not p.alternative and p.variant not in NARROWER_LABELS and not _doubtful(p)]
     ranked = sorted((p for p in main if p.fit_rank is not None), key=lambda p: (p.fit_rank, _paid(p)))
     by_kind: dict[str, list[Product]] = {}
     for p in ranked:
@@ -2499,7 +2520,7 @@ def _fit_order(picks: list[Product]) -> list[Product]:
     for i in range(max((len(v) for v in by_kind.values()), default=0)):
         turns += [v[i] for v in by_kind.values() if i < len(v)]
     rest = sorted((p for p in picks if not any(p is q for q in turns)),
-                  key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _paid(p)))
+                  key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _doubtful(p), _paid(p)))
     return turns + rest
 
 
@@ -2510,7 +2531,20 @@ def fit_order(plan: dict | None) -> bool:
     return bool(plan.get("need_based") or set_kinds(plan))
 
 
-NARROWER_LABELS = {label for _, label in SUBTYPES}
+OTHER_KIND_LABEL = "نوع تاني"  # the judge kept another kind than the one named (a sunscreen for a moisturizer)
+NARROWER_LABELS = {label for _, label in SUBTYPES} | {OTHER_KIND_LABEL}
+COPY_NOTE = "ممكن ميكونش أصلي، اتأكد من المتجر قبل الشراء"
+
+
+def _judge_flags(p: Product, v: dict) -> None:
+    """What the judge said of a kept offer besides fitting: it may not be genuine ("copy"), or it's another kind of
+    product than the one named ("other"). Both go after the plain offers (_show_order)."""
+    if v.get("copy"):
+        p.suspect, p.best_deal = True, False
+        if not p.note or "أصلي" not in p.note:
+            _add_note(p, COPY_NOTE)
+    if v.get("other") and not p.variant:
+        p.variant, p.best_deal = OTHER_KIND_LABEL, False
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
 
 
@@ -2546,6 +2580,76 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
             # the very model in another storage, whatever let it through (live 2026-12-06: "Galaxy A15 128GB"
             # showed two A15 "256GGB" as the best deal): an alternative, after the storage they asked for
             _mark_other_size(p, got, eng)
+        elif not p.alternative and p.option_ok is not True and (off := _size_off(p.title, eng)):
+            # a size or storage the shopper wrote in their own words, no model named (live 2026-12-07: "موبايل 256
+            # جيجا بكاميرا كويسة تحت 15000" showed 64 and 128 GB phones first): one whose name says another is an
+            # alternative, after the ones of that size, saying so (its page wasn't seen to offer that size)
+            want, got = off
+            p.alternative, p.best_deal = True, False
+            if got:
+                p.variant = got
+            _add_note(p, (OTHER_STORAGE_NOTE.format(got=got, want=want) if got
+                          else OTHER_SIZE_ANY_NOTE.format(want=want)))
+    _label_doubtful(picks, request)
+    return picks
+
+
+OTHER_STORAGE_NOTE = "بديل: سعته {got} أقل من {want} اللي طلبتها"
+OTHER_SIZE_ANY_NOTE = "بديل: مقاسه مش {want} اللي طلبته"
+_UNIT_AR = {"inch": "بوصة", "kg": "كيلو", "gb": "جيجا", "tb": "تيرا", "hp": "حصان", "ml": "مل", "gram": "جرام",
+            "w": "وات"}
+
+
+def _size_off(title: str, eng: str) -> tuple[str, str | None] | None:
+    """The size the request names (english_words output, any product: "256 gb", "55 inch", "10 kg") when this title
+    names another one in that unit: (the size asked in Arabic, the title's storage or None). Storage (32 GB and up)
+    counts as fitting when the title's is that much or more (512 GB for "256 جيجا" is more of what they asked).
+    A title naming no size in that unit says nothing (None), and neither do a few GB (memory: "8GB RAM 256GB" names
+    both), nor a fridge's feet or liters (_fridge_size_off reads those)."""
+    for n, u in wanted_sizes(eng):
+        if u not in _UNIT_AR or shows_size(title, n, u):
+            continue
+        want = f"{n} {_UNIT_AR[u]}"
+        if u in ("gb", "tb"):
+            asked = float(n) * (1024 if u == "tb" else 1)
+            got = _storage_of(title)
+            if asked < 32 or not got:
+                continue
+            if float(got[:-2]) * (1024 if got.endswith("TB") else 1) < asked:
+                return want, got
+            continue
+        if names_a_size(title, u):
+            return want, None
+    return None
+
+
+DOUBT_CONDITIONS = {"maybe used"}  # (Product.condition) a shop that sells used goods, this offer not said to be new
+USED_SHOP_NOTE = "المتجر ده بيبيع مستعمل ومجدد كمان، واسم المنتج مش مكتوب فيه إنه جديد: اتأكد من حالته قبل الشراء"
+_WANTS_USED = re.compile(r"مستعمل|(?<![\u0600-\u06ff])مجدد|ريفربش|كسر\s*(?:ال)?زيرو|استعمال\s+(?:خارج|بره|برا)|"
+                         r"\bused\s+(?!for\b|to\b)\w|second[\s-]?hand|refurb|renewed|pre-?owned|open\s*-?box|"
+                         r"اوبن\s*بوكس", re.I)
+_SAYS_NEW = re.compile(r"\bbrand[\s-]?new\b|\bnew\b|(?<![\u0600-\u06ff])جديد|متبرشم|\bsealed\b", re.I)
+
+
+def _label_doubtful(picks: list[Product], request: str) -> list[Product]:
+    """Offers that may not be genuine or new, on every path (judged or not): a shop whose pages speak of copies is
+    marked like a judge's "may be a copy"; a used / refurbished / open-box offer the shopper didn't ask for is an
+    alternative (after the new ones, its badge saying so); and a shop that sells used goods (trust.sells_used, live
+    audit 2026-12-06: 4 of 5 "تحت 20000" laptops from one, all shown as new) whose offer doesn't say new is marked
+    "check it's new" and goes after the others. Never dropped: the shopper sees it, labelled."""
+    used_ok = bool(_WANTS_USED.search(_fold(request or "")))
+    for p in picks:
+        if not p.suspect and trust.looks_copy(p.trust_signals):
+            p.suspect, p.best_deal = True, False
+            _add_note(p, COPY_NOTE)
+        if used_ok:
+            continue
+        if p.condition in ("used", "refurbished", "open box"):
+            p.alternative, p.best_deal = True, False
+        elif p.condition is None and trust.sells_used(p.trust_signals) \
+                and not _SAYS_NEW.search(f"{_fold(p.title)} {_link_words(p.url).lower()}"):
+            p.condition, p.best_deal = "maybe used", False
+            _add_note(p, USED_SHOP_NOTE)
     return picks
 
 
@@ -2804,7 +2908,7 @@ VERDICT_PRICE_MOVE = 0.15  # ... unless its price moved more than this since (a 
 _VERDICTS: dict[str, dict] = {}  # verdict key -> {page id: verdict}, also kept in the database (see _verdicts)
 
 
-VERDICTS_VERSION = "__verdicts4__:"  # a new judge prompt: verdicts the older one gave aren't reused
+VERDICTS_VERSION = "__verdicts5__:"  # a new judge prompt: verdicts the older one gave aren't reused
 
 
 def verdict_key(plan: dict, raw: str, options: str = "") -> str:
@@ -2899,7 +3003,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         elif v.get("fit"):
             p.note, p.unconfirmed = v.get("note"), not v.get("sure")
             if fit_first and isinstance(v.get("rank"), int):
-                p.fit_rank, p.kind = v["rank"], v.get("kind") or None
+                p.fit_rank, p.kind = v["rank"], (v.get("kind") or None) if set_kinds(plan) else None
+            _judge_flags(p, v)
             picks.append(p)
         else:
             _note_refused([p])
@@ -2930,7 +3035,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 raw=raw, req=json.dumps(plan.get("requirements", []), ensure_ascii=False),
                 avoid=json.dumps(plan.get("avoid", []), ensure_ascii=False), minp=minp, maxp=maxp, items=items,
                 codes=json.dumps(codes, ensure_ascii=False), known=known_text, can_do=CAN_DO,
-                kinds=(f"The shopper wants a SET of different kinds: {json.dumps(set_kinds(plan))}. Judge each "
+                kinds=(f"The shopper wants a SET of different kinds, or didn't say which of these kinds they want: "
+                       f"{json.dumps(set_kinds(plan))}. Judge each "
                        "candidate on its own: ONE good item of any of these kinds fits (a single tie, a single belt); "
                        "the shopper buys the pieces separately, so never require one product that has every kind, "
                        "and requirements about the set as a whole (matching, one style) only rule out items that "
@@ -2966,7 +3072,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                     p = fresh[i]
                     if fit_first and not alternatives:  # the judge's order: best fit for this shopper first
                         p.fit_rank = ranked_before + place
-                        p.kind = str(m.get("kind") or "").strip().lower()[:40] or None
+                        # a set's kinds take turns on the list; a need's kinds stay together, in the judge's order
+                        # (live 2026-12-07: fans between the air coolers for "حاجة تبرد الأوضة")
+                        p.kind = str(m.get("kind") or "").strip().lower()[:40] or None if set_kinds(plan) else None
                     p.note = m.get("note")
                     p.unconfirmed = m.get("sure") is False
                     if p.unconfirmed and _names_code(p, codes):
@@ -2974,6 +3082,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                         # judge's note says (live 2026-11-24: Fresh FTM-8S flagged "model doesn't match")
                         p.unconfirmed, p.note = False, None
                     p.alternative = alternatives
+                    _judge_flags(p, {"copy": m.get("copy") is True, "other": m.get("other_kind") is True})
                     picks.append(p)
                     if not alternatives:
                         fits[id(p)] = p
@@ -2982,7 +3091,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 new = {_vid(p): {"fit": id(p) in fits, "sure": not p.unconfirmed if id(p) in fits else False,
                                  "note": (p.note or "")[:200] if id(p) in fits else "", "price": _paid(p), "at": now,
                                  **({"rank": p.fit_rank, "kind": p.kind} if id(p) in fits and p.fit_rank is not None
-                                    else {})}
+                                    else {}),
+                                 **({"copy": True} if p.suspect else {}),
+                                 **({"other": True} if p.variant == OTHER_KIND_LABEL else {})}
                        for p in fresh}
                 if typical:
                     new["_typical"] = {"price": typical, "at": now}
@@ -3017,6 +3128,10 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     return pool, picks, summary, typical, follow_ups
 
 
+# the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
+REVIEW_FAILED = ("الموديلات الذكية مشغولة دلوقتي فمقدرناش نراجع العروض اللي لقيناها ونتأكد إنها مناسبة لطلبك، "
+                 "ده مش معناه إن مفيش. جرب تاني كمان دقيقة.")
+OLDER_NOTE = "ودي نتيجة نفس الطلب من بحث سابق، والأسعار اتأكدنا منها تاني دلوقتي من صفحة كل متجر."
 NAMED_ONLY_NOTE = "اسمه ومقاسه مطابقين لطلبك بس ماقدرناش نأكد كل التفاصيل، اتأكد منه في صفحة المتجر"
 
 
@@ -3112,7 +3227,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                plan)
         SHELF_SHOWN.set(None)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
-                  "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts),
+                  "understood": plan.get("understood", ""), "summary": _honest_summary("", firsts, pending=True),
                   "note": "دي أول اختيارات في ميزانيتك من صفحات الأسعار بتاعتنا (أسعارها اتشيّكت النهارده)، ولسه بدور في باقي المتاجر..."})
         SHELF_SHOWN.set([p.to_dict() for p in firsts])
     else:
@@ -3219,9 +3334,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         products = [p for p in _dedupe(products) if _vid(p) not in early_ids]
     else:
         products = _dedupe(stocked + products)
+    review: dict = {}  # review["failed"]: no model could judge these offers now
     try:
         pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
-                                                                 vkey, known=pre["picks"] if pre else None)
+                                                                 vkey, known=pre["picks"] if pre else None, info=review)
         early = await first if first and pre else None
     except BaseException:
         for task in (first, fast, noon_task, shelf_ranked):
@@ -3410,12 +3526,26 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     picks = _shown_varied(_ordered(picks, options), plan)
     if (line := _budget_line(picks)) and line not in (summary or ""):
         summary = (summary or "") + line
-    if not picks and (minp is not None or maxp is not None):
+    stretch = []
+    if not picks and maxp is not None:
+        # nothing in the budget: the nearest of that kind a little over it, from our checked price pages, so the
+        # shopper doesn't leave empty-handed (live 2026-12-07: "لابتوب للدراسة والبرمجة تحت 25000" answered 0, no
+        # other choice shown). Each is an alternative marked "a bit over your budget", never mixed with fits
+        stretch = await asyncio.to_thread(_over_budget_shelf, plan, raw, maxp)
+        _label_other_models(stretch, raw)
+        picks = _ordered(stretch)
+    if (not picks or stretch) and (minp is not None or maxp is not None):  # (stretch: only when none fit)
         # said first and plainly: nothing of what they asked for in their budget (never an accessory or another
         # kind to fill the page, live 2026-12-04: a laptop table shown for "لابتوب تحت 20000")
         summary = (f"مالقيناش عرض مناسب لطلبك في ميزانيتك ({_budget_text(minp, maxp)}) واتأكدنا من سعره وتوفره من "
                    "صفحة المتجر دلوقتي." + (" اللي لقيناه من النوع ده سعره فوق ميزانيتك، ومكتوب تحت."
-                                             if over else "") + (f" {summary}" if summary else ""))
+                                             if over and not stretch else "")
+                   + (f" {STRETCH_NOTE.format(n=len(stretch))}" if stretch else "") + (f" {summary}" if summary else ""))
+    review_failed = bool(review.get("failed")) and not picks
+    if review_failed and (minp is not None or maxp is not None):  # (what the price alone settles is said first)
+        summary = f"{summary} {REVIEW_FAILED}".strip()
+    elif review_failed:  # not "0 fit": we couldn't look at them (main shows an earlier answer to it, if any)
+        summary = REVIEW_FAILED
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
@@ -3447,6 +3577,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "options": options,
         "max_price": maxp, "min_price": minp,
         "summary": summary,
+        "review_failed": review_failed,
         "over_budget": over[:4],  # left out after their page showed a price over the budget (named on the page)
         "suggestions": follow_ups,
         "candidates_checked": pool_size,
@@ -3626,6 +3757,22 @@ async def rank_shelf(shelf: list[Product], request: str) -> list[Product]:
             picked.append(p)
     picked += [p for p in shelf if p not in picked]
     return picked[:SHELF_MAX]
+
+
+OVER_STRETCH = 1.3  # nothing in the budget: the nearest offers up to this much over it are shown, marked
+OVER_SHOWN = 4
+STRETCH_NOTE = ("بس فيه {n} من نفس النوع فوق ميزانيتك بشوية لو تقدر تزوّد، أسعارهم متشيّكة من صفحة المتجر "
+                "ومتعلّم عليهم \"أغلى شوية من ميزانيتك\".")
+
+
+def _over_budget_shelf(plan: dict, raw: str, maxp: float) -> list[Product]:
+    """The cheapest few of our checked price pages (budget_shelf) of the kind asked, over the budget by at most
+    OVER_STRETCH: alternatives each marked "a bit over your budget" ([] for one exact model or no kind we list)."""
+    over = [p for p in budget_shelf(plan, raw, None, maxp * OVER_STRETCH) if _paid(p) > maxp]
+    over.sort(key=_paid)
+    for p in over[:OVER_SHOWN]:
+        p.alternative, p.best_deal, p.above_budget = True, False, maxp
+    return over[:OVER_SHOWN]
 
 
 def _shelf_note(n: int, minp, maxp) -> str:
@@ -4169,7 +4316,7 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
     return [p for p in picks if p.verified], unchecked, gone
 
 
-def _honest_summary(summary: str, picks: list[Product]) -> str:
+def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
     the answer says so first, and the alternatives are named as alternatives."""
@@ -4183,6 +4330,12 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
     exact = [p for p in picks if not p.alternative]
     what = ("للسعة اللي طلبتها" if any(p.other_size for p in picks) else "للموديل ده"
             if any(p.other_model for p in picks) else "للي طلبته بالظبط")
+    if not exact and pending:  # a preview while the search goes on: no verdict yet (live 2026-12-07: "0 تطابق" at
+        # 4 offers, then 10 matches in the answer)
+        best = min(picks, key=_paid)
+        looked = {"للسعة اللي طلبتها": "السعة اللي طلبتها", "للموديل ده": "الموديل ده"}.get(what, "اللي طلبته بالظبط")
+        return (f"لسه بنراجع باقي المتاجر وبندوّر على {looked}. لحد دلوقتي دي أقرب "
+                f"بدائل لقيناها ومتعلم على كل واحدة إنها بديل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
     if not exact:
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
@@ -4198,7 +4351,7 @@ def _honest_summary(summary: str, picks: list[Product]) -> str:
 
 
 # the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
-_LEAD = re.compile(r"^(?:مفيش تطابق مؤكد .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
+_LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
                    r"|أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?\.(?=\s|$)"
                    r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
@@ -4257,7 +4410,8 @@ def match_cards(d: dict) -> dict:
         names = {f.name for f in fields(Product)}
         picks = [Product(**{k: v for k, v in r.items() if k in names}) for r in results
                  if isinstance(r.get("price"), (int, float))]
-        summary = f"{_honest_summary('', picks)} {summary[m.end():]}".strip()
+        pending = summary.startswith("لسه بنراجع")  # (a preview's lead stays one)
+        summary = f"{_honest_summary('', picks, pending=pending)} {summary[m.end():]}".strip()
     summary = _says_only(summary, brands, not results)
     if summary != (d.get("summary") or ""):
         out["summary"] = summary
@@ -4593,7 +4747,7 @@ def _flag_price_outliers(picks: list[Product], typical: float | None = None) -> 
             ref, where = typical, ""  # the judge's estimate: never shown as a price
         else:
             continue
-        p.unconfirmed = True
+        p.unconfirmed = p.suspect = True
         p.best_deal = False
         usual = f"من سعره في {where} (حوالي {ref:,.0f} ج.م)" if where else "من سعره المعتاد"
         p.note = (f"السعر أقل بكتير {usual}، ممكن يكون تقليد أو غلط في الإعلان أو "

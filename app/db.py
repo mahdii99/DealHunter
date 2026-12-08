@@ -421,6 +421,14 @@ def cached_search(key: str, max_age: float) -> dict | None:
     return None
 
 
+def cached_search_at(key: str, max_age: float) -> tuple[float, dict] | None:
+    """Like cached_search, with the time it was saved."""
+    row = next(iter(_db.run("SELECT saved_at, payload FROM searches WHERE key = ?", (key,))), None)
+    if row and time.time() - row[0] < max_age:
+        return row[0], json.loads(row[1])
+    return None
+
+
 TRENDING_KEY = "__trending__"  # the request ideas under the search box are kept in `searches` under this request
 
 

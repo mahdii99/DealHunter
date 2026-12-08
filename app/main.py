@@ -39,7 +39,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, pricechart, problems, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, pricechart, problems, query, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -96,8 +96,11 @@ async def _lifespan(app):
     asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=24, thread_name_prefix="work"))
     _later(_load_saved_state())
     watch = asyncio.create_task(_watch_event_loop())
+    clock = asyncio.create_task(_clock()) if clock_wanted() else None
     yield
     watch.cancel()
+    if clock:
+        clock.cancel()
     faulthandler.cancel_dump_traceback_later()
     await asyncio.to_thread(agent.llm.flush_usage)  # today's LLM counts, so a restart doesn't forget them
     await asyncio.to_thread(websearch.flush_usage)  # and this month's web searches
@@ -107,7 +110,7 @@ app = FastAPI(title="Easy Found", lifespan=_lifespan)
 # Same request again within this time = answered from the price database (instant, saves the free quotas).
 CACHE_TTL = float(os.getenv("CACHE_HOURS", "6")) * 3600
 PLAN_TTL = 24 * 3600  # how long the plan of a first message is reused for the same words
-PLAN_VERSION = "__plan3__:"  # a new planner prompt: plans the older one made aren't reused
+PLAN_VERSION = "__plan4__:"  # a new planner prompt: plans the older one made aren't reused
 # New searches per visitor per day (each costs ~7 web searches and many LLM calls from the shared free quotas).
 # 0 = no limit (e.g. on your own PC). Searches answered from the cache don't count.
 DAILY_LIMIT = int(os.getenv("DAILY_LIMIT", "0"))
@@ -350,7 +353,8 @@ async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text:
     log.info("DONE in %.1fs: %d results (%s)", time.monotonic() - t, len(payload["results"]), payload.get("source"))
     log.info("=" * 70 + "\n")
     payload.update(query=q, count=len(payload["results"]), cached=False, demo=DEMO, market=mk)
-    if not DEMO and payload["results"]:
+    payload = await _older_answer(payload, key)
+    if not DEMO and payload["results"] and not payload.get("older_from"):
         await _db(db.add_price_context, payload["results"])  # before saving today's prices
         await _db(db.record_prices, payload["results"], mk)
         await _db(catalog.remember_found, payload["results"])  # the next shopper gets them from the index first
@@ -358,6 +362,28 @@ async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text:
         if payload["mode"] == "llm":
             await _db(db.save_search, key, mk, payload)
     return payload
+
+
+OLDER_DAYS = 14  # an answer to the same request this many days back stands in when no model could review now
+
+
+async def _older_answer(payload: dict, key: str) -> dict:
+    """No model could review the offers found now (agent.run's `review_failed`) and none is shown: never "0 fit", which
+    reads as "we looked and there's nothing" (live 2026-12-07: a T-shirt, 47 offers, "0 مناسب"). The answer says we
+    couldn't review now, and an earlier answer to the same request (reviewed then) is shown with its date, each price
+    checked on its store page again just now (agent.recheck)."""
+    if DEMO or payload.get("results") or not payload.get("review_failed"):
+        return payload
+    hit = await _db(db.cached_search_at, key, OLDER_DAYS * 86400)
+    if not hit or not hit[1].get("results"):
+        return payload
+    older = await agent.recheck(hit[1])
+    if not older.get("results"):
+        return payload
+    log.info("chat: no model could review now: an answer to the same request from %s, prices checked again",
+             time.strftime("%Y-%m-%d", time.gmtime(hit[0])))
+    return {**payload, "results": older["results"], "count": len(older["results"]), "older_from": hit[0],
+            "summary": agent.REVIEW_FAILED + " " + agent.OLDER_NOTE, "suggestions": []}
 
 
 MORE_PREFIX = "__more__:"  # `searches` rows: what another round in more stores needs, per saved answer
@@ -900,8 +926,11 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     # no LLM: the earlier request plus the new message; at the start, all their messages (the product is often in
     # the first one and the newest is a tapped option like 'دورلي على طول')
     # (an earlier message that only asked what to get, "مش عارف أجيب إيه", isn't searched with the product named after)
-    request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if turn.request else \
-        agent.plain_request([m["text"] for m in messages if m["role"] == "user"
+    # (another product than the earlier request, "حلة ضغط 6 لتر" after "دمبل 10 كيلو": searched alone, glued to the
+    # old request it searched the old product again, live 2026-12-07)
+    joins = turn.request and not query.another_product(newest, turn.request)
+    request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if joins else \
+        agent.plain_request([newest]) if turn.request else agent.plain_request([m["text"] for m in messages if m["role"] == "user"
                              and (m["text"] == newest or not agent.open_request(m["text"]))])
     if rng:  # the range set in the box is the budget: always applied, and part of the request (and its cache key)
         if plan:
@@ -934,6 +963,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
             return {"action": "ask", "question": payload["ask"], "options": [], "outage": True,
                     "request": turn.request, "results": [], "demo": DEMO, **budget}
         payload.update(query=request, count=len(payload["results"]), cached=False, demo=DEMO)
+        payload = await _older_answer(payload, db.cache_key(request, market.current().code))
     else:
         cached = await _db(db.cached_search, db.cache_key(request, market.current().code), CACHE_TTL)
         if client and not cached:  # counted before searching, so many searches sent at once can't pass the limit
@@ -1122,6 +1152,7 @@ async def admin_stats(request: Request, days: int = Query(7, ge=1, le=db.EVENTS_
         log.exception("admin: search use failed")
     try:  # when each scheduled job last ran, and which are late
         stats["jobs"] = await asyncio.to_thread(job_freshness)
+        stats["clock"] = dict(_CLOCK)
     except Exception:
         log.exception("admin: scheduled jobs failed")
     for row in stats.get("stores", []):  # which stores can pay us for these clicks (AFFILIATE_TAGS)
@@ -1166,13 +1197,152 @@ def job_freshness(now: float | None = None) -> list[dict]:
             continue  # nobody follows a price yet
         late = JOBS_LATE_HOURS[job]
         mine = [beats[e] for e in JOB_ENDPOINTS[job] if e in beats]
-        ran = max((b["start"] or 0 for b in mine), default=0) or None   # GitHub really started it (heartbeat)
+        ran = max((b["start"] or 0 for b in mine), default=0) or None   # GitHub's workflow really started it
         ok = max((b["ok"] or 0 for b in mine), default=0) or None
         failed = max((b["failed"] or 0 for b in mine), default=0) or None
-        seen = ran or at  # before the first heartbeat (just deployed): what the data says
+        # late = the data itself is old: the server's own clock runs overdue jobs too, so GitHub's heartbeat only
+        # tells whether that second way in still works
         out.append({"job": job, "last": at, "ran": ran, "ok": ok, "failed": bool(failed and failed >= (ok or 0)),
-                    "late_after_hours": late, "late": not seen or now - seen > late * 3600})
+                    "late_after_hours": late, "late": not at or now - at > late * 3600})
     return out
+
+
+# The server's own clock. GitHub's scheduled jobs run hours late or not at all (live 2026-11-30..12-08: "every 2 hours"
+# ran 2-3 times a day, the 05:23 price list run started as late as 23:20), so the deals list, the product pages and the
+# followed prices went stale for half a day. While the server is up it looks every CLOCK_EVERY minutes at when each job
+# last left its mark (db.last_job_runs: whoever ran it, GitHub or this clock) and runs the one that is overdue, one at a
+# time. GitHub's jobs stay as a second way in. On Render's free plan the server sleeps after 15 quiet minutes, so the
+# clock also asks the site's own address for /health each round (one free web service up all month is ~744 of its
+# 750 free hours); KEEP_AWAKE=0 turns that off, CLOCK=0 the whole clock.
+CLOCK_EVERY = 10 * 60
+CLOCK_FIRST = 3 * 60            # after a start: the saved state loads and the first visitors are served first
+CLOCK_DUE_HOURS = {"prices": 13, "deals": deals.REFRESH_HOURS, "pages": 2.5, "watches": 6}
+CLOCK_RUNNING_HOURS = 2         # a job started this recently (by GitHub or the clock) is left to finish
+# the price list's stores, read the way scrape-prices.yml reads them: the two big ones alone, the small ones together
+CLOCK_STORE_GROUPS = (["amazon.eg"], ["jumia.com.eg"], None)
+_JOB_STARTED: dict[str, float] = {}
+_CLOCK = {"on": False, "rounds": 0, "last_job": None, "last_at": None, "last_error": None, "awake_ping": None}
+
+
+def _started(job: str) -> None:
+    _JOB_STARTED[job] = time.time()
+
+
+def clock_due(runs: dict, now: float | None = None) -> list[str]:
+    """The jobs that are overdue, most important first (the price list feeds the deals and the pages)."""
+    now = now or time.time()
+    out = []
+    for job in ("prices", "deals", "pages", "watches"):
+        if now - _JOB_STARTED.get(job, 0) < CLOCK_RUNNING_HOURS * 3600:
+            continue
+        at = runs.get(job)
+        if job == "watches" and not at:
+            continue  # nobody follows a price yet
+        if not at or now - at > CLOCK_DUE_HOURS[job] * 3600:
+            out.append(job)
+    return out
+
+
+async def _clock_prices() -> None:
+    """What scrape-prices.yml does: every store's category pages, the new titles read, the deals list, the product
+    pages, the coupons and the followed prices."""
+    _started("prices")
+    small = [d for d in catalog.STORES if not any(d in g for g in CLOCK_STORE_GROUPS if g)]
+    for group in CLOCK_STORE_GROUPS:
+        report = await catalog.scrape(group or small)
+        log.info("clock: price list %s: %d products", ",".join(group or small)[:60],
+                 sum(r["products"] for r in report.values()))
+        await asyncio.to_thread(give_back_memory)
+    token = agent.llm.background()
+    try:
+        await catalog.understand(catalog.UNDERSTAND_MAX)
+    finally:
+        agent.llm.background_end(token)
+    await _build_deals()
+    await _clock_pages()
+    token = agent.llm.background()
+    try:
+        await coupons.refresh()
+    finally:
+        agent.llm.background_end(token)
+
+
+async def _clock_pages() -> None:
+    _started("pages")
+    token = agent.llm.background()
+    try:
+        await pages.build(pages.MAX_PAGES)
+    finally:
+        agent.llm.background_end(token)
+        await asyncio.to_thread(give_back_memory)
+
+
+async def _clock_watches() -> None:
+    if _WATCH_BUSY.locked():
+        return
+    _started("watches")
+    async with _WATCH_BUSY:
+        await _check_watches(30, False)
+
+
+async def _clock_deals() -> None:
+    if not deals._BUSY.locked():
+        await _refresh_deals()
+
+
+_CLOCK_JOBS = {"prices": _clock_prices, "deals": _clock_deals, "pages": _clock_pages, "watches": _clock_watches}
+
+
+async def _clock_round() -> str | None:
+    """One look at the jobs: runs the first overdue one (the next round runs the next). Returns its name."""
+    runs = await asyncio.to_thread(db.last_job_runs, market.current().code)
+    saved = await asyncio.to_thread(db.cached_search, db.cache_key(deals.KEY, market.current().code), 365 * 86400)
+    runs["deals"] = (saved or {}).get("checked_at")
+    due = clock_due(runs)
+    if not due:
+        return None
+    job, t = due[0], time.monotonic()
+    _CLOCK.update(last_job=job, last_at=time.time())
+    try:
+        await _CLOCK_JOBS[job]()
+        log.info("clock: %s done in %.0f s", job, time.monotonic() - t)
+        _CLOCK["last_error"] = None
+    except Exception as e:
+        log.exception("clock: %s failed", job)
+        _CLOCK["last_error"] = f"{job}: {type(e).__name__}: {e}"[:300]
+    return job
+
+
+async def _keep_awake(client: httpx.AsyncClient) -> None:
+    site = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+    if not site or os.getenv("KEEP_AWAKE", "1") == "0":
+        return
+    try:
+        r = await client.get(site + "/health", timeout=20)
+        _CLOCK["awake_ping"] = r.status_code
+    except Exception as e:
+        _CLOCK["awake_ping"] = type(e).__name__
+
+
+async def _clock() -> None:
+    _CLOCK["on"] = True
+    await asyncio.sleep(CLOCK_FIRST)
+    async with httpx.AsyncClient() as client:
+        while True:
+            await _keep_awake(client)
+            try:
+                await _clock_round()
+            except Exception:
+                log.exception("clock round failed")
+            _CLOCK["rounds"] += 1
+            await _keep_awake(client)  # a long job ran: the site's own address is asked again right away
+            await asyncio.sleep(CLOCK_EVERY)
+
+
+def clock_wanted() -> bool:
+    """On the live server (Render sets RENDER), unless CLOCK=0; anywhere else only with CLOCK=1."""
+    flag = os.getenv("CLOCK", "")
+    return flag == "1" or (flag != "0" and bool(os.getenv("RENDER")))
 
 
 class CouponIn(BaseModel):
@@ -1718,6 +1888,7 @@ async def check_watches(request: Request, limit: int = Query(30, ge=1, le=100), 
     # twice a day): a call made while a check is running leaves it to that one instead of opening the pages again
     if _WATCH_BUSY.locked():
         return {"checked": 0, "prices": 0, "alerts": 0, "failed": {}, "busy": True}
+    _started("watches")
     async with _WATCH_BUSY:
         return await _check_watches(limit, every)
 
@@ -1805,6 +1976,7 @@ async def scrape_catalog(request: Request, store: str = Query("", max_length=300
     stores = [d for d in store.split(",") if d] or None
     if stores and not set(stores) <= set(catalog.STORES):
         raise HTTPException(400, f"unknown store, one of: {', '.join(catalog.STORES)}")
+    _started("prices")
     report = await catalog.scrape(stores, [c for c in category.split(",") if c] or None, pages or None)
     return {"report": report, "total": sum(r["products"] for r in report.values())}
 
@@ -1830,6 +2002,11 @@ async def build_deals(request: Request):
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
+    return await _build_deals()
+
+
+async def _build_deals() -> dict:
+    _started("deals")
     token = agent.llm.background()  # waits for shoppers' searches
     before = await asyncio.to_thread(deals._saved)
     try:
@@ -1842,6 +2019,7 @@ async def build_deals(request: Request):
 
 
 async def _refresh_deals(force: bool = False) -> dict:
+    _started("deals")
     token = agent.llm.background()  # waits for shoppers' searches
     before = await asyncio.to_thread(deals._saved)
     try:
@@ -1884,6 +2062,7 @@ async def build_pages(request: Request, limit: int = Query(pages.MAX_PAGES, ge=1
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
+    _started("pages")
     token = agent.llm.background()  # waits for shoppers' searches
     try:
         return await pages.build(limit)
@@ -2280,25 +2459,36 @@ def _dropped_today(d: dict, now: float | None = None) -> bool:
     return bool(changed) and now - changed[-1][0] <= 26 * 3600 and changed[-1][1] > d["price"] + 1
 
 
+MIN_PROVEN_SHOWN = 12  # fewer deals we measured ourselves than this: the page opens on all of them (one or two cards
+                       # alone look like a broken page to a shopper)
+
+
 def _deals_html(got: dict, site: str) -> str:
     from html import escape as e
     from urllib.parse import quote
     cards, stores, cats = [], {}, {}
     rows = got.get("deals") or []
+    n_store = 0
     for i, (d, f) in enumerate(zip(rows, deals.facets(rows))):
         dom = coupons.domain_of(d["url"])
         stores[dom] = coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]
         cats[d["category"]] = deals.category_name(d["category"])
         ours = d.get("was_from") == "ours"  # the store shows no "before" price: ours isn't crossed out as if it were
+        sure = deals.proven(d)  # we measured it: only then the big "-N%", the crossed-out price and "you save X"
         why = (f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)" if ours else
                "أرخص سعر ليه في 30 يوم" if d["kind"] == "drop" else
-               "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else "خصم المتجر نفسه")
+               "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else
+               "المتجر كاتب سعره قبل الخصم وشفناه بيطلبه" if sure else
+               f"المتجر بيقول خصم {d['pct']}% (من سعر ماشفناهوش)")
+        if not sure:
+            n_store += 1
         save = max(0, d["was"] - d["price"])
         checked = (f'<span class="chk" data-ago="{d["checked_at"]:.0f}"></span>' if d.get("checked_at") else "")
         img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"), ours=bool(d.get("pic")))
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
-        strike = "" if ours else f"<s>{_money(d['was'])}</s>"
+        strike = "" if ours or not sure else f"<s>{_money(d['was'])}</s>"
+        badge = f'<b class="pct">-{d["pct"]}%</b>' if sure else ""
         fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
@@ -2306,23 +2496,25 @@ def _deals_html(got: dict, site: str) -> str:
                 f'📈 تاريخ السعر</button>')
         # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
         words = " ".join(d["title"].split()[:5])
-        was_said = f'أقل سعر ليه في 30 يوم ({_money(d["was"])})' if ours else f'بدل {_money(d["was"])}'
-        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said} (-{d["pct"]}%) في {stores[dom]}\n'
+        was_said = (f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
+                    f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
+        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
                f'{site}/deals?q={quote(words)}')
         hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/?text={quote(msg)}" target="_blank" '
                 f'rel="noopener" aria-label="ابعته لحد على واتساب" title="ابعته على واتساب">{WA_ICON}</a></div>')
         cards.append(
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
-            f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" data-u="{e(d["url"])}"'
-            f'{" data-new=1" if fresh else ""}>'
+            f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" '
+            f'data-u="{e(d["url"])}" data-k="{"ok" if sure else "store"}"{" data-new=1" if fresh else ""}>'
             f'<a class="dl" href="/go?src=deals&amp;u={quote(d["url"], safe="")}" '
             f'target="_blank" rel="noopener nofollow sponsored"><span class="pic">{img}'
-            f'<b class="pct">-{d["pct"]}%</b>{"<b class=nw>📉 نزل النهارده</b>" if fresh else ""}'
+            f'{badge}'
+            f'{"<b class=nw>📉 نزل النهارده</b>" if fresh else ""}'
             f'<span class="ok">✓ السعر متأكد منه</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
             f'<span class="p">{_money(d["price"])}</span>{strike}'
-            f'{f"<span class=save>توفّر {_money(save)}</span>" if save >= 1 else ""}'
+            f'{f"<span class=save>توفّر {_money(save)}</span>" if save >= 1 and sure else ""}'
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
     when = got.get("checked_at")
@@ -2336,9 +2528,19 @@ def _deals_html(got: dict, site: str) -> str:
     if cards:
         store_opts = "".join(f'<option value="{e(k)}">{e(v)}</option>'
                              for k, v in sorted(stores.items(), key=lambda x: x[1]))
-        tools = ('<div class="tools" id="dealsUI"><label class="search"><span aria-hidden="true">🔍</span>'
+        # what kind of discount: the ones we measured ourselves first (the page's promise), the stores' own claims
+        # on their own tab (reviewer 2026-12-06: 97% of the cards were the stores' numbers, shown like ours)
+        n_ok = len(cards) - n_store
+        kdef = "ok" if n_ok >= MIN_PROVEN_SHOWN and n_store else "all"
+        kinds = ('<div class="chips kinds" data-f="kind" role="group" aria-label="نوع الخصم">'
+                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">✅ نزول قسناه بنفسنا '
+                 f'<span>({n_ok})</span></button>'
+                 f'<button type="button" data-v="store" aria-pressed="false">🏷️ خصومات المتاجر <span>({n_store})</span></button>'
+                 f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">الكل</button></div>'
+                 if n_ok and n_store else "")
+        tools = (f'<div class="tools" id="dealsUI" data-kdef="{kdef}"><label class="search"><span aria-hidden="true">🔍</span>'
                  '<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
-                 'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' +
+                 'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' + kinds +
                  _chips("cat", "القسم", sorted(cats.items(), key=lambda x: x[1])) +
                  '<div id="sub"></div><div class="more"><button type="button" id="newbtn" class="newbtn" '
                  'aria-pressed="false" hidden>🆕 الجديد <span></span></button>'
@@ -2355,11 +2557,12 @@ def _deals_html(got: dict, site: str) -> str:
                  + FOLLOW_JS + '</dialog>')
     stamp = (f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
              'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>' if when else "")
-    return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة بخصم حقيقي | Easy Found")
-            .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك و2B وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها فعلاً عن آخر 30 يوم، "
-                               "واتأكدنا من سعر كل واحد في صفحة المتجر.")
+    return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | Easy Found")
+            .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
+                               "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
             .replace("{H1}", "أحسن العروض النهارده")
-            .replace("{LEAD}", "منتجات نزل سعرها فعلاً عن أقل سعر شفناه في آخر 30 يوم، وبعدها خصومات المتاجر الكبيرة.")
+            .replace("{LEAD}", "منتجات نزل سعرها فعلاً عن أقل سعر شفناه في آخر 30 يوم، ومعاها تاب لخصومات المتاجر "
+                              "(الخصم ده رقم المتجر نفسه، مش قياسنا).")
             .replace("{BODY}", stamp + tools + body))
 
 
@@ -2511,7 +2714,8 @@ document.querySelectorAll('.deal,.coupon').forEach(function(c){c.hidden=Object.k
 var grid=document.getElementById('grid'),cards=[].slice.call(grid.children),sub=document.getElementById('sub'),
 qi=document.getElementById('q'),sortI=document.getElementById('sort'),storeI=document.getElementById('store'),
 countEl=document.getElementById('count'),resets=document.querySelectorAll('.reset'),none=document.getElementById('none');
-var st={q:'',cat:'',brand:'',store:'',sort:'',fresh:''},nb=document.getElementById('newbtn');
+var kdef=ui.dataset.kdef||'all',kr=ui.querySelector('.kinds');
+var st={q:'',cat:'',brand:'',store:'',sort:'',fresh:'',kind:kdef},nb=document.getElementById('newbtn');
 // the first PAGE cards, then more on a tap: a phone doesn't lay out every deal at once
 var PAGE=40,limit=PAGE,more=document.getElementById('moredeals');
 more.addEventListener('click',function(){limit+=PAGE;render(true);});
@@ -2531,6 +2735,7 @@ var bare=w.replace(/^(وال|بال|لل|ال|و)/,'');return bare.length>1&&bar
 function ok(c,skip){var d=c.dataset;
 if(st.store&&d.store!==st.store)return false;if(st.cat&&d.cat!==st.cat)return false;
 if(skip!=='brand'&&st.brand&&d.brand!==st.brand)return false;if(st.fresh&&!d.new)return false;
+if(skip!=='kind'&&st.kind!=='all'&&d.k!==st.kind)return false;
 return words().every(function(w){return hasWord(c,w);});}
 function brands(){
 var n={},names={};cards.forEach(function(c){if(!ok(c,'brand'))return;var k=c.dataset.brand;if(!k)return;n[k]=(n[k]||0)+1;names[k]=c.dataset.bn;});
@@ -2547,18 +2752,22 @@ low:function(a,b){return a.dataset.price-b.dataset.price;},high:function(a,b){re
 var k=0;cards.slice().sort(by).forEach(function(c){grid.appendChild(c);if(!c.hidden&&++k>limit)c.hidden=true;});
 more.hidden=shown<=limit;more.textContent='اعرض '+Math.min(PAGE,shown-limit).toLocaleString('ar-EG')+' كمان (باقي '+(shown-limit).toLocaleString('ar-EG')+')';
 sub.innerHTML=st.cat?brands():'';
-var any=Object.keys(st).some(function(k){return st[k];});
+var any=Object.keys(st).some(function(k){return k==='kind'?st.kind!==kdef:st[k];});
+if(kr){var kn={ok:0,store:0};cards.forEach(function(c){if(ok(c,'kind'))kn[c.dataset.k]++;});
+kr.querySelectorAll('button span').forEach(function(x){var v=x.parentNode.dataset.v;x.textContent='('+kn[v].toLocaleString('ar-EG')+')';});}
 countEl.textContent=shown.toLocaleString('ar-EG')+' عرض';
 resets.forEach(function(r){r.hidden=!any;});nb.setAttribute('aria-pressed',st.fresh?'true':'false');none.hidden=shown>0;grid.hidden=shown===0;
 ui.querySelectorAll('.chips').forEach(function(row){var f=row.dataset.f;row.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',x.dataset.v===st[f]?'true':'false');});});
-try{var u=new URLSearchParams();Object.keys(st).forEach(function(k){if(st[k])u.set(k,st[k]);});
+try{var u=new URLSearchParams();Object.keys(st).forEach(function(k){if(st[k]&&!(k==='kind'&&st[k]===kdef))u.set(k,st[k]);});
 history.replaceState(null,'',location.pathname+(u.toString()?'?'+u:''));}catch(e){}}
 ui.addEventListener('click',function(e){var b=e.target.closest('.chips button');if(!b)return;var f=b.closest('.chips').dataset.f;
 st[f]=b.dataset.v;if(f==='cat')st.brand='';render();});
 var t;qi.addEventListener('input',function(){clearTimeout(t);t=setTimeout(function(){st.q=qi.value.trim();render();},150);});
 [[sortI,'sort'],[storeI,'store']].forEach(function(p){p[0].addEventListener('change',function(){st[p[1]]=p[0].value;if(p[1]==='store')st.brand='';render();});});
-resets.forEach(function(r){r.addEventListener('click',function(){Object.keys(st).forEach(function(k){st[k]='';});qi.value=sortI.value=storeI.value='';render();});});
-try{var u=new URLSearchParams(location.search);Object.keys(st).forEach(function(k){if(u.get(k))st[k]=u.get(k).slice(0,80);});}catch(e){}
+resets.forEach(function(r){r.addEventListener('click',function(){Object.keys(st).forEach(function(k){st[k]='';});st.kind=kdef;qi.value=sortI.value=storeI.value='';render();});});
+try{var u=new URLSearchParams(location.search);Object.keys(st).forEach(function(k){if(u.get(k))st[k]=u.get(k).slice(0,80);});
+if(u.get('q')&&!u.get('kind'))st.kind='all';}catch(e){}
+if(['ok','store','all'].indexOf(st.kind)<0)st.kind=kdef;
 qi.value=st.q;sortI.value=st.sort;storeI.value=st.store;render();
 var dlg=document.getElementById('hs'),hb=document.getElementById('hsb');
 function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م';}

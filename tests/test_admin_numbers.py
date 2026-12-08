@@ -158,7 +158,7 @@ def test_people_clicks_by_source_and_bots_on_the_admin_page(monkeypatch):
     assert not main.is_bot(type("R", (), {"headers": {"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"}})())
 
 
-def test_scheduled_jobs_leave_a_heartbeat_that_wins_over_the_data(monkeypatch):
+def test_scheduled_jobs_leave_a_heartbeat_shown_next_to_the_data(monkeypatch):
     from app import deals, market
     monkeypatch.setenv("CRON_SECRET", "s")
     now = time.time()
@@ -167,7 +167,8 @@ def test_scheduled_jobs_leave_a_heartbeat_that_wins_over_the_data(monkeypatch):
     db.add_event("job", "cron", action="deals-refresh", detail="start")
     db._db.run("UPDATE events SET at = ? WHERE kind = 'job'", (now - 30 * 3600,))  # GitHub last ran it 30 h ago
     jobs = {j["job"]: j for j in main.job_freshness(now)}
-    assert jobs["deals"]["late"] and abs(jobs["deals"]["last"] - (now - 60)) < 1
+    assert not jobs["deals"]["late"] and abs(jobs["deals"]["last"] - (now - 60)) < 1  # fresh (the server's clock)
+    assert abs(jobs["deals"]["ran"] - (now - 30 * 3600)) < 5                            # GitHub's run: 30 h ago
     c = TestClient(main.app)
     c.post("/api/cron/coupons", headers={"x-cron-secret": "s"})
     c.post("/api/cron/coupons", headers={"x-cron-secret": "wrong"})  # not ours: no heartbeat

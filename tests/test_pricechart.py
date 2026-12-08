@@ -85,7 +85,7 @@ def test_a_fake_store_discount_is_not_listed_as_a_deal():
                "VALUES ('EG', 'https://j.eg/c', 'Jumia', 'Honor X5c', 8250, 11000, 1, ?)", (time.time(),))
     db.save_catalog([{"url": "https://j.eg/c", "store": "Jumia", "title": "Honor X5c", "price": 8250, "old_price": 11000}],
                     "EG", "phones", history=False)
-    _seen("https://j.eg/e", 7000, old=9000, title="Tecno Spark")  # no history yet: the store's number, said so
+    _seen("https://j.eg/e", 7000, old=8500, title="Tecno Spark")  # no history yet: the store's number, said so
     got = deals.candidates()
     assert [d["title"] for d in got] == ["Tecno Spark"]
 

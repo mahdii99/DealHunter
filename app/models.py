@@ -41,6 +41,8 @@ class Product:
     kind: Optional[str] = None  # the kind of product the judge says it is ("necktie"): a set's kinds take turns
     other_sellers_from: Optional[float] = None  # the page itself shows other sellers of this product from this lower
     # price ("Prices from other sellers From 8,600 LE"): named on the card, never shown as this offer's price
+    suspect: bool = False  # may not be genuine (a copy, or a price far under what the same item costs): shown after
+    # the offers that aren't, whatever its price, never as the best deal
     variant: Optional[str] = None  # what makes this offer differ from others of the same name, shown on its card,
     # e.g. a perfume's concentration "EDT" / "EDP" when the results mix them
 

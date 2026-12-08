@@ -1151,9 +1151,9 @@ def test_too_cheap_for_a_genuine_one_is_flagged_even_with_few_offers(monkeypatch
     monkeypatch.setattr(llm, "ask_json", fake_ask)
     out = asyncio.run(agent.run("برفان ديور سوفاج 100 مل",
                                 plan={"action": "search", "request": "برفان ديور سوفاج 100 مل", "queries": ["dior sauvage"]}))
-    cheap, ok = out["results"]
-    assert cheap["unconfirmed"] and not cheap["best_deal"] and "تقليد" in cheap["note"]
-    assert not ok["unconfirmed"]
+    ok, cheap = out["results"]  # the one that may be a copy goes after the genuine one, whatever its price
+    assert cheap["unconfirmed"] and cheap["suspect"] and not cheap["best_deal"] and "تقليد" in cheap["note"]
+    assert not ok["unconfirmed"] and not ok["suspect"]
 
 
 def test_slow_or_big_stores_are_not_skipped_and_blocks_expire():
