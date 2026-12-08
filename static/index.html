@@ -748,7 +748,7 @@ function trustBadge(p) {
   if (sc >= 40) return `<span class="badge" title="${tip}">${lang === 'ar' ? 'ثقة متوسطة' : 'Medium trust'} ${pct(sc)}</span>`;
   return `<span class="badge warn" title="${tip}">${lang === 'ar' ? 'متجر غير مؤكد' : 'Unverified store'}</span>`;
 }
-const COND = {used: ['مستعمل', 'Used'], refurbished: ['مجدد', 'Refurbished'], 'open box': ['أوبن بوكس', 'Open box']};
+const COND = {used: ['مستعمل', 'Used'], refurbished: ['مجدد', 'Refurbished'], 'open box': ['أوبن بوكس', 'Open box'], 'maybe used': ['اتأكد إنه جديد', 'Check it is new']};
 const L = (ar, en) => lang === 'ar' ? ar : en;
 function histLine(p) {  // what this store's price was before (our own price list + earlier searches)
   const v = p.price_verdict;  // app/pricechart.verdict: judged on this page's last 30 days

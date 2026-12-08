@@ -72,7 +72,7 @@ def test_a_need_keeps_the_judges_order_and_the_kinds(monkeypatch):
     picks, prompt = _judge(monkeypatch, {"matches": [
         {"id": 2, "sure": True, "kind": "Car Cover"}, {"id": 0, "sure": True, "kind": "keychain"}]}, plan)
     assert [(p.fit_rank, p.kind) for p in picks] == [(0, "car cover"), (1, "keychain")]
-    assert 'SET of different kinds: ["car cover", "keychain"]' in prompt
+    assert 'SET of different kinds, or didn\'t say which of these kinds they want: ["car cover", "keychain"]' in prompt
     assert [p.price for p in agent._show_order(picks)] == [900, 175]  # best fit first, not cheapest
 
 
