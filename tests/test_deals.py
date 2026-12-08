@@ -31,18 +31,18 @@ def test_a_real_drop_comes_before_a_store_discount_and_small_moves_are_ignored()
     _seen("https://j.eg/a", "Galaxy A56", 23000)                       # -12% vs our history
     _seen("https://j.eg/b", "Redmi 15", 10000, days_ago=3)
     _seen("https://j.eg/b", "Redmi 15", 9800)                          # -2%: not a deal
-    _seen("https://j.eg/c", "Honor X5c", 8250, old=11000)              # store says -25%
+    _seen("https://j.eg/c", "Honor X5c", 8250, old=10000)              # store says -18%
     _seen("https://j.eg/d", "Oppo A6", 6899, old=7499)                 # store says -8%, 600 pounds: too small
     got = deals.candidates()
-    assert [(d["title"], d["kind"], d["pct"]) for d in got] == [("Galaxy A56", "drop", 12), ("Honor X5c", "store", 25)]
+    assert [(d["title"], d["kind"], d["pct"]) for d in got] == [("Galaxy A56", "drop", 12), ("Honor X5c", "store", 18)]
     assert got[0]["was"] == 26000
 
 
 def test_only_deals_still_at_that_price_on_their_page_are_listed(monkeypatch):
     _seen("https://j.eg/a", "Galaxy A56", 26000, days_ago=5)
     _seen("https://j.eg/a", "Galaxy A56", 23000)
-    _seen("https://j.eg/c", "Honor X5c", 8250, old=11000)
-    _seen("https://j.eg/e", "Tecno Spark", 7000, old=9000)
+    _seen("https://j.eg/c", "Honor X5c", 8250, old=10000)
+    _seen("https://j.eg/e", "Tecno Spark", 7000, old=8500)
 
     async def checked(picks, options="", patient=False, use_llm=True):
         out = []
@@ -98,7 +98,7 @@ def test_many_candidates_are_checked_a_batch_at_a_time(monkeypatch):
 def test_cheap_accessories_found_by_a_category_search_go_under_accessories():
     for i in range(12):
         _seen(f"https://a.eg/w{i}", f"Washer {i}", 20000 + i * 100, old=25000 + i * 100)
-    _seen("https://a.eg/bag", "Shoe washing bag", 88, old=142)
+    _seen("https://a.eg/bag", "Shoe washing bag", 88, old=105)
     db._db.run("UPDATE catalog SET category = 'washers'")
     got = {d["title"]: d["category"] for d in deals.candidates()}
     assert got["Shoe washing bag"] == "accessories" and got["Washer 0"] == "washers"
@@ -121,7 +121,7 @@ def test_the_deals_check_makes_no_llm_call_and_covers_every_batch(monkeypatch):
 
 
 def test_broad_sections_are_in_the_deals_too():
-    db.save_catalog([{"url": "https://j.eg/sock", "store": "Jumia", "title": "Socks", "price": 50, "old_price": 100}],
+    db.save_catalog([{"url": "https://j.eg/sock", "store": "Jumia", "title": "Socks", "price": 50, "old_price": 62}],
                     "EG", "fashion")
     _seen("https://j.eg/p1", "Phone 1", 8000, old=10000)
     assert {d["title"] for d in deals.candidates()} == {"Phone 1", "Socks"}
@@ -234,8 +234,8 @@ def test_big_savings_count_and_huge_unproven_discounts_dont():
 def test_a_heater_in_a_broad_section_is_shown_with_the_heaters():
     for i in range(10):
         _seen(f"https://a.eg/h{i}", f"Water Heater {i}", 4000 + i * 100, old=5000 + i * 100)
-    _seen("https://b.eg/x", "Ariston Electric Water Heater 50 Liter", 4099, old=5200)
-    _seen("https://b.eg/y", "Magic Pencil", 21.9, old=30)
+    _seen("https://b.eg/x", "Ariston Electric Water Heater 50 Liter", 4099, old=5000)
+    _seen("https://b.eg/y", "Magic Pencil", 21.9, old=26)
     db._db.run("UPDATE catalog SET category = 'heaters' WHERE url LIKE 'https://a.eg/%'")
     db._db.run("UPDATE catalog SET category = 'home' WHERE url LIKE 'https://b.eg/%'")
     got = {d["title"]: d["category"] for d in deals.candidates()}
@@ -271,7 +271,7 @@ def test_history_is_read_a_chunk_at_a_time_and_only_picked_deals_get_a_chart(mon
     # the whole price list's 30 days at once took the free server's memory (restarted mid-run): chunks give the same
     _seen("https://j.eg/a", "Galaxy A56", 26000, days_ago=5)
     _seen("https://j.eg/a", "Galaxy A56", 23000)
-    _seen("https://j.eg/c", "Honor X5c", 8250, old=11000)
+    _seen("https://j.eg/c", "Honor X5c", 8250, old=10000)
     _seen("https://j.eg/b", "Redmi 15", 9800)
     whole = deals.candidates()
     real = db.history_chunks
@@ -323,14 +323,14 @@ def test_a_thin_run_keeps_the_shown_list_and_a_whole_one_replaces_it(monkeypatch
 
 
 def test_an_old_list_is_still_shown_and_its_pages_are_checked_again(monkeypatch):
-    _list([_shown_deal(1), _shown_deal(2), _shown_deal(3), _shown_deal(4, price=9000)], hours_ago=16)  # the next run was skipped
+    _list([_shown_deal(1, price=8500), _shown_deal(2), _shown_deal(3), _shown_deal(4, price=9000)], hours_ago=16)  # the next run was skipped
     assert len(deals.current()["deals"]) == 4  # 16 hours old: still shown, each card says when it was checked
 
     async def checked(picks, options="", patient=False, use_llm=True):
         out, waiting = [], []
         for p in picks:
             if p.title == "Phone 1":
-                p.price = 7500  # cheaper now
+                p.price = 8100  # cheaper now
             elif p.title == "Phone 2":
                 p.price = 9900  # dearer: not this deal any more
             elif p.title == "Phone 3":
@@ -346,7 +346,7 @@ def test_an_old_list_is_still_shown_and_its_pages_are_checked_again(monkeypatch)
     assert got["saved"] and got["confirmed"] == 2 and got["dropped"] == 2
     shown = {d["title"]: d for d in deals.current()["deals"]}
     assert set(shown) == {"Phone 1", "Phone 4"}
-    assert shown["Phone 1"]["price"] == 7500 and shown["Phone 1"]["pct"] == 25
+    assert shown["Phone 1"]["price"] == 8100 and shown["Phone 1"]["pct"] == 19
     assert time.time() - shown["Phone 1"]["checked_at"] < 60 and time.time() - shown["Phone 4"]["checked_at"] > 15 * 3600
     assert asyncio.run(deals.refresh())["skipped"] == "fresh"
 
