@@ -1683,7 +1683,7 @@ def test_search_engines_can_find_and_verify_the_site(monkeypatch):
         monkeypatch.setenv("GOOGLE_SITE_VERIFICATION", "google1a2b3c.html")
         assert c.get("/google1a2b3c.html").text == "google-site-verification: google1a2b3c.html"
         assert c.get("/googlezzz.html").status_code == 404
-        assert "Easy Found" in c.get("/").text
+        assert "ScoutMM" in c.get("/").text
 
 
 def test_more_stores_reach_the_judge_and_deals_come_first():
