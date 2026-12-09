@@ -847,6 +847,8 @@ KNOWN_PAGES_EXTRA = 5    # ... except a well-known store's pages, which get this
                          # their offers matter most, and their big pages are the slowest to read on the free server)
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
 READER_DEADLINE = 12     # the reader service (Tavily Extract / Jina) for pages we couldn't open
+READER_ENOUGH = 15       # ... unless the pages that opened gave this many offers already: then
+READER_SHORT = 6         # ... this much
 
 
 async def _within(seconds: float, coros: list, more: tuple[float, list[bool]] | None = None) -> list:
@@ -2172,7 +2174,11 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         if failed and llm.available():
             # the reader service gets part of the reading time and returns what it has by then; the LLM needs the rest
             failed = [u for u, _ in worth_reading([(u, "") for u in failed], MAX_READER_PAGES)]
-            texts, why = await fetchers.read_pages(client, failed, deadline=READER_DEADLINE)
+            # with plenty of offers from the pages that opened, the reader gets a short wait: the paid readers'
+            # fresh crawls mostly take longer than the whole wait, and every search waited for them before the judge
+            # (live 2026-12-09: "reading" 12.0 s with every page "reader too slow" in 4 of 4 clothes searches)
+            texts, why = await fetchers.read_pages(
+                client, failed, deadline=READER_DEADLINE if len(products) < READER_ENOUGH else READER_SHORT)
             for u, text in texts.items():
                 errors.pop(trust.domain(u), None)
                 later.append((u, text))
