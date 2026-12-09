@@ -195,7 +195,7 @@ def test_admin_limits_show_each_daily_limit_used_and_left(monkeypatch):
     assert rows["gemini-flash-latest"]["used"] == 20 and rows["gemini-flash-latest"]["left"] == 0
     assert rows["gemini-flash-lite-latest"]["limit"] == 500 and rows["gemini-flash-lite-latest"]["left"] == 499
     assert rows["gemini gemma"]["used"] == 0 and rows["gemini gemma"]["limit"] == 14400   # unused, still shown
-    assert rows["groq llama-3.1-8b"]["limit"] == 14400 and rows["groq other models"]["limit"] == 1000
+    assert "groq llama-3.1-8b" not in rows and rows["groq other models"]["limit"] == 1000  # (Groq dropped it)
     assert "openrouter:*" not in rows                                                      # no key
     assert rows["meta/llama-3.3-70b-instruct"]["limit"] is None and rows["meta/llama-3.3-70b-instruct"]["used"] == 1
     assert 0 < rows["gemini-flash-latest"]["resets_at"] - time.time() <= 86400

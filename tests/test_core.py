@@ -2762,3 +2762,61 @@ def test_model_json_with_notes_and_trailing_commas():
     got = llm._json(text)
     assert got == {"action": "search", "url": "https://x.com/a//b", "note": 'say "hi" // not a comment',
                    "max_price": None, "queries": ["a", "b"]}
+
+
+def test_gemini_thoughts_are_not_the_answer():
+    r = httpx.Response(200, json={"candidates": [{"content": {"parts": [
+        {"text": "Let me find the price... maybe 12,500?", "thought": True}, {"text": '{"price": 10999}'}]}}]})
+    assert llm._json(llm._text("gemini", r)) == {"price": 10999}
+
+
+def test_zai_asked_without_thinking(monkeypatch):
+    monkeypatch.setenv("ZAI_API_KEY", "x")
+    sent = []
+
+    class Client:
+        async def post(self, url, headers=None, json=None):
+            sent.append((url, dict(json)))
+            return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]})
+    asyncio.run(llm._compat("zai", Client(), "glm-4.7-flash", "p"))
+    assert sent[0][0] == "https://api.z.ai/api/paas/v4/chat/completions"
+    assert sent[0][1]["thinking"] == {"type": "disabled"}
+
+
+def test_scrapingant_reads_pages_as_markdown(monkeypatch):
+    from app import fetchers
+    monkeypatch.setenv("SCRAPINGANT_API_KEY", "k")
+    asked = []
+
+    class Client:
+        async def get(self, url, params=None, headers=None, timeout=None):
+            asked.append((url, params, headers))
+            return httpx.Response(200, json={"url": params["url"], "markdown": "# Phone\nEGP 10,999"})
+    got = asyncio.run(fetchers._scrapingant(Client(), ["https://shop.example/p/1"]))
+    assert got == {"https://shop.example/p/1": "# Phone\nEGP 10,999"}
+    assert asked[0][1]["browser"] == "false" and asked[0][2] == {"x-api-key": "k"}
+
+
+def test_big_prompt_not_hedged_to_a_token_limited_model(monkeypatch):
+    monkeypatch.setattr(llm, "_COOLDOWN", {})
+    monkeypatch.setattr(llm, "PERSIST", False)
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+    monkeypatch.setattr(llm, "HEDGE_MIN", 0.05)
+    monkeypatch.setattr(llm, "HEDGE_SHARE", 0.01)
+    asked = []
+
+    async def slow(client, model, prompt, on_text=None):
+        asked.append(model)
+        await asyncio.sleep(0.4)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    async def attempts(client):
+        return [("nvidia", "meta/llama-3.3-70b-instruct", slow), ("groq", "openai/gpt-oss-120b", slow)]
+    monkeypatch.setattr(llm, "_attempts", attempts)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "_LAST_GOOD", [])
+    asyncio.run(llm.ask_json("x" * 20000, step="judge"))
+    assert asked == ["meta/llama-3.3-70b-instruct"]
+    asked.clear()
+    asyncio.run(llm.ask_json("small", step="judge"))
+    assert len(asked) == 2  # a small call is still hedged

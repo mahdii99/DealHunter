@@ -200,12 +200,13 @@ GEMMA_MIN_SIZE = 12  # billions of parameters: the small Gemma models get produc
 
 # lite first: it answers in ~3s; the full flash model often times out on the free tier (mahdy's check, 2026-11-10)
 GEMINI_PREFERRED = ("gemini-flash-lite-latest", "gemini-flash-latest")
+GEMINI_MODELS = 5  # Gemini models asked (lite and newest first), besides Gemma
 # (each Groq model has its own per-minute and daily limits; llama-4-scout and llama-3.1-8b have the biggest ones,
 # so page reading spreads over them while gpt-oss-120b is kept for planning and judging)
 GROQ_PREFERRED = ("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b",
                   "meta-llama/llama-4-scout-17b-16e-instruct", "qwen/qwen3-32b", "llama-3.1-8b-instant",
                   "meta-llama/llama-4-maverick-17b-128e-instruct")
-FAST_BULK = ("groq", "cerebras", "cloudflare")  # answer in ~1-3 s: page reading goes here first, spread over their models
+FAST_BULK = ("groq", "cerebras", "cloudflare", "zai")  # answer in ~1-3 s: page reading goes here first, spread over their models
 # Other free tiers with the same (OpenAI-style) API. Each one added = more requests per minute/day for free.
 # provider -> (base url, key in .env, preferred models; the rest are discovered from the provider's list)
 COMPAT = {
@@ -220,6 +221,8 @@ COMPAT = {
     # only free models (50/day); "openrouter/free" lets OpenRouter route to whichever free model is up
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", ("openrouter/free",)),
     "cerebras": ("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", ("gpt-oss-120b", "llama-3.3-70b", "qwen-3-32b")),
+    # Z.ai's GLM Flash models: free with an e-mail sign-up, no card (z.ai, ~1,000 requests a day, ~1 a second)
+    "zai": ("https://api.z.ai/api/paas/v4", "ZAI_API_KEY", ("glm-4.7-flash", "glm-4.5-flash")),
 }
 
 
@@ -249,6 +252,7 @@ SLOW_FORGET = 3600      # a timeout this long after the last one starts a new st
 HEDGE_MIN = 4           # a model that hasn't answered after this long (or 40% of its timeout): ask the next one too,
 HEDGE_SHARE = 0.4       # and take whichever answers first, so one slow model can't use up the whole budget
 MAX_PARALLEL = 3        # at most this many models asked at once for one call
+HEDGE_TOKENS = 3000     # a prompt bigger than this isn't hedged to a model with a daily token limit
 # A hedge (a second model asked while the first is still answering) is only worth it when someone is waiting, and
 # the loser's request still counts on its provider's quota even when we cancel it. So background work (deals, the
 # price list, nightly checks) never hedges, and a hedge never goes to a model with a small free daily quota
@@ -288,13 +292,13 @@ def _save_state() -> None:
 # "*" counts every model of that provider together (OpenRouter: 50 free requests a day per account).
 DAILY_LIMITS = [
     ("gemini", "gemma", 14400), ("gemini", "flash-lite", 500), ("gemini", "flash", 20),
-    ("groq", "llama-3.1-8b", 14400), ("groq", "", 1000),
+    ("groq", "", 1000),  # (Groq dropped llama-3.1-8b's 14,400/day: its free models are gpt-oss and qwen now)
     ("openrouter", "*", 50),
 ]
 # Free tokens per day: Groq's real daily cap (200K a model on its free plan, console.groq.com/docs/rate-limits,
 # 2026-12-08). A search spends ~16,600 tokens, so a Groq model carries ~12 searches a day: far fewer than its 1,000
 # requests suggest (the /admin page showed "10 of 1,000 used" while the day's tokens were nearly gone).
-DAILY_TOKENS = [("groq", "llama-3.1-8b", 500_000), ("groq", "", 200_000)]
+DAILY_TOKENS = [("groq", "", 200_000)]
 FAILING_AFTER = 3  # failed requests today, with no answer at all, after which /admin says "trying and failing"
 BACKGROUND_SHARE = float(os.getenv("LLM_BACKGROUND_SHARE", "0.4"))  # the rest of each daily quota is kept for shoppers
 PERSIST = True        # save the day's counts in the database (off in tests)
@@ -927,13 +931,13 @@ def _pick(available: list[str], preferred: tuple[str, ...], custom: str | None, 
     if provider == "gemini":  # newest flash models first, skip special-purpose ones
         extra = sorted((m for m in available if "flash" in m and not any(
             x in m for x in ("image", "tts", "audio", "live", "embedding", "thinking", "exp", "preview", "omni"))),
-            reverse=True)
+            key=lambda m: ("lite" in m, m), reverse=True)  # lite ones first: 25x the daily requests of flash
     elif provider == "nvidia":  # models get retired often (410): fall back to the other big models it lists,
         # the ones that answer in time first: NVIDIA's free tier has no daily cap, but its giant models (550B,
         # 1T, "ultra"/"pro") took longer than a shopper's 12-20 s every time (live 2026-12-08: nemotron-3-ultra-550b,
         # kimi-k3.1-pro, mistral-large-1t out of time on every plan and judge), and as the "biggest" they went first
         extra = sorted((m for m in available if _big_model(m)), key=lambda m: (_giant(m), -min(_size(m), 150)))
-    elif provider in ("mistral", "cloudflare", "cerebras"):  # big catalogs: only our known-good picks
+    elif provider in ("mistral", "cloudflare", "cerebras", "zai"):  # big catalogs: only our known-good picks
         extra = []
         if not picked:
             picked = list(order)
@@ -1004,6 +1008,8 @@ async def _compat(provider: str, client: httpx.AsyncClient, model: str, prompt: 
         body["response_format"] = {"type": "json_object"}
     if provider == "groq" and "gpt-oss" in model and (effort := _EFFORT.get()):
         body["reasoning_effort"] = effort
+    if provider == "zai":  # GLM 4.5+ think before answering unless told not to (slow, and the tokens count)
+        body["thinking"] = {"type": "disabled"}
     if provider == "cloudflare":  # its default is 256 tokens: a reasoning model (gpt-oss) uses them up thinking and
         body["max_tokens"] = 4096  # returns no answer at all
     if on_text:
@@ -1012,8 +1018,9 @@ async def _compat(provider: str, client: httpx.AsyncClient, model: str, prompt: 
             return r
         # this model can't stream (or not with these settings): one normal request instead
     r = await client.post(url, headers=headers, json=body)
-    if r.status_code in (400, 422) and "reasoning_effort" in body:  # (a model that doesn't take it)
-        body.pop("reasoning_effort")
+    if r.status_code in (400, 422) and ("reasoning_effort" in body or "thinking" in body):  # (a model without it)
+        body.pop("reasoning_effort", None)
+        body.pop("thinking", None)
         r = await client.post(url, headers=headers, json=body)
     if r.status_code in (400, 422) and "response_format" in body:  # model without JSON mode: ask in the prompt only
         body.pop("response_format")
@@ -1111,7 +1118,10 @@ def _loose_json(text: str) -> str:
 def _text(provider: str, r: httpx.Response) -> str:
     data = r.json()
     if provider == "gemini":
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+        # a thinking model (Gemma 4, Gemini 3) sends its thoughts as parts marked "thought" before the answer: only
+        # the answer parts are the reply (live 2026-12-09: Gemma's "bad reply" was its thoughts read as the answer)
+        parts = data["candidates"][0]["content"]["parts"]
+        return "".join(p.get("text") or "" for p in parts if not p.get("thought")) or parts[-1]["text"]
     return data["choices"][0]["message"]["content"]
 
 
@@ -1122,7 +1132,8 @@ async def _attempts(client: httpx.AsyncClient) -> list[tuple]:
     if os.getenv("GEMINI_API_KEY"):
         listed = await _list_models(client, "gemini")
         models = _pick(listed, GEMINI_PREFERRED, os.getenv("GEMINI_MODEL"), "gemini")
-        attempts += [("gemini", m, _gemini) for m in models[:3] + _gemma_models(listed)]
+        # each Gemini model has its own free daily requests (flash-lite ~500, flash 20): every current one adds some
+        attempts += [("gemini", m, _gemini) for m in models[:GEMINI_MODELS] + _gemma_models(listed)]
     for provider, (_, key, preferred) in COMPAT.items():
         if _configured(provider):
             models = _pick(await _list_models(client, provider), preferred,
@@ -1252,7 +1263,10 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             A hedge (idle False: another model is still answering) skips the models with a small daily quota."""
             left = left_now()
             if queue and not idle:
-                plenty = next((x for x in queue if not scarce(x[0], x[1])), None)
+                # a hedge's tokens count even when its answer is thrown away: a big prompt (a plan, a judge) is never
+                # sent twice to a model whose free tokens a day are few (Groq: 200K, ~30 such calls)
+                plenty = next((x for x in queue if not scarce(x[0], x[1])
+                               and not (need > HEDGE_TOKENS and daily_tokens(x[0], x[1]))), None)
                 if plenty is None:
                     return None
                 if plenty is not queue[0]:
@@ -1394,3 +1408,41 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 await asyncio.gather(*running, return_exceptions=True)  # let them stop before the client closes
     problems.note("llm_busy", f"step {step}: " + ", ".join(errors[-8:] or ["timeout"]))
     raise LLMError(BUSY_TEXT, details=", ".join(errors[-8:] or ["timeout"]))
+
+
+PROBE_PROMPT = """This is the text of a store page. Reply JSON {"title": "...", "price": number}.
+PAGE:
+Samsung Galaxy A16 128GB 4GB RAM - Black
+Price: EGP 10,999 (was 12,500) | In stock | Add to cart"""
+
+
+async def probe() -> list[dict]:
+    """Every model this server could ask, asked once with a small page read (owner's check, /api/cron/llm-probe):
+    whether it answers, how fast, whether the answer is right, and its tokens. One request of each model's quota."""
+    out = []
+    async with httpx.AsyncClient(timeout=30) as client:
+        attempts = await _attempts(client)
+
+        async def one(provider, model, call):
+            t, row = time.monotonic(), {"provider": provider, "model": model}
+            token = _EFFORT.set("low")
+            try:
+                r = await asyncio.wait_for(call(client, model, PROBE_PROMPT), timeout=30)
+                row.update(status=r.status_code, seconds=round(time.monotonic() - t, 1))
+                if r.status_code == 200:
+                    _count(provider, r, "probe", model)
+                    row["tokens"], row["cached"] = used_tokens(provider, r)
+                    try:
+                        got = _json(_text(provider, r))
+                        row["ok"] = isinstance(got, dict) and float(got.get("price") or 0) == 10999
+                    except (KeyError, IndexError, ValueError, TypeError):
+                        row["ok"], row["reply"] = False, r.text[:200]
+                else:
+                    row["error"] = r.text[:200]
+            except Exception as e:
+                row.update(seconds=round(time.monotonic() - t, 1), error=type(e).__name__)
+            finally:
+                _EFFORT.reset(token)
+            return row
+        out = await asyncio.gather(*(one(*a) for a in attempts))
+    return sorted(out, key=lambda r: (not r.get("ok"), r.get("seconds") or 99))
