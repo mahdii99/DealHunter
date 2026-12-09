@@ -172,10 +172,30 @@ async def _firecrawl_scrape(client: httpx.AsyncClient, urls: list[str]) -> dict[
     return {u: t for x in got if not isinstance(x, BaseException) for u, t in [x] if t}
 
 
+async def _scrapingant(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
+    """ScrapingAnt (scrapingant.com: 10,000 free credits a month, no card): the page as markdown, without a browser
+    (1 credit a page; a browser would cost 10)."""
+    key = os.getenv("SCRAPINGANT_API_KEY")
+    if not key or not urls:
+        return {}
+    from . import websearch
+
+    async def one(u):
+        websearch._count("scrapingant", "scrapingant_read", 1)
+        r = await client.get("https://api.scrapingant.com/v2/markdown", timeout=15,
+                             params={"url": u, "browser": "false"}, headers={"x-api-key": key})
+        if r.status_code != 200:
+            log.warning("scrapingant %s: %s", r.status_code, r.text[:150])
+            return u, ""
+        return u, (r.json().get("markdown") or "")[:MAX_TEXT_CHARS]
+    got = await asyncio.gather(*(one(u) for u in urls), return_exceptions=True)
+    return {u: t for x in got if not isinstance(x, BaseException) for u, t in [x] if t}
+
+
 # the page readers with a monthly quota, after Jina (free): pages go to the one with the most of today's share left,
 # then the next for the pages it missed, so no one service runs out while the others sit unused (2026-12-02: Tavily
 # over its share by noon while Exa and Firecrawl read nothing)
-READERS = {"tavily": _tavily_extract, "exa": _exa_contents, "firecrawl": _firecrawl_scrape}
+READERS = {"tavily": _tavily_extract, "exa": _exa_contents, "firecrawl": _firecrawl_scrape, "scrapingant": _scrapingant}
 
 
 def _readers_by_room() -> list[str]:

@@ -28,7 +28,8 @@ from . import market, problems
 log = logging.getLogger("uvicorn.error")
 PROVIDERS = ("keenable", "langsearch", "tavily", "exa", "firecrawl", "brave")
 KEYS = {"keenable": "KEENABLE_API_KEY", "langsearch": "LANGSEARCH_API_KEY", "tavily": "TAVILY_API_KEY",
-        "exa": "EXA_API_KEY", "firecrawl": "FIRECRAWL_API_KEY", "brave": "BRAVE_API_KEY"}
+        "exa": "EXA_API_KEY", "firecrawl": "FIRECRAWL_API_KEY", "brave": "BRAVE_API_KEY",
+        "scrapingant": "SCRAPINGANT_API_KEY"}  # (a page reader only, app/fetchers.py)
 # Free (no monthly quota worth counting): asked first. The monthly-quota services only answer when these fail or
 # find nothing, so their few free searches a month last.
 FREE_FIRST = ("keenable", "langsearch")
@@ -57,8 +58,9 @@ _turn = [0]
 # read 1, so counting "searches" mixed the two and showed half its real room, live 2026-12-07). The services' own
 # dashboards have the exact count: these are for the owner's /admin page. Change with SEARCH_MONTHLY_LIMITS
 # ("tavily=1000, firecrawl=1000").
-MONTHLY_LIMITS = {"keenable": 100000, "tavily": 1000, "exa": 1000, "firecrawl": 1000, "brave": 2000}
-UNITS = {"firecrawl": "credits"}        # what a service's numbers count (default: searches)
+MONTHLY_LIMITS = {"keenable": 100000, "tavily": 1000, "exa": 1000, "firecrawl": 1000, "brave": 2000,
+                  "scrapingant": 10000}
+UNITS = {"firecrawl": "credits", "scrapingant": "credits"}        # what a service's numbers count (default: searches)
 SEARCH_COST = {"firecrawl": 2}          # of those units, one search
 PERSIST = True     # save the month's counts in the database (off in tests)
 FLUSH_EVERY = 30   # seconds between saves
@@ -316,7 +318,8 @@ def quota_report(live: dict[str, dict] | None = None) -> list[dict]:
     _load_month(month)
     nxt = (now.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + timedelta(days=32)).replace(day=1)
     limits, out, t = monthly_limits(), [], time.time()
-    for p in configured():
+    readers = [p for p in ("scrapingant",) if os.getenv(KEYS[p])]  # page readers with a monthly quota, no search
+    for p in configured() + readers:
         used = sum(n for (d, s), n in _MONTH.items() if s == p and d.startswith(month))
         lim, source, resets = limits.get(p), "ours", nxt.timestamp()
         if p in KEYLESS_SERVICES and not os.getenv(KEYS[p]) or p == "langsearch":
