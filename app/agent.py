@@ -4180,9 +4180,17 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             to_read.append((p, html))
 
         check_lock = asyncio.Lock()  # one page checked at a time (the free server's small CPU), as each one arrives
+        # the checks keep to the whole check's time too: each big store page takes the free server 1-3 s, so 20
+        # Amazon pages that all arrived in time took 45 s to check one by one (live 2026-12-09, a leather jacket in
+        # L: "verify" 44.6 s). A page still waiting when the time is up isn't checked, so its offer isn't shown.
+        check_until = started + VERIFY_TOTAL + (8 if options else 0)
+        late = [0]
 
         async def check(p: Product, res) -> None:
             async with check_lock:
+                if not patient and time.monotonic() > check_until:
+                    late[0] += 1
+                    return
                 await asyncio.to_thread(check_page, p, res)
             if p.verified:
                 confirm()
@@ -4226,6 +4234,8 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 retry.append(p)
             elif i not in checks:
                 await check(p, res)
+        if late[0]:
+            log.info("agent: %d result pages arrived but the check's time was up: not shown", late[0])
         if retry:  # the reader service opens the page now (where robots.txt allows): live, not a stored copy
             texts, _ = await fetchers.read_pages(client, [p.url for p in retry],
                                                  deadline=QUICK_DEADLINE if quick else VERIFY_READER_DEADLINE)

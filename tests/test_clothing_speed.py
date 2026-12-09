@@ -172,3 +172,25 @@ def _reader_wait(monkeypatch, opened_offers: int) -> list[float]:
 def test_the_reader_waits_less_when_the_opened_pages_gave_plenty(monkeypatch):
     assert _reader_wait(monkeypatch, 3) == [agent.READER_DEADLINE]
     assert _reader_wait(monkeypatch, 16) == [agent.READER_SHORT]
+
+
+def test_the_page_checks_keep_to_the_whole_checks_time(monkeypatch):
+    """20 Amazon pages that all arrived in time took 45 s to check one by one on the free server (live 2026-12-09):
+    pages still waiting when the check's time is up aren't checked, and their offers aren't shown."""
+    import time as _time
+    from app.models import Product as P
+
+    async def fake_fetch(client, sem, url, **kw):
+        return [P("Amazon.eg", "Leather Jacket", 2000, url, in_stock=True)], "<html>2,000</html>"
+
+    def slow(p, html):  # stands for reading a 1 MB page on the free server's CPU
+        _time.sleep(0.3)
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    monkeypatch.setattr(agent, "_note_other_sellers", slow)
+    monkeypatch.setattr(agent, "VERIFY_TOTAL", 0.5)
+    agent.new_search()
+    picks = [P("Amazon.eg", "Leather Jacket", 2000, f"https://www.amazon.eg/dp/B0JACKET{i}") for i in range(8)]
+    t = _time.monotonic()
+    shown, unchecked, gone = asyncio.run(agent.checked_only(picks, use_llm=False))
+    assert _time.monotonic() - t < 1.6
+    assert 1 <= len(shown) < 8 and len(shown) + len(unchecked) == 8
