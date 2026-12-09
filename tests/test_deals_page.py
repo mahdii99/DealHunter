@@ -172,8 +172,10 @@ def test_store_claims_are_not_shown_like_our_measured_discounts():
     html = main._deals_html({"checked_at": now, "deals": ours + [claim]}, "x")
     card = html[html.index('data-u="' + claim["url"]):]
     card = card[:card.index('</div>')]
-    assert 'data-k="store"' in card and 'class="pct"' not in card and "<s>" not in card and "توفّر" not in card
+    assert 'data-k="store"' in card and 'class="pct"' not in card and "توفّر" not in card
     assert "المتجر بيقول خصم 15%" in card
+    # its "before" price is shown crossed out only faded and labelled as the store's (mahdy 2026-12-09)
+    assert '<span class="claim"><s>10,000 ج.م</s> حسب المتجر</span>' in card and card.count("<s>") == 1
     assert html.count('data-k="ok"') == main.MIN_PROVEN_SHOWN and html.count('class="pct"') == main.MIN_PROVEN_SHOWN
     assert 'data-kdef="ok"' in html and 'data-f="kind"' in html and "خصومات المتاجر" in html
     # too few measured ones: the page opens on all of them, not on one or two cards
