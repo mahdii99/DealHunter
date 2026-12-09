@@ -17,6 +17,7 @@ import contextvars
 import json
 import logging
 import re
+import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -5432,6 +5433,11 @@ async def probe_pages(urls: list[str]) -> dict:
         r, secs = await timed(fetchers._jina_response(client, url))
         row["reader"] = ({"error": type(r).__name__, "seconds": secs} if isinstance(r, Exception)
                          else {"status": r.status_code, "chars": len(r.text), "seconds": secs, "start": r.text[:200]})
+        if os.getenv("SCRAPINGANT_API_KEY"):  # the monthly-quota page reader: 1 credit of 10,000 a month
+            got, secs = await timed(fetchers._scrapingant(client, [url]))
+            row["scrapingant"] = ({"error": type(got).__name__, "seconds": secs} if isinstance(got, Exception)
+                                  else {"chars": len(got.get(url, "")), "seconds": secs,
+                                        "start": got.get(url, "")[:200]})
         row["remembered"] = dict(_host(url))
         return row
 
