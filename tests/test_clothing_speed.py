@@ -139,3 +139,36 @@ def test_the_first_plan_stands_when_the_market_replan_fails(monkeypatch):
     monkeypatch.setattr(websearch, "search", fake_search)
     plan = asyncio.run(agent.plan_turn([{"role": "user", "text": "جاكيت شتوي رجالي مقاس XL"}]))
     assert plan["action"] == "search" and "market_checked" not in plan
+
+
+def _reader_wait(monkeypatch, opened_offers: int) -> list[float]:
+    """The deadline the reader got in a web round where `opened_offers` offers came from pages that opened."""
+    from app import websearch
+    from app.models import Product as P
+
+    async def fake_search(client, query, max_results=8, **kw):
+        return [{"url": f"https://shop{i}.com/products/jacket-{i}", "title": "", "snippet": ""} for i in range(30)]
+
+    async def fake_fetch(client, sem, url, **kw):
+        i = int(url.rsplit("-", 1)[1])
+        if i >= opened_offers:
+            raise httpx.ConnectError("x")
+        return [P("S", f"Winter Jacket {i}", 1000 + i, url)], "<html></html>"
+    waits = []
+
+    async def reader(client, urls, deadline=12):
+        waits.append(deadline)
+        return {}, {}
+    monkeypatch.setattr(websearch, "search", fake_search)
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    monkeypatch.setattr(agent.fetchers, "read_pages", reader)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    monkeypatch.setattr(agent, "_blocked_sites", lambda: asyncio.sleep(0, set()))
+    monkeypatch.setattr(agent, "_remember_sites", lambda *a: None)
+    asyncio.run(agent._web_find(["جاكيت شتوي"]))
+    return waits
+
+
+def test_the_reader_waits_less_when_the_opened_pages_gave_plenty(monkeypatch):
+    assert _reader_wait(monkeypatch, 3) == [agent.READER_DEADLINE]
+    assert _reader_wait(monkeypatch, 16) == [agent.READER_SHORT]
