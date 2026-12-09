@@ -911,7 +911,9 @@ def gemma(model: str) -> bool:
 def _gemma_models(available: list[str]) -> list[str]:
     """The biggest Gemma models the Gemini key offers (names change with each Gemma release)."""
     big = [m for m in available if gemma(m) and m.endswith("-it") and _size(m) >= GEMMA_MIN_SIZE and not _gone(m)]
-    return sorted(big, key=lambda m: (_size(m), m), reverse=True)[:2]
+    # a mixture-of-experts one ("-a4b": 4B active) first: it answers a page read in ~2 s, the dense 31B took over 30 s
+    # (AI models check, 2026-12-09)
+    return sorted(big, key=lambda m: (bool(re.search(r"-a\d+b", m.lower())), _size(m), m), reverse=True)[:2]
 
 
 def strong(model: str, provider: str = "") -> bool:
@@ -1212,8 +1214,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             fast strong models, then the rest. The strong models' daily quota is kept for planning and judging,
             which decide what the shopper sees."""
             small = not strong(a[1], a[0])
-            if gemma(a[1]):  # the biggest daily quota of all, but slower: first for background work
-                return 0 if behind else 1
+            if gemma(a[1]):  # the biggest daily quota of all (14,400 requests): page reads go there first
+                return 0
             if small:
                 return 0 if a[0] in FAST_BULK else 1
             return 2 if a[0] == "gemini" else 3 if a[0] in FAST_BULK else 4
@@ -1227,6 +1229,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         attempts.sort(key=lambda a: (resting(a),
                                      not behind and _giant(a[1]),  # too slow for a shopper: only when all else fails
                                      tier(a) if bulk else 0,
+                                     # bulk work leaves Groq's few free tokens a day (200K a model) to plans and judges
+                                     bulk and daily_tokens(a[0], a[1]) is not None,
                                      bulk and behind and not gemma(a[1]),
                                      not bulk and gemma(a[1]),  # planning/talk: Gemma only when nothing else answers
                                      not preferred(a),

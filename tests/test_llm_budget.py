@@ -49,13 +49,15 @@ def test_only_the_big_gemma_models_are_used_and_they_are_not_strong():
     assert not llm.strong("gemma-3-27b-it", "gemini") and llm.strong("gemini-flash-latest", "gemini")
 
 
-def test_background_page_reads_go_to_gemma_first_live_ones_to_the_fast_models(monkeypatch):
+def test_page_reads_go_to_gemma_first_groq_tokens_kept_for_plans(monkeypatch):
+    """Gemma has 14,400 free requests a day and answers a page read in ~2 s; Groq's 200K tokens a day go to plans and
+    judges (2026-12-09)."""
     used = _setup(monkeypatch, {"gemini": GEMINI_LIST, "groq": ["openai/gpt-oss-120b", "llama-3.1-8b-instant"]},
                   env=("GROQ_API_KEY", "GEMINI_API_KEY"))
     _background(llm.ask_json("page", prefer="bulk", step="read_price"))
     assert used[-1].startswith("gemma-3-")
     asyncio.run(llm.ask_json("page", prefer="bulk", step="read_price"))
-    assert used[-1] == "llama-3.1-8b-instant"
+    assert used[-1].startswith("gemma-3-")
     asyncio.run(llm.ask_json("plan", step="plan"))  # planning never starts with Gemma
     assert not used[-1].startswith("gemma")
 
