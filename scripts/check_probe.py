@@ -23,9 +23,8 @@ async def main():
 pages = asyncio.run(main())
 for opt in ("", "مقاس XL"):
     for u, prods, html in pages:
-        if not prods:
-            continue
-        p = Product("Amazon.eg", prods[0].title, prods[0].price, u)
+        from app import extract
+        p = Product("Amazon.eg", extract.page_title(html) or "Jacket", prods[0].price if prods else 1099, u)
         async def fake_fetch(client, sem, url, **kw):
             return [q.model_copy() for q in prods], html
         agent._fetch_page = fake_fetch
