@@ -111,8 +111,9 @@ def test_deals_page_has_store_and_category_filters_and_a_verified_badge(monkeypa
     page = TestClient(main.app).get("/deals").text
     assert 'id="store"' in page and 'value="amazon.eg"' in page and 'value="jumia.com.eg"' in page
     assert 'data-f="cat"' in page and "-12%" in page and "السعر متأكد منه" in page
-    # the store's own claim isn't shown like our measured drop: no "-25%" badge, no crossed-out price, it says so
-    assert "-25%" not in page and "<s>12,000" not in page and "المتجر بيقول خصم 25%" in page
+    # the store's own claim isn't shown like our measured drop: no "-25%" badge, its old price faded and labelled
+    assert "-25%" not in page and "المتجر بيقول خصم 25%" in page
+    assert '<span class="claim"><s>12,000 ج.م</s> حسب المتجر</span>' in page  # faded, labelled the store's
     assert 'href="/coupons"' in page
 
 

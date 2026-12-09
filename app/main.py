@@ -2513,7 +2513,10 @@ def _deals_html(got: dict, site: str) -> str:
         img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"), ours=bool(d.get("pic")))
         q = deals.search_text(d, f, cats[d["category"]])
         good = bool(d.get("real") or d["kind"] == "drop")
-        strike = "" if ours or not sure else f"<s>{_money(d['was'])}</s>"
+        # the store's own "before" price we never saw: shown crossed out but faded and labelled as the store's word,
+        # so it never reads as a discount we vouch for (mahdy 2026-12-09)
+        strike = ("" if ours or d["was"] <= d["price"] else f"<s>{_money(d['was'])}</s>" if sure else
+                  f'<span class="claim"><s>{_money(d["was"])}</s> حسب المتجر</span>')
         badge = f'<b class="pct">-{d["pct"]}%</b>' if sure else ""
         fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
@@ -2660,7 +2663,7 @@ h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12
 .pic img{width:100%;height:100%;object-fit:contain}.pic>.ph{display:grid;place-items:center;width:100%;height:100%;font-size:44px;background:var(--soft)}.pct{position:absolute;top:6px;inset-inline-start:6px;background:var(--deal-bg);color:#fff;font-size:13px;padding:1px 8px;border-radius:8px}
 .ok{position:absolute;bottom:6px;inset-inline-start:6px;background:var(--ok);color:#fff;font-size:11.5px;padding:1px 8px;border-radius:8px}
 .t{font-weight:600;font-size:14px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.p{font-size:17px;font-weight:700}.deal s{font-size:13px;color:var(--muted)}
+.p{font-size:17px;font-weight:700}.deal s{font-size:13px;color:var(--muted)}.claim{font-size:12px;color:var(--muted);opacity:.75}.claim s{font-size:12px}
 .st{font-size:12.5px;color:var(--ink)}
 .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
 .coupon{display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px dashed var(--accent);border-radius:14px;padding:14px}
