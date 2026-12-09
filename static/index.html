@@ -893,6 +893,13 @@ function render(d, turn) {  // one assistant turn
         : L('مقدرناش نراجع العروض دلوقتي عشان الموديلات الذكية مشغولة', 'Couldn’t review the offers now: the AI models are busy'))
       : d.pending ? L(`لحد دلوقتي اتأكدنا من ${d.results.length} عرض، ولسه بنراجع باقي المتاجر`, `${d.results.length} offers checked so far, still reviewing other stores`)
       : alts ? L(`راجعنا ${d.candidates_checked} منتج ولقينا ${exact} مطابق و${alts} بديل`, `Checked ${d.candidates_checked} products, ${exact} match, ${alts} alternatives`)
+      : !d.count && (d.unchecked || []).length
+        // fitting offers whose price (or size) no store page confirmed now: not "0 fit"
+        ? L(`راجعنا ${d.candidates_checked} منتج ولقينا ${d.unchecked.length} ممكن يناسبوا، بس مقدرناش نتأكد من سعرهم${d.options ? ' ومقاسهم' : ''} دلوقتي`,
+            `Checked ${d.candidates_checked} products, ${d.unchecked.length} may fit but their price${d.options ? ' and size' : ''} couldn’t be confirmed now`)
+      : !d.count && d.sold_out_dropped
+        ? L(`راجعنا ${d.candidates_checked} منتج، واللي يناسب منهم خلصان${d.options ? ' أو المقاس مش متاح' : ''}`,
+            `Checked ${d.candidates_checked} products; the ones that fit are sold out${d.options ? ' or not in that size' : ''}`)
       : L(`راجعنا ${d.candidates_checked} منتج ولقينا ${d.count} مناسب`, `Checked ${d.candidates_checked} products, ${d.count} match`)}` + (d.min_price && d.max_price ? ` · ${L('من', 'from')} ${fmt(d.min_price)} ${L('لحد', 'to')} ${fmt(d.max_price)}`
       : d.max_price ? ` · ${L('تحت', 'under')} ${fmt(d.max_price)}` : d.min_price ? ` · ${L('فوق', 'over')} ${fmt(d.min_price)}` : '') + '</div>' +
     (d.results.length > 1 ? `<div class="sorts" role="group" aria-label="${t('sortLabel')}">${(fitFirst(d) ? ['fit', 'cheap', 'trust', 'deals'] : ['cheap', 'trust', 'deals']).map(k =>

@@ -92,7 +92,9 @@ def report(text: str, got: dict) -> str:
              + "".join(f"\n      unchecked: {u.get('store')} | {(u.get('title') or '')[:60]}" for u in (d.get('unchecked') or [])[:6]),
              "  store pages read: %s without the LLM, %s by the LLM" % (
                  (d.get("page_reads") or {}).get("without_llm", "?"), (d.get("page_reads") or {}).get("llm", "?")),
-             "  pages the LLM read: " + (", ".join(d.get("llm_pages") or []) or "-")]
+             "  pages the LLM read: " + (", ".join(d.get("llm_pages") or []) or "-"),
+             "  results checks: " + ("; ".join(", ".join(f"{k} {v}" for k, v in r.items())
+                                               for r in d.get("verify_rounds") or []) or "-")]
     if d.get("no_llm_funnel"):
         lines.append("  no-model steps: " + ", ".join(f"{k} {v}" for k, v in d["no_llm_funnel"].items()))
     for p in (d.get("results") or [])[:12]:
