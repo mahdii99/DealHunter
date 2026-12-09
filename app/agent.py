@@ -497,6 +497,7 @@ _HITS: dict[str, tuple[float, list[dict]]] = {}
 
 
 HITS_WAIT = 6     # seconds the planner waits for the web search of the shopper's words
+MARKET_PLAN_BUDGET = 12  # seconds for the second planner call, the one that sees the market check
 PLAN_BUDGET = 16  # seconds for the planner across models: later, the quick answer (live 2026-12-02: 27-36 s waits for
                   # busy models before the first status line, and two of those ended in the quick answer anyway)
 
@@ -558,9 +559,17 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     if isinstance(query, str) and query.strip() and (found := await _market_check(query.strip()[:150], plan)):
         log.info("agent: market check %r before answering", query)
         block += f"Market check (web search '{query.strip()[:150]}', today's prices in Egypt):\n{found}\n"
-        plan = await llm.ask_json(UNDERSTAND_PROMPT.replace("{chat}", block), timeout=12, prefer="strong",
-                                  step="plan_market", on_text=on_text if live else None, temperature=0.5)
-        plan["market_checked"] = query.strip()[:150]
+        # its own time cap, and the first plan stands when no model answers in it: this second call had none and
+        # its failures raised, so busy models cost the shopper up to 25 s more before the search even started, or
+        # the whole request went to the quick answer (live 2026-12-09: "جاكيت شتوي رجالي مقاس XL", a 413, then a
+        # model out of time, before a third answered)
+        try:
+            plan = await llm.ask_json(UNDERSTAND_PROMPT.replace("{chat}", block), timeout=12, prefer="strong",
+                                      step="plan_market", budget=MARKET_PLAN_BUDGET,
+                                      on_text=on_text if live else None, temperature=0.5)
+            plan["market_checked"] = query.strip()[:150]
+        except llm.LLMError as e:
+            log.info("agent: planning again with the market's prices failed (%s): the first plan stands", e)
     last = next((m.get("text", "") for m in reversed(messages) if m.get("role") == "user"), "")
     # names only: a price the LLM guessed would mislead the shopper and the judge
     plan["suggested_products"] = [_PRICE_TAIL.sub("", x).strip() for x in plan.get("suggested_products") or []
@@ -1404,18 +1413,42 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
 _OPTION_WORDS = {"مقاس", "المقاس", "لون", "اللون", "سعة", "size", "color", "colour", "capacity"}
 
 
+# Clothes sizes are written many ways ("XL", "X-Large", "Extra Large", "اكس لارج"): one name each, so the shopper's
+# size and a store's option name match whichever way each wrote it.
+_SIZE_NAMES = [(re.compile(p, re.I), n) for p, n in (
+    (r"\b(?:3xl|xxxl|3x[- ]?large|xxx[- ]?large|triple[- ]?extra[- ]?large)\b|(?:3|ثري|تري) ?اكس ?لارج", "xxxl"),
+    (r"\b(?:2xl|xxl|2x[- ]?large|xx[- ]?large|double[- ]?extra[- ]?large)\b|(?:2|دبل|تو) ?اكس ?لارج", "xxl"),
+    (r"\b(?:x[- ]?large|extra[- ]?large)\b|اكس ?لارج", "xl"),
+    (r"\b(?:x[- ]?small|extra[- ]?small)\b|اكس ?سمول", "xs"),
+    (r"\blarge\b|(?<!اكس )(?<!اكس)لارج", "l"),
+    (r"\bmedium\b|ميديم|ميديام", "m"),
+    (r"\bsmall\b|(?<!اكس )(?<!اكس)سمول", "s"))]
+
+
+def _size_words(text: str) -> set[str]:
+    text = normalize(text)
+    for pattern, name in _SIZE_NAMES:
+        text = pattern.sub(f" {name} ", text)
+    return {w for w in re.split(r"[\s،,/|:()-]+", text) if w}
+
+
+def _option_hit(wanted: str, variants: list) -> tuple | None:
+    """The one option of the page's options data (extract.variant_stock) named with every word of the shopper's
+    ("46", "XL", "Black"): (name, in stock, its own price or None); None when none or more than one is."""
+    words = _size_words(wanted) - _OPTION_WORDS
+    if not words:
+        return None
+    hits = [(label, ok, pr) for label, ok, pr in variants if words <= _size_words(label)]
+    return hits[0] if len(hits) == 1 else None
+
+
 def _by_variant(url: str, html: str, title: str, wanted: str, variants: list) -> Product | None:
     """The shopper's option read from the page's own options data (extract.variant_stock), no LLM call: exactly one
     option is named with every word of it ("46", "XL", "Black"); its stock, and its own price when the page shows it
     (else the product's one price when no option has a price of its own)."""
-    words = {w for w in re.split(r"[\s،,/|:-]+", normalize(wanted)) if w and w not in _OPTION_WORDS}
-    if not words:
+    if (hit := _option_hit(wanted, variants)) is None:
         return None
-    hits = [(label, ok, pr) for label, ok, pr in variants
-            if words <= set(re.split(r"[\s،,/|:()-]+", normalize(label)))]
-    if len(hits) != 1:
-        return None
-    _, ok, own = hits[0]
+    _, ok, own = hit
     store = trust.store_name(url)
     if not ok:
         return Product(store=store, title=title or url, price=0.0, url=url, trusted=trust.is_known(url),
@@ -1565,6 +1598,12 @@ UNREADABLE_AFTER = 2        # searches in a row where neither we nor the reader 
 UNREADABLE_SECONDS = 3 * 3600  # ... then its pages aren't picked for this long (their slots go to other stores)
 MAX_PAGE_CHARS = 3_000_000  # a store page longer than this is cut (Amazon's biggest product pages are ~2 MB)
 HOST_PARALLEL = 2           # pages of one site opened at the same time (all sites together: any number)
+# ... except the big marketplaces (MARKETPLACES), built for far more: when a search's offers are mostly theirs
+# (clothes and shoes are mostly Amazon's), two at a time made their pages queue past the deadline and every offer
+# went through the reader and an LLM read instead (live 2026-12-09: a winter jacket in XL, 12 of 12 results on
+# Amazon, the results check 24 s). From the server, 6 Amazon and 6 Jumia product pages at once all arrived in 5.6 s
+# (2.3-4.2 s each), one after another took 32 s.
+MARKETPLACE_PARALLEL = 6
 _HOSTS: dict[str, dict] = {}
 _HOST_SEMS: dict[tuple[int, str], asyncio.Semaphore] = {}
 _ROBOT_CHECK = re.compile(r"validateCaptcha|api-services-support@amazon\.com|Type the characters you see|"
@@ -1582,7 +1621,8 @@ def _host_sem(url: str) -> asyncio.Semaphore:
     if key not in _HOST_SEMS:
         if len(_HOST_SEMS) > 500:
             _HOST_SEMS.clear()
-        _HOST_SEMS[key] = asyncio.Semaphore(HOST_PARALLEL)
+        big = any(trust._match(trust.domain(url), d) for d in MARKETPLACES)
+        _HOST_SEMS[key] = asyncio.Semaphore(MARKETPLACE_PARALLEL if big else HOST_PARALLEL)
     return _HOST_SEMS[key]
 
 
@@ -1716,7 +1756,7 @@ async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
     if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
         raise RobotsDisallowed(fetchers.robots_reason(url))
-    async with sem, _host_sem(url):
+    async with _host_sem(url), sem:  # (its site's turn first: no shared slot held while it waits)
         # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
         try:
             r = await asyncio.wait_for(_get_page(client, url, host, timeout), timeout=timeout)
@@ -4017,7 +4057,7 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
         url = shopify.product_data_url(p.url)
         if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
             return res
-        async with sem, _host_sem(url):
+        async with _host_sem(url), sem:
             r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
         got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
         for q in got:
@@ -4083,6 +4123,24 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             same = by_link or (products if len(products) == 1 else [])
             if not p.image:  # offers read from text (no picture there): the product page's own picture
                 p.image = next((q.image for q in same if q.image), None) or extract_mod.page_image(html, p.url)
+            if same and options and html.startswith(shopify.LIVE_MARK) \
+                    and (hit := _option_hit(options, extract_mod.variant_stock(html))):
+                # a Shopify shop's own live data names the shopper's size/color: its stock and price settle it
+                _count_read(False)
+                _, ok, own = hit
+                if not ok:
+                    log.info("agent: %s: %s sold out in the shop's data", p.store, options)
+                    sold.add(id(p))
+                    return
+                if own and abs(own - p.price) >= 1:
+                    if not MOVED_RANGE[0] <= own / p.price <= MOVED_RANGE[1]:
+                        to_read.append((p, html))  # far off: not clearly this offer, the LLM reads the options
+                        return
+                    log.info("agent: %s %s price %g (was %g)", p.store, options, own, p.price)
+                    p.price, p.old_price, p.coupon_price = float(own), None, None
+                    p.discount_pct = _discount(p)
+                p.in_stock, p.verified, p.option, p.option_ok = True, True, options, True
+                return
             if same:
                 _count_read(False)
                 # the option at our price, when the page's data lists its options; else its cheapest
@@ -4091,7 +4149,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 if q.in_stock is False:
                     sold.add(id(p))
                     return
-                if by_link and abs(q.price - p.price) >= 1 and (html == shopify.LIVE_MARK
+                if by_link and abs(q.price - p.price) >= 1 and (html.startswith(shopify.LIVE_MARK)
                                                                  or _price_moved(html, p.price, q.price)):
                     log.info("agent: %s price now %g (was %g)", p.store, q.price, p.price)
                     p.price, p.old_price, p.coupon_price = q.price, q.old_price, q.coupon_price
@@ -4132,13 +4190,13 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             try:
                 if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
                     return None
-                async with sem, _host_sem(url):
+                async with _host_sem(url), sem:
                     r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
             except Exception as e:
                 log.info("agent: %s data: %s", p.store, type(e).__name__)
                 return None
             got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
-            return (got, shopify.LIVE_MARK) if got else None
+            return (got, shopify.live_html(r.text)) if got else None
 
         async def fetch(i: int, p: Product):
             if shopify.known(p.url) and (res := await shop_data(p)) is not None:
