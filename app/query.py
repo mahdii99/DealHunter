@@ -469,6 +469,9 @@ KIND_WORDS = {
     "shower gel": ("shower gel", "body wash", "شاور جل"),
     "hair color": ("hair color", "hair colour", "hair dye", "صبغه"),
 }
+# The kinds above that are clothes and shoes: a number or a letter with them ("36", "XL", "43") is a size, not a model.
+WEAR_KINDS = {"jacket", "coat", "jeans", "pants", "hoodie", "t-shirt", "shirt", "sweater", "dress", "shoes", "pajamas",
+              "shorts", "tracksuit"}
 # The kinds above that are beauty and personal-care products: their titles say "kit", "cover" ("full cover"),
 # "skin" or "cleansing" without being an accessory of another product.
 BEAUTY_KINDS = {"perfume", "aftershave", "body splash", "deodorant", "shampoo", "hair conditioner", "serum",
