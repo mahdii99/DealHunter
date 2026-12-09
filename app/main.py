@@ -106,7 +106,7 @@ async def _lifespan(app):
     await asyncio.to_thread(websearch.flush_usage)  # and this month's web searches
 
 
-app = FastAPI(title="Easy Found", lifespan=_lifespan)
+app = FastAPI(title="ScoutMM", lifespan=_lifespan)
 # Same request again within this time = answered from the price database (instant, saves the free quotas).
 CACHE_TTL = float(os.getenv("CACHE_HOURS", "6")) * 3600
 PLAN_TTL = 24 * 3600  # how long the plan of a first message is reused for the same words
@@ -1658,11 +1658,11 @@ async def go(request: Request, u: str = Query(..., max_length=2000), rank: int |
 
 GO_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8"><meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>هتخرج من Easy Found</title><body style="font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;
+<title>هتخرج من ScoutMM</title><body style="font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;
 padding:0 16px;line-height:1.7"><h1 style="font-size:20px">اللينك ده بيودّي على {HOST}</h1>
 <p>ده مش منتج احنا عرضناه، فمش متأكدين منه. لو انت عارف الموقع ده افتحه:</p>
 <p><a href="{URL}" rel="noopener nofollow" style="word-break:break-all">{URL}</a></p>
-<p><a href="/">ارجع لـ Easy Found</a></p></body></html>"""
+<p><a href="/">ارجع لـ ScoutMM</a></p></body></html>"""
 
 
 # ---------- accounts: Google sign-in, preferences, followed products, notifications ----------
@@ -2275,7 +2275,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
             f'🔔 <span>تابع السعر</span></button></div>{chart}</li>')
     search = f'/?q={quote(name)}'
     cat = pages.category_name(page["category"])
-    crumbs = (f'<nav class="crumbs" aria-label="مكانك"><a href="/">Easy Found</a> › <a href="/p">الأسعار</a> › '
+    crumbs = (f'<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/p">الأسعار</a> › '
               f'<span>{e(cat)}</span></nav>')
     if offers:
         lo, hi = offers[0]["price"], offers[-1]["price"]
@@ -2309,7 +2309,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
     body = (crumbs + body +
             f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
     return (_shell(f"p/{page['slug']}", site, head)
-            .replace("{TITLE}", e(f"سعر {name} في مصر النهارده | Easy Found"))
+            .replace("{TITLE}", e(f"سعر {name} في مصر النهارده | ScoutMM"))
             .replace("{DESC}", e(desc)).replace("{H1}", e(f"سعر {name} في مصر")).replace("{LEAD}", lead)
             .replace("{BODY}", body))
 
@@ -2408,7 +2408,7 @@ def _products_html(rows: list[dict], site: str) -> str:
                 '<p class="when">فتحنا صفحة كل متجر وقرينا السعر منها. دوس على أي منتج تشوف سعره في كل متجر، '
                 'وتاريخ سعره، وتقدر تتابعه ونقولك لما ينزل.</p>' + PRODUCTS_JS)
     return (_shell("p", site, PRODUCTS_STYLE)
-            .replace("{TITLE}", "أسعار الموبايلات والأجهزة في مصر النهارده | Easy Found")
+            .replace("{TITLE}", "أسعار الموبايلات والأجهزة في مصر النهارده | ScoutMM")
             .replace("{DESC}", "أسعار موبايلات وشاشات وغسالات ولابتوبات في أمازون وجوميا وغيرهم، اتأكدنا من كل سعر في "
                                "صفحة المتجر.")
             .replace("{H1}", "أسعار النهارده")
@@ -2599,7 +2599,7 @@ def _deals_html(got: dict, site: str) -> str:
                  + FOLLOW_JS + '</dialog>')
     stamp = (f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
              'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>' if when else "")
-    return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | Easy Found")
+    return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | ScoutMM")
             .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
                                "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
             .replace("{H1}", "أحسن العروض النهارده")
@@ -2632,7 +2632,7 @@ def _coupons_html(rows: list[dict], site: str) -> str:
     names = [v for _, v in sorted(stores.items(), key=lambda x: x[1])][:4]
     where = (" و".join(["، ".join(names[:-1]), names[-1]]) if len(names) > 1 else names[0]) if names else ""
     return (_shell("coupons", site).replace("{TITLE}", (f"أكواد خصم شغالة من {where}" if where else
-                                                        "أكواد خصم من المتاجر نفسها") + " | Easy Found")
+                                                        "أكواد خصم من المتاجر نفسها") + " | ScoutMM")
             .replace("{DESC}", (f"أكواد خصم من {where}: " if where else "أكواد خصم ") +
                      "جاية من المتجر نفسه أو شبكته الرسمية بس، ومفيش كود منتهي.")
             .replace("{H1}", "أكواد الخصم")
@@ -2652,7 +2652,7 @@ DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><m
 <title>{TITLE}</title>
 <meta name="description" content="{DESC}">
 <link rel="canonical" href="{SITE}/{PAGE}"><link rel="icon" href="/logo.svg?v=2" type="image/svg+xml">
-<meta property="og:site_name" content="Easy Found"><meta property="og:type" content="website">
+<meta property="og:site_name" content="ScoutMM"><meta property="og:type" content="website">
 <meta property="og:url" content="{SITE}/{PAGE}"><meta property="og:title" content="{TITLE}">
 <meta property="og:description" content="{DESC}"><meta property="og:image" content="{SITE}/logo-512.png?v=2">
 <meta property="og:locale" content="ar_EG"><meta name="twitter:card" content="summary">
@@ -2737,7 +2737,7 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 .hstats div{background:var(--bg);border-radius:10px;padding:8px;text-align:center}.hstats small{display:block;font-size:12px;color:var(--muted)}
 .hstats b{font-size:14px}.hnote{font-size:12px;color:var(--muted);margin:10px 0 0}
 </style>{CHART_STYLE}</head><body><main>
-<header><a href="/"><img src="/logo.svg?v=2" width="32" height="32" alt="">Easy Found</a><nav class="tabs">{TABS}</nav></header>
+<header><a href="/"><img src="/logo.svg?v=2" width="32" height="32" alt="">ScoutMM</a><nav class="tabs">{TABS}</nav></header>
 <h1>{H1}</h1><p class="lead">{LEAD}</p>
 {BODY}
 <a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
@@ -2851,7 +2851,7 @@ def bot_info():
 
 BOT_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DealHunterBot</title><body style="font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px;
-line-height:1.6"><h1>DealHunterBot</h1><p>DealHunterBot is the crawler of <a href="/">Easy Found</a>, a price-comparison
+line-height:1.6"><h1>DealHunterBot</h1><p>DealHunterBot is the crawler of <a href="/">ScoutMM</a>, a price-comparison
 site for shoppers in Egypt. Once or twice a day it reads a few public category pages of large online stores (for
 example the mobile phones category) to know their current prices, and it sends shoppers to the store's own page to
 buy.</p><ul><li>It obeys robots.txt.</li><li>It opens one page at a time per store, with a pause between pages (a
