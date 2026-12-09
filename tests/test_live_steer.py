@@ -207,3 +207,24 @@ def test_the_planner_says_another_product_of_the_same_kind_word_is_a_new_request
     _, steered = _both({"run_id": run_id, "messages": [{"role": "user", "text": "غسالة توشيبا فوق اوتوماتيك"}]},
                        _steer_body(run_id))
     assert steered == {"live": False, "reason": "new"}
+
+
+def test_a_question_about_a_new_request_while_searching_is_the_next_turn(monkeypatch):
+    """Live 2026-12-09: "حلة ضغط 6 لتر" while dumbbells were searched: the planner asked what the pot is for, the page
+    showed the question as an answer beside the running search, and the dumbbell search kept "comparing offers" for
+    good. A new request, even one asked about first, stops the old search and is the next turn with this plan."""
+    ask = {"action": "ask", "reply": "هتستخدمها في إيه؟", "question": "هتستخدمها في إيه؟", "options": ["للمطبخ"],
+           "request": "حلة ضغط 6 لتر", "new_request": True, "max_price": None, "min_price": None}
+    _stream_with_steer(monkeypatch, ask)
+    run_id = "cf" * 12
+    _, steered = _both({"run_id": run_id, "messages": [{"role": "user", "text": "غسالة توشيبا فوق اوتوماتيك"}]},
+                       _steer_body(run_id))
+    assert steered == {"live": False, "reason": "new"}
+    key = next(k for k in main._PLANNED if k[1] == "11 و 13")
+    assert main._planned(key[0], "11 و 13")["action"] == "ask"
+    # a question for the running search itself still answers right away, the search goes on
+    _stream_with_steer(monkeypatch, {**ask, "new_request": False})
+    run_id = "d0" * 12
+    _, steered = _both({"run_id": run_id, "messages": [{"role": "user", "text": "غسالة توشيبا فوق اوتوماتيك"}]},
+                       _steer_body(run_id))
+    assert steered["live"] is True and steered["answer"]["action"] == "ask"
