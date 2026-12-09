@@ -718,6 +718,12 @@ async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, ne
     if rng:
         plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]}
+    if plan.get("new_request") and not steer.closed:
+        # a new request, even one the planner first asks about ("حلة ضغط 6 لتر" while dumbbells were searched):
+        # the next turn, with this plan. Answered here as a question, the old search kept running behind it with
+        # its "comparing offers" line for good (live 2026-12-09)
+        _remember_plan(client, newest, plan)
+        return {"live": False, "reason": "new"}
     if plan["action"] == "ask":
         return {"live": True, "applied": False, "answer": {"action": "ask", "question": plan["question"],
                 "options": plan.get("options") or [], "request": steer.request, "results": [], **budget}}
@@ -738,10 +744,16 @@ async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, ne
         if steer.notify:
             steer.notify({"type": "steer", "text": reply, "request": plan.get("request") or ""})
         return {"live": True, "applied": True, "reply": reply, "request": plan.get("request") or ""}
+    _remember_plan(client, newest, plan)
+    return {"live": False, "reason": "ended" if steer.closed else "new"}
+
+
+def _remember_plan(client: str | None, newest: str, plan: dict) -> None:
+    """The plan of a message read while a search ran that is a turn of its own: the page sends it next, and that
+    turn reuses it (no second planner call)."""
     if len(_PLANNED) > 1000:
         _PLANNED.clear()
     _PLANNED[_planned_key(client, newest)] = (time.time(), plan)
-    return {"live": False, "reason": "ended" if steer.closed else "new"}
 
 
 def _budget_context(plan: dict, messages: list[dict], newest: str, rng: str, shown: list[dict], turn: ChatTurn
