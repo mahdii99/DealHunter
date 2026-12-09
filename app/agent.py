@@ -38,7 +38,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
-                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind)
+                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -5280,6 +5280,7 @@ def _wait_text(wait: float | None) -> str:
     return "كمان دقيقة" if mins == 1 else f"كمان {mins} دقايق" if mins <= 10 else f"كمان {mins} دقيقة"
 
 
+WHO_WORDS = {"men", "women", "kids", "boy", "boys", "girl", "girls"}
 _ONLY_FOR_WHO = re.compile(r"(?:men|women|kids|boys?|girls?|x{0,3}[sl]|m|xs|xxl|xxxl|\d+xl|\d+(?:\.\d+)?)")
 
 
@@ -5311,6 +5312,13 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         # search for those words brings anything (live 2026-12-09: HP laptop batteries "SR04XL" for jeans in XL)
         log.info("agent: no product word in %r (%r): no store search with no model", raw[:80], eng)
         eng = ""
+    # clothes and shoes: "36", "XL", "43" is the size, which no title of the stores' search says, not a model number
+    # (live 2026-12-09: jeans in 36 shown as "other models of the same brand"). Matched without it; each offer says
+    # to check the size on its page (no model reads the page for it)
+    wear_size = bool(kinds_in(eng) & WEAR_KINDS) and any(_ONLY_FOR_WHO.fullmatch(w) and w not in WHO_WORDS
+                                                         for w in eng.split())
+    if wear_size:
+        eng = " ".join(w for w in eng.split() if not _ONLY_FOR_WHO.fullmatch(w) or w in WHO_WORDS)
     fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
     shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, raw, request),
@@ -5336,6 +5344,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     shown, over = _keep_budget([p for p in shown if not (lo and _paid(p) < lo)], lo, hi)
     for p in shown:
         p.unconfirmed = True  # no model compared them to the request: "check the model"
+        if wear_size and not p.alternative:
+            p.note = UNSURE_SIZE_NOTE
     # a budget and no exact model: our checked price pages in the budget too, so the answer is never empty or thin
     on_pages: list[Product] = []
     if len(shown) < MIN_RESULTS and (lo or hi):

@@ -223,3 +223,33 @@ def test_no_model_resting_offers_other_models_as_alternatives(monkeypatch):
     assert d["results"] and all(r["alternative"] and r["other_model"] for r in d["results"])
     assert "Case" not in " ".join(r["title"] for r in d["results"])  # an accessory is no alternative
     assert "مفيش تطابق مؤكد للموديل ده" in d["summary"]
+
+
+def test_no_model_reads_a_clothes_number_as_its_size_not_a_model(monkeypatch):
+    """Live 2026-12-09: "بنطلون جينز رجالي مقاس 36" with every model resting: real jeans, all shown as "other models of
+    the same brand" (36 read as a model number); "مقاس XL" before that brought HP batteries "SR04XL"."""
+    from app.models import Product
+    found = [Product("Amazon.eg", "Men's Slim Fit Denim Jeans, Black", 599, "https://www.amazon.eg/dp/B0JEANS001"),
+             Product("Jumia", "Wrangler MEN'S JEANS PANTS - Sky Blue", 349, "https://www.jumia.com.eg/wrangler-jeans.html"),
+             Product("B.TECH", "Generic HP SR04XL Laptop Battery for HP Omen 15", 2000, "https://btech.com/en/p/sr04xl")]
+    asked = []
+
+    async def stores(queries):
+        asked.extend(queries)
+        return list(found), {}
+
+    async def checked(picks, options="", patient=False, quick=False, use_llm=True):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "_store_search", stores)
+    raw = "بنطلون جينز رجالي مقاس 36"
+    out = asyncio.run(agent._outage_answer(raw, raw, None, ""))
+    assert asked == ["pants jeans men"]
+    assert sorted(r["price"] for r in out["results"]) == [349, 599]
+    assert not any(r["alternative"] for r in out["results"])
+    assert all(agent.UNSURE_SIZE_NOTE in (r["note"] or "") for r in out["results"])
+    asked.clear()
+    out = asyncio.run(agent._outage_answer("حاجة رجالي مقاس XL", "حاجة رجالي مقاس XL", None, ""))
+    assert not asked and not any("SR04XL" in r["title"] for r in out["results"])
