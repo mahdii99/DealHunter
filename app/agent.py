@@ -971,7 +971,9 @@ class Shown:
         return data
 
     def contradicts(self, title: str) -> bool:
-        return bool(self.wanted) and lacks_wanted(title, self.wanted)
+        """The title says it lacks what was asked, or that it's made only for the other one of women and men (live
+        2026-12-09: men's jackets shown first for "جاكيت شتوي حريمي", then gone from the answer)."""
+        return bool(self.wanted) and (lacks_wanted(title, self.wanted) or other_gender(title, self.wanted))
 
     def unfit(self, title: str) -> bool:
         """Never on the screen before a judge has read it: it says it lacks what was asked, names only another kind
@@ -4116,6 +4118,48 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 on_checked(done)
             except Exception as e:  # showing it early never costs the check
                 log.warning("agent: showing checked offers failed: %s: %s", type(e).__name__, e)
+
+    llm_sem = asyncio.Semaphore(VERIFY_LLM_PARALLEL)
+    n_reads = [0]
+
+    def take(p: Product, got: Product | None) -> None:
+        if got is None:
+            return
+        if got.in_stock is False or got.option_ok is False:
+            if got.option_ok is False:
+                log.info("agent: %s: %s not offered or sold out on its page", p.store, options)
+            sold.add(id(p))
+            return
+        p.option, p.option_ok = got.option, got.option_ok
+        if abs(got.price - p.price) >= 1:
+            if not p.price / 2 <= got.price <= p.price * 2:  # far off: another item, not this offer
+                return
+            log.info("agent: %s page price %g (was %g)", p.store, got.price, p.price)
+            p.price, p.old_price, p.coupon_price = got.price, None, None
+            p.discount_pct = _discount(p)
+        p.in_stock = True if got.in_stock is None else got.in_stock
+        p.verified = True
+        confirm()
+
+    async def read(p: Product, page: str):
+        n_reads[0] += 1
+        i = n_reads[0]
+        async with llm_sem:  # each read starts on another model, so per-minute limits hold
+            take(p, await _read_main_price(p.url, page, p.title, spread=i, wanted=options))
+    # a size/color to check means every page is read (not only those without product data): more reads, more time
+    cap, llm_deadline = (VERIFY_LLM_MAX + 8, VERIFY_LLM_DEADLINE + 8) if options else (VERIFY_LLM_MAX, VERIFY_LLM_DEADLINE)
+    if patient:  # every page that needs it is read, with time to spare
+        cap, llm_deadline = VERIFY_MAX, PATIENT_LLM_DEADLINE
+    elif quick:  # the first results: the shopper is waiting, what isn't read by then comes with the full answer
+        llm_deadline = min(llm_deadline, QUICK_LLM_DEADLINE)
+    # a page the LLM must read is sent to it as soon as its own check says so, while the next pages are still
+    # checked: the reads wait on the models, the checks on the server's CPU (live 2026-12-09, a women's winter
+    # jacket in M: 44 Amazon pages checked one by one for 26 s, and the LLM reads that the size needs, which only
+    # started after the last check, never ran: 6 offers shown of 59)
+    pipeline = use_llm and not patient and llm.available()
+    early: list[asyncio.Future] = []
+    if (me := asyncio.current_task()) is not None:  # the shopper left: no LLM read keeps running for them
+        me.add_done_callback(lambda _: [t.cancel() for t in early])
     async with httpx.AsyncClient() as client:
         sem = asyncio.Semaphore(8)
         deadline = PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE
@@ -4192,6 +4236,11 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                     late[0] += 1
                     return
                 await asyncio.to_thread(check_page, p, res)
+                if pipeline and to_read and to_read[-1][0] is p and id(p) not in sold:
+                    _, page = to_read.pop()
+                    if not await asyncio.to_thread(_settled_without_llm, p, page, sold, options) \
+                            and len(early) < cap:
+                        early.append(asyncio.ensure_future(read(p, page)))
             if p.verified:
                 confirm()
 
@@ -4257,46 +4306,21 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             lambda: [(p, page) for p, page in to_read if not _settled_without_llm(p, page, sold, options)])
     # a number somewhere on the page isn't enough (related items, other sellers, sizes): the LLM reads the price of
     # the page's own product, and only that price is shown
-    if to_read and llm.available():
-        llm_sem = asyncio.Semaphore(VERIFY_LLM_PARALLEL)
-
-        def take(p: Product, got: Product | None) -> None:
-            if got is None:
-                return
-            if got.in_stock is False or got.option_ok is False:
-                if got.option_ok is False:
-                    log.info("agent: %s: %s not offered or sold out on its page", p.store, options)
-                sold.add(id(p))
-                return
-            p.option, p.option_ok = got.option, got.option_ok
-            if abs(got.price - p.price) >= 1:
-                if not p.price / 2 <= got.price <= p.price * 2:  # far off: another item, not this offer
-                    return
-                log.info("agent: %s page price %g (was %g)", p.store, got.price, p.price)
-                p.price, p.old_price, p.coupon_price = got.price, None, None
-                p.discount_pct = _discount(p)
-            p.in_stock = True if got.in_stock is None else got.in_stock
-            p.verified = True
-            confirm()
-
-        async def read(i: int, p: Product, page: str):
-            async with llm_sem:  # each read starts on another model, so per-minute limits hold
-                take(p, await _read_main_price(p.url, page, p.title, spread=i, wanted=options))
-        # well-known stores first: when time runs out, the offers shoppers trust most are the ones checked
-        # a size/color to check means every page is read (not only those without product data): more reads, more time
-        cap, deadline = (VERIFY_LLM_MAX + 8, VERIFY_LLM_DEADLINE + 8) if options else (VERIFY_LLM_MAX, VERIFY_LLM_DEADLINE)
-        if patient:  # every page that needs it is read, with time to spare
-            cap, deadline = VERIFY_MAX, PATIENT_LLM_DEADLINE
-        elif quick:  # the first results: the shopper is waiting, what isn't read by then comes with the full answer
-            deadline = min(deadline, QUICK_LLM_DEADLINE)
+    if (to_read or early) and llm.available():
+        deadline = llm_deadline
         if not patient:  # the whole check keeps to VERIFY_TOTAL (live 2026-12-02: up to 27 s, pages + reader + LLM
             # one after the other); a free model that hasn't answered by then rarely does
             deadline = max(VERIFY_LLM_MIN, min(deadline, VERIFY_TOTAL + (8 if options else 0)
                                                - (time.monotonic() - started)))
-        to_read = sorted(to_read, key=lambda x: (not x[0].trusted, -(x[0].trust_score or 0), _paid(x[0])))[:cap]
+        # well-known stores first: when time runs out, the offers shoppers trust most are the ones checked
+        to_read = sorted(to_read, key=lambda x: (not x[0].trusted, -(x[0].trust_score or 0), _paid(x[0])))
+        to_read = to_read[:max(0, cap - len(early))]
         # each read is taken as soon as it answers (and its offer shown, with on_checked); a read still running at
         # the deadline gives nothing
-        await _within(deadline, [read(i, p, page) for i, (p, page) in enumerate(to_read)])
+        await _within(deadline, early + [read(p, page) for p, page in to_read])
+    else:
+        for task in early:
+            task.cancel()
     for p in todo:
         if not p.verified and id(p) not in sold:
             log.info("agent: %s: no confirmed price on its page, not shown", p.store)
