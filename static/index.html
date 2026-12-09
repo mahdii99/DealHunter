@@ -160,6 +160,10 @@
                              animation:pulse 1s ease-in-out infinite; }
   .meta.live .secs { opacity:.6; font-size:12px; }
   @keyframes pulse { 50% { opacity:.25; } }
+  /* the rest of the stores are still being searched: a live dot, so the answer doesn't look finished (live 2026-12-09:
+     "still searching" for 150 s with nothing moving) */
+  .hint-line.pending::before { content:""; display:inline-block; width:8px; height:8px; border-radius:50%;
+    background:currentColor; margin-inline-end:6px; vertical-align:1px; animation:pulse 1.2s ease-in-out infinite; }
   .chips, .sorts { display:flex; flex-wrap:wrap; gap:8px; }
   .chip { min-height:40px; padding:0 14px; border-radius:20px; background:var(--card); color:var(--ink); border:1px solid var(--accent); font-size:14px; }
   .sort { min-height:38px; padding:0 14px; border-radius:20px; border:1px solid var(--border); background:var(--card); font-size:13px; font-weight:500; }
@@ -987,6 +991,7 @@ function lastResults() {  // the results on screen now, so a question about them
 // the search running now: what the shopper writes meanwhile is added to it (steer), like telling a salesperson
 // "11 or 13 kilo" while they look, instead of waiting or starting over
 let running = null;
+const PENDING_MAX = 100;  // seconds the rest of a search may take after its checked offers are on screen
 async function send(text, opts = {}) {
   text = text.trim(); if (text.length < 2) return;
   if (running) return steer(text);
@@ -1036,7 +1041,13 @@ async function send(text, opts = {}) {
     saveChat();
     a.classList.remove('stale');
     a.innerHTML = render(d, idx);
-    if (pending && !interimShown) { interimShown = run.interim = true; clearInterval(timer); q.focus(); }
+    if (pending && !interimShown) {
+      interimShown = run.interim = true; clearInterval(timer); q.focus();
+      // the rest of the stores get PENDING_MAX more seconds: then the checked offers on screen are the answer
+      run.giveUp = setTimeout(() => {
+        if (running === run) { run.aborted = run.gaveUp = true; run.ctrl.abort(); }
+      }, PENDING_MAX * 1000);
+    }
   };
   try {
     // progress arrives line by line (what the agent is doing now, and its reply while it's written),
@@ -1091,6 +1102,7 @@ async function send(text, opts = {}) {
       if (interimShown) {  // the checked offers it showed stay (as an answer to that earlier message), only the rest stopped
         const idx = Number(a.dataset.turn);
         if (shown[idx]) { shown[idx] = {...shown[idx], pending: false}; a.innerHTML = render(shown[idx], idx); }
+        if (run.gaveUp) a.insertAdjacentHTML('beforeend', `<div class="hint-line">${L('باقي المتاجر طوّلت، فدي العروض اللي اتأكدنا منها. لو عايز نكمل دوّر تاني.', 'The other stores took too long, so these are the offers we checked. Search again to look further.')}</div>`);
         return;
       }
       a.innerHTML = `<div class="hint-line">${t('stopped')}</div>`;
@@ -1104,7 +1116,7 @@ async function send(text, opts = {}) {
       a.insertAdjacentHTML('beforeend', `<div class="err">${t('error')}</div>`);
     } else a.innerHTML = `<div class="err">${t('error')}</div>`;
   } finally {
-    clearInterval(timer);
+    clearInterval(timer); clearTimeout(run.giveUp);
     if (running === run) { running = null; q.placeholder = t('placeholder'); }
     finish();
     if (!run.aborted && !interimShown) q.focus();

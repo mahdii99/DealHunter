@@ -228,3 +228,29 @@ def test_a_question_about_a_new_request_while_searching_is_the_next_turn(monkeyp
     _, steered = _both({"run_id": run_id, "messages": [{"role": "user", "text": "غسالة توشيبا فوق اوتوماتيك"}]},
                        _steer_body(run_id))
     assert steered["live"] is True and steered["answer"]["action"] == "ask"
+
+
+def test_a_message_no_model_can_read_while_searching_uses_the_word_rules(monkeypatch):
+    """Live 2026-12-09: "عايز حاجة أتمرن بيها في البيت" written 13 s into a dumbbell search, models busy: it waited
+    for the old search to end. Another product by the word rules is the next turn now; an addition still waits."""
+    async def busy(*a, **kw):
+        raise llm.LLMError(details="busy (test)")
+    monkeypatch.setattr(agent, "plan_turn", busy)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(main, "client_id", lambda request: None)
+    steer = agent.Steer(None)
+    steer.request = "دمبل 10 كيلو"
+    main._STEERS["e1" * 12] = steer
+    try:
+        client = TestClient(main.app)
+
+        def body(text):
+            return {"run_id": "e1" * 12, "request": "دمبل 10 كيلو",
+                    "messages": [{"role": "user", "text": "دمبل 10 كيلو"}, {"role": "user", "text": text}]}
+        assert client.post("/api/chat/steer", json=body("عايز حاجة أتمرن بيها في البيت")).json() == {
+            "live": False, "reason": "new"}
+        assert client.post("/api/chat/steer", json=body("حاجة رخيصة")).json() == {"live": False}
+        monkeypatch.setattr(llm, "available", lambda: False)  # no model at all: the same
+        assert client.post("/api/chat/steer", json=body("حلة ضغط 6 لتر")).json() == {"live": False, "reason": "new"}
+    finally:
+        main._STEERS.pop("e1" * 12, None)

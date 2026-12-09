@@ -682,9 +682,11 @@ async def chat_steer(turn: ChatTurn, request: Request):
     client = None if _from_cron(request) else client_id(request)
     steer = _STEERS.get(turn.run_id) if turn.run_id else None
     newest = next((m.text for m in reversed(turn.messages) if m.role == "user"), "").strip()
-    if (steer is None or steer.closed or steer.client != client or len(newest) < 2 or not agent.llm.available()
-            or len(steer.texts) + steer.planning >= MAX_STEERS or (client and _too_many("steer", client))):
+    if steer is None or steer.closed or steer.client != client or len(newest) < 2:
         return {"live": False}
+    if (not agent.llm.available() or len(steer.texts) + steer.planning >= MAX_STEERS
+            or (client and _too_many("steer", client))):
+        return _steer_unread(steer, turn, newest)
     user = await asyncio.to_thread(current_user, request)
     token = market.use(user and user["market"])
     agent.llm.reset_usage()
@@ -694,7 +696,7 @@ async def chat_steer(turn: ChatTurn, request: Request):
             d = await _steer_plan(turn, steer, client, newest)
     except agent.llm.LLMError as e:
         log.info("steer: planner failed: %s", e.details or e)
-        d = {"live": False}
+        d = _steer_unread(steer, turn, newest)
     finally:
         steer.planning -= 1
         steer.changed.set()  # (the answer may be waiting for it: agent._steer_soon)
@@ -702,6 +704,17 @@ async def chat_steer(turn: ChatTurn, request: Request):
     used = agent.llm.usage()
     _later(_track_llm(request, {"llm_usage": used, "action": "steer", "request": steer.request}))
     return d
+
+
+def _steer_unread(steer: agent.Steer, turn: ChatTurn, newest: str) -> dict:
+    """No model could read a message written while a search runs (busy, or too many additions). Another product by the
+    word rules ("عايز حاجة أتمرن بيها في البيت" while dumbbells are searched) is the next turn now; anything else
+    waits for the search to end and goes as the next message. Live 2026-12-09: every such message waited, while the
+    old search went on for a minute."""
+    if query.another_product(newest, steer.request or turn.request):
+        log.info("steer: no model read %r: another product by the word rules, the next turn", newest)
+        return {"live": False, "reason": "new"}
+    return {"live": False}
 
 
 async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, newest: str) -> dict:
