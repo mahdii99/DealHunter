@@ -85,6 +85,33 @@ def parse_collection(text: str, url: str, store: str) -> list[Product]:
 # read, the data itself is the shop's live price and stock.
 LIVE_MARK = "<!-- shopify product data -->"
 
+
+
+def live_html(text: str) -> str:
+    """What stands in for a product page fetched as its Shopify data: LIVE_MARK, then each option's name, stock and
+    price as page data that extract.variant_stock reads, so a size or color the shopper asked for is checked on the
+    shop's own live data with no LLM call (live 2026-12-09: with only the mark, every Shopify offer for a jacket in
+    XL went to an LLM that had nothing to read, and was dropped). Just LIVE_MARK when the text has no options."""
+    try:
+        data = json.loads(text)
+    except (ValueError, TypeError):
+        return LIVE_MARK
+    rows = []
+    for v in (data.get("variants") if isinstance(data, dict) else None) or []:
+        if not isinstance(v, dict) or not isinstance(v.get("available"), bool):
+            continue
+        names = v.get("options") if isinstance(v.get("options"), list) else [v.get(k) for k in ("option1", "option2", "option3")]
+        names = [" ".join(str(x).split()) for x in names if isinstance(x, (str, int, float)) and str(x).strip()]
+        names = [x for x in names if x.lower() != "default title"]
+        cents = v.get("price")
+        price = cents / 100 if isinstance(cents, (int, float)) else parse_price(str(cents or ""))
+        if names and price and price >= 5:
+            rows.append({"options": names, "available": v["available"], "display_price": round(price, 2)})
+    if not rows:
+        return LIVE_MARK
+    return LIVE_MARK + '<script type="application/json">' + json.dumps({"variants": rows}, ensure_ascii=False) + "</script>"
+
+
 # Shops known to run on Shopify: their product pages are checked through the small ".js" data first. Their HTML is
 # huge (Source Beauty's product page ~970 KB, live 2026-12-08) and on the free server it often didn't arrive or parse
 # in time: 98 of 106 Source Beauty deals and all 72 Kimo Store deals of a run went unchecked, so those stores were

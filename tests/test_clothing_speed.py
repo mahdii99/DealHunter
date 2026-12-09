@@ -1,0 +1,141 @@
+"""Clothes searches (live 2026-12-09: "جاكيت شتوي رجالي مقاس XL", first offer after 67 s): a big marketplace's
+pages are opened side by side, a Shopify shop's own data settles the shopper's size with no LLM call, and a failed
+second planner call doesn't stop the search."""
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from app import agent, fetchers, llm
+from app.models import Product
+from app.stores import shopify
+
+REAL_CLIENT = httpx.AsyncClient
+
+
+@pytest.fixture(autouse=True)
+def _allowed(monkeypatch):
+    async def allowed(client, url):
+        return True
+    monkeypatch.setattr(agent.fetchers, "robots_allows", allowed)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    yield
+    fetchers._ROBOTS.clear()
+
+
+def _peak(urls):
+    now, peak = [0], [0]
+
+    async def handler(request):
+        now[0] += 1
+        peak[0] = max(peak[0], now[0])
+        await asyncio.sleep(0.05)
+        now[0] -= 1
+        return httpx.Response(200, text="<html></html>")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            sem = asyncio.Semaphore(20)
+            await asyncio.gather(*(agent._fetch_page(c, sem, u) for u in urls), return_exceptions=True)
+    asyncio.run(go())
+    return peak[0]
+
+
+def test_a_marketplace_gets_more_pages_at_once_than_a_small_shop():
+    assert _peak([f"https://www.amazon.eg/dp/B0{i}" for i in range(10)]) == agent.MARKETPLACE_PARALLEL
+    assert _peak([f"https://small-shop.test/p/{i}" for i in range(6)]) == agent.HOST_PARALLEL
+
+
+def test_a_page_waiting_for_its_site_holds_no_shared_slot():
+    """Eight shared slots, nine pages of one small shop and one page of another: the other shop's page isn't
+    queued behind the pages waiting for the first shop's turn."""
+    done = {}
+
+    async def handler(request):
+        await asyncio.sleep(0.3)
+        done[request.url.host + request.url.path] = asyncio.get_running_loop().time()
+        return httpx.Response(200, text="<html></html>")
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            sem = asyncio.Semaphore(8)
+            t0 = asyncio.get_running_loop().time()
+            urls = [f"https://busy-shop.test/p/{i}" for i in range(9)] + ["https://other-shop.test/p/1"]
+            await asyncio.gather(*(agent._fetch_page(c, sem, u) for u in urls))
+            return done["other-shop.test/p/1"] - t0
+    assert asyncio.run(go()) < 0.6
+
+
+URL = "https://dreamstores-eg.com/products/winter-puffer-jacket"
+
+
+def _jacket(xl_ok=True, xl_price=120000):
+    return json.dumps({"title": "Winter Puffer Jacket", "variants": [
+        {"title": "L / Black", "options": ["L", "Black"], "price": 120000, "available": True},
+        {"title": "X-Large / Black", "options": ["X-Large", "Black"], "price": xl_price, "available": xl_ok}]})
+
+
+def _check(monkeypatch, data, options="مقاس XL"):
+    asked = []
+
+    def handler(request):
+        if request.url.path.endswith(".js"):
+            return httpx.Response(200, text=data)
+        return httpx.Response(200, text="<html>big page</html>", headers={"content-type": "text/html"})
+
+    async def no_llm(*a, **k):
+        asked.append(k.get("step"))
+        raise llm.LLMError("busy")
+    monkeypatch.setattr(agent.httpx, "AsyncClient", lambda *a, **k: REAL_CLIENT(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(llm, "ask_json", no_llm)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    agent.new_search()
+    picks = [Product("Dream Stores", "Winter Puffer Jacket", 1200, URL)]
+    return asyncio.run(agent.checked_only(picks, options)), asked
+
+
+def test_the_shoppers_size_is_settled_by_the_shops_own_data(monkeypatch):
+    (shown, unchecked, gone), asked = _check(monkeypatch, _jacket())
+    assert [(p.price, p.option_ok, p.verified) for p in shown] == [(1200.0, True, True)]
+    assert not asked  # no LLM read
+    (shown, _, gone), asked = _check(monkeypatch, _jacket(xl_ok=False))
+    assert not shown and gone == 1 and not asked  # XL sold out: not shown, though L is for sale
+    (shown, _, _), _ = _check(monkeypatch, _jacket(xl_price=125000))
+    assert [p.price for p in shown] == [1250.0]  # the XL's own price
+
+
+def test_size_names_match_whichever_way_they_are_written():
+    variants = [("S", True, None), ("X-Large", True, None), ("XXL", False, None)]
+    assert agent._option_hit("مقاس XL", variants)[0] == "X-Large"
+    assert agent._option_hit("مقاس اكس لارج", variants)[0] == "X-Large"
+    assert agent._option_hit("مقاس 2XL", variants)[0] == "XXL"
+    assert agent._option_hit("مقاس L", variants) is None  # L isn't XL
+    assert agent._option_hit("مقاس 43", [("42", True, None), ("EU 43", True, None)])[0] == "EU 43"
+
+
+def test_shopify_live_data_keeps_its_options():
+    html = shopify.live_html(_jacket())
+    assert html.startswith(shopify.LIVE_MARK)
+    from app import extract
+    assert extract.variant_stock(html) == [("L / Black", True, 1200.0), ("X-Large / Black", True, 1200.0)]
+    assert shopify.live_html(json.dumps({"title": "x", "variants": [
+        {"title": "Default Title", "price": 5000, "available": True}]})) == shopify.LIVE_MARK
+
+
+def test_the_first_plan_stands_when_the_market_replan_fails(monkeypatch):
+    from app import websearch
+
+    async def fake_ask(prompt, step="", **kw):
+        if step == "plan_market":
+            raise llm.LLMError("busy")
+        return {"action": "search", "request": "جاكيت شتوي رجالي مقاس XL", "market_query": "سعر جاكيت شتوي رجالي",
+                "queries": ["جاكيت شتوي رجالي"], "reply": "تمام"}
+
+    async def fake_search(client, query, max_results=8, **kw):
+        return [{"url": "https://shop.test/p", "title": "جاكيت", "snippet": "1,200 جنيه"}]
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(websearch, "search", fake_search)
+    plan = asyncio.run(agent.plan_turn([{"role": "user", "text": "جاكيت شتوي رجالي مقاس XL"}]))
+    assert plan["action"] == "search" and "market_checked" not in plan
