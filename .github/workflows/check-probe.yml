@@ -1,0 +1,14 @@
+name: check probe (temporary)
+on:
+  push:
+    branches: [perf/check-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - run: python -m scripts.check_probe
