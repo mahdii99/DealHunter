@@ -231,3 +231,39 @@ def test_a_preview_never_shows_items_made_for_the_other_one_of_women_and_men():
     assert seen.contradicts("Men's Puffer Jacket with Hood, Navy Blue")
     assert not seen.contradicts("Women's Puffer Jacket, Green")
     assert not seen.contradicts("Puffer Jacket, Black")
+
+
+def _card(price, **kw):
+    from app.models import Product as P
+    p = P("Amazon.eg", "Men's Puffer Jacket", price, f"https://www.amazon.eg/dp/B0J{price}")
+    for k, v in kw.items():
+        setattr(p, k, v)
+    return p
+
+
+def test_the_cheapest_price_line_names_only_a_card_that_confirms_it():
+    """Live 2026-12-09: "cheapest checked price 600" was a card marked as a doubtful model."""
+    picks = [_card(600, suspect=True), _card(929, option="مقاس XL", option_ok=None),
+             _card(999, option="مقاس XL", option_ok=True)]
+    assert "999" in agent._honest_summary("", picks) and "600" not in agent._honest_summary("", picks)
+    unsure = agent._honest_summary("", picks[:2])
+    assert "929" in unsure and "اتأكد من المقاس" in unsure
+
+
+def test_a_confirmed_size_comes_first():
+    picks = [_card(929, option="مقاس XL", option_ok=None, fit_rank=0), _card(999, option="مقاس XL", option_ok=True, fit_rank=1)]
+    assert [p.price for p in agent._show_order(picks)] == [999, 929]
+    picks = [_card(929, option="مقاس XL", option_ok=None), _card(999, option="مقاس XL", option_ok=True)]
+    assert [p.price for p in agent._show_order(picks)] == [999, 929]
+
+
+def test_with_no_model_a_size_alone_is_not_searched_for(monkeypatch):
+    """Live 2026-12-09: jeans in XL with every model resting brought HP laptop batteries "SR04XL"."""
+    from app.query import english_words
+    assert agent._names_product(english_words("بنطلون جينز رجالي مقاس XL"), "بنطلون جينز رجالي مقاس XL")
+    assert not agent._names_product("men xl", "حاجة رجالي مقاس XL")
+    assert agent._names_product("adidas 42", "اديداس 42") and agent._names_product("a56", "a56")
+    from app.query import same_kind, kinds_in
+    wanted = kinds_in(english_words("بنطلون جينز رجالي مقاس XL"))
+    assert not same_kind("Generic HP SR04XL Laptop Battery for HP Omen 15", wanted)
+    assert same_kind("Men's Slim Fit Denim Jeans", wanted)

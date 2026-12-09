@@ -1173,6 +1173,16 @@ def new_search() -> None:
     _TIMES.set({})
     _LLM_PAGES.set([])
     _PAGE_READS.set([0, 0])
+    _VERIFY_ROUNDS.set([])
+
+
+# each results check of this search (_verify_stock): how many result pages it had, opened, checked, skipped when its
+# time was up, sent to the reader and to an LLM read, and confirmed: the live check prints it
+_VERIFY_ROUNDS: contextvars.ContextVar[list | None] = contextvars.ContextVar("verify_rounds", default=None)
+
+
+def verify_rounds() -> list[dict]:
+    return list(_VERIFY_ROUNDS.get() or [])
 
 
 # the store pages the LLM read for this search ("domain listing" / "domain product"), shown by the live check, so
@@ -2563,7 +2573,25 @@ def _show_order(picks: list[Product]) -> list[Product]:
     if any(p.fit_rank is not None for p in picks if not p.alternative):
         return _fit_order(picks)
     return sorted(picks, key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _doubtful(p), _link_says_other(p),
-                                        _paid(p)))
+                                        _size_unsure(p), _paid(p)))
+
+
+def _size_unsure(p: Product) -> bool:
+    """A size/color was asked for and this offer's page didn't say it has it."""
+    return bool(p.option) and p.option_ok is not True
+
+
+def _unsure(p: Product) -> str:
+    """What the offer's own card still asks the shopper to check ('' when nothing): the cheapest-price line never
+    names such an offer as the cheapest confirmed one (live 2026-12-09: "cheapest checked price 600" was a card
+    marked as a doubtful model, and the first card's size wasn't confirmed)."""
+    if _doubtful(p):
+        return "إنه أصلي وجديد"
+    if p.unconfirmed:
+        return "الموديل"
+    if _size_unsure(p):
+        return "المقاس" if re.search(r"مقاس|size", p.option or "", re.I) else str(p.option)
+    return ""
 
 
 def _doubtful(p: Product) -> bool:
@@ -2584,7 +2612,9 @@ def _fit_order(picks: list[Product]) -> list[Product]:
     ...) so the first screen shows the whole set. Offers with no rank (shown before the judge) follow cheapest first,
     then narrower kinds and alternatives as usual."""
     main = [p for p in picks if not p.alternative and p.variant not in NARROWER_LABELS and not _doubtful(p)]
-    ranked = sorted((p for p in main if p.fit_rank is not None), key=lambda p: (p.fit_rank, _paid(p)))
+    # an offer whose page confirmed the asked size comes before one whose page didn't say (live 2026-12-09: the
+    # first card of a jacket in XL said "check the size")
+    ranked = sorted((p for p in main if p.fit_rank is not None), key=lambda p: (_size_unsure(p), p.fit_rank, _paid(p)))
     by_kind: dict[str, list[Product]] = {}
     for p in ranked:
         by_kind.setdefault(p.kind or "", []).append(p)
@@ -2592,7 +2622,7 @@ def _fit_order(picks: list[Product]) -> list[Product]:
     for i in range(max((len(v) for v in by_kind.values()), default=0)):
         turns += [v[i] for v in by_kind.values() if i < len(v)]
     rest = sorted((p for p in picks if not any(p is q for q in turns)),
-                  key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _doubtful(p), _paid(p)))
+                  key=lambda p: (p.alternative, p.variant in NARROWER_LABELS, _doubtful(p), _size_unsure(p), _paid(p)))
     return turns + rest
 
 
@@ -3215,6 +3245,8 @@ def _index(v) -> int | None:
 
 
 # the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
+UNCONFIRMED_ONLY = ("لقينا {n} عرض ممكن يناسبوا طلبك، بس مقدرناش نتأكد من سعرهم{what} من صفحة المتجر دلوقتي، "
+                    "فمش بنعرضهم عشان ميطلعش سعر غلط. جرب تاني كمان شوية.")
 REVIEW_FAILED = ("الموديلات الذكية مشغولة دلوقتي فمقدرناش نراجع العروض اللي لقيناها ونتأكد إنها مناسبة لطلبك، "
                  "ده مش معناه إن مفيش. جرب تاني كمان دقيقة.")
 OLDER_NOTE = "ودي نتيجة نفس الطلب من بحث سابق، والأسعار اتأكدنا منها تاني دلوقتي من صفحة كل متجر."
@@ -3632,6 +3664,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         summary = f"{summary} {REVIEW_FAILED}".strip()
     elif review_failed:  # not "0 fit": we couldn't look at them (main shows an earlier answer to it, if any)
         summary = REVIEW_FAILED
+    elif not picks and unchecked:  # the judge found fitting offers, but no page confirmed one: not "0 fit" either
+        summary = (UNCONFIRMED_ONLY.format(n=len(unchecked), what=" ومقاسهم" if options else "") + " " + summary).strip()
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
@@ -4228,7 +4262,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         # Amazon pages that all arrived in time took 45 s to check one by one (live 2026-12-09, a leather jacket in
         # L: "verify" 44.6 s). A page still waiting when the time is up isn't checked, so its offer isn't shown.
         check_until = started + VERIFY_TOTAL + (8 if options else 0)
-        late = [0]
+        late, checked = [0], [0]
 
         async def check(p: Product, res) -> None:
             async with check_lock:
@@ -4236,6 +4270,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                     late[0] += 1
                     return
                 await asyncio.to_thread(check_page, p, res)
+                checked[0] += 1
                 if pipeline and to_read and to_read[-1][0] is p and id(p) not in sold:
                     _, page = to_read.pop()
                     if not await asyncio.to_thread(_settled_without_llm, p, page, sold, options) \
@@ -4273,6 +4308,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             return res
         pages = await _within(deadline, [fetch(i, p) for i, p in enumerate(todo)],
                               more=None if patient or quick else (KNOWN_PAGES_EXTRA, [trust.is_known(p.url) for p in todo]))
+        opened = [sum(1 for res in pages if not isinstance(res, Exception))]
         try:
             pages = await _shopify_live(client, sem, todo, pages, deadline)
         finally:
@@ -4321,6 +4357,10 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     else:
         for task in early:
             task.cancel()
+    if (rounds := _VERIFY_ROUNDS.get()) is not None and len(rounds) < 12:
+        rounds.append({"pages": len(todo), "opened": opened[0], "checked": checked[0], "late": late[0],
+                       "reader": len(retry), "llm_reads": n_reads[0], "confirmed": sum(1 for p in todo if p.verified),
+                       "dropped": len(sold), "seconds": round(time.monotonic() - started, 1)})
     for p in todo:
         if not p.verified and id(p) not in sold:
             log.info("agent: %s: no confirmed price on its page, not shown", p.store)
@@ -4496,8 +4536,11 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
                 f"أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
-    best = min(exact, key=_paid)
+    sure = [p for p in exact if not _unsure(p)]
+    best = min(sure or [p for p in exact if not _doubtful(p)] or exact, key=_paid)
     lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
+    if not sure:  # (the cheapest card itself says what's still to check: the line says it too)
+        lead = lead[:-1] + f"، بس لسه اتأكد من {_unsure(best)} على صفحته."
     if len(exact) < len(picks):
         alts = [p for p in picks if p.alternative]
         which = ("نفس الموديل بسعة تانية" if all(p.other_size for p in alts) else "سعة تانية أو موديلات تانية"
@@ -5237,6 +5280,15 @@ def _wait_text(wait: float | None) -> str:
     return "كمان دقيقة" if mins == 1 else f"كمان {mins} دقايق" if mins <= 10 else f"كمان {mins} دقيقة"
 
 
+_ONLY_FOR_WHO = re.compile(r"(?:men|women|kids|boys?|girls?|x{0,3}[sl]|m|xs|xxl|xxxl|\d+xl|\d+(?:\.\d+)?)")
+
+
+def _names_product(eng: str, raw: str) -> bool:
+    """The request's English words name something to search for: a kind, a brand, a model or any word that isn't
+    just who it's for or a size."""
+    return bool(kinds_in(eng) or _brands_in(raw) or any(not _ONLY_FOR_WHO.fullmatch(w) for w in eng.split()))
+
+
 async def _outage_answer(raw: str, request: str, wait: float | None, note: str) -> dict:
     """Every free model is resting: an answer in seconds, not a minute of searching that ends empty. Our price list's
     offers for the shopper's words, each opened on its store page just now and shown only if that page shows the
@@ -5254,6 +5306,11 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     if not said:
         lo, hi, said = budget_in(request)
     eng = english_words(_without_budget(request))
+    if not _names_product(eng, raw):
+        # only who it's for and a size are left in English ("بنطلون جينز رجالي مقاس XL" -> "men xl"): the stores'
+        # search for those words brings anything (live 2026-12-09: HP laptop batteries "SR04XL" for jeans in XL)
+        log.info("agent: no product word in %r (%r): no store search with no model", raw[:80], eng)
+        eng = ""
     fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
     shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, raw, request),
