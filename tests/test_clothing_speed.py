@@ -194,3 +194,40 @@ def test_the_page_checks_keep_to_the_whole_checks_time(monkeypatch):
     shown, unchecked, gone = asyncio.run(agent.checked_only(picks, use_llm=False))
     assert _time.monotonic() - t < 1.6
     assert 1 <= len(shown) < 8 and len(shown) + len(unchecked) == 8
+
+
+def test_llm_reads_start_while_the_next_pages_are_still_checked(monkeypatch):
+    """A size on Amazon pages needs an LLM read of each page: each starts as soon as its page's own check sends it,
+    not after the last page was checked (live 2026-12-09: the checks used the whole time, no read ran, 6 of 59)."""
+    import time as _time
+    from app import extract
+    from app.models import Product as P
+
+    async def fake_fetch(client, sem, url, **kw):
+        return [], "<html><body>jacket page</body></html>"
+
+    def slow_sold_out(*a, **k):  # stands for checking a 1 MB page on the free server's CPU
+        _time.sleep(0.2)
+        return False
+
+    async def read(url, page, title, spread=0, wanted=""):
+        await asyncio.sleep(0.5)
+        return P("Amazon.eg", title, 1000, url, in_stock=True)
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    monkeypatch.setattr(extract, "_page_says_sold_out", slow_sold_out)
+    monkeypatch.setattr(agent, "_read_main_price", read)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    monkeypatch.setattr(agent, "VERIFY_TOTAL", 1.3)
+    monkeypatch.setattr(agent, "VERIFY_LLM_MIN", 0)
+    agent.new_search()
+    picks = [P("Amazon.eg", "Women Winter Jacket", 1000, f"https://www.amazon.eg/dp/B0WJACKET{i}") for i in range(6)]
+    shown, _, _ = asyncio.run(agent.checked_only(picks))
+    assert len(shown) >= 3
+
+
+def test_a_preview_never_shows_items_made_for_the_other_one_of_women_and_men():
+    seen = agent.Shown()
+    seen.changed(agent._wanted_words({"request": "جاكيت شتوي حريمي"}, "جاكيت شتوي حريمي مقاس L"))
+    assert seen.contradicts("Men's Puffer Jacket with Hood, Navy Blue")
+    assert not seen.contradicts("Women's Puffer Jacket, Green")
+    assert not seen.contradicts("Puffer Jacket, Black")
