@@ -567,6 +567,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
         # its failures raised, so busy models cost the shopper up to 25 s more before the search even started, or
         # the whole request went to the quick answer (live 2026-12-09: "جاكيت شتوي رجالي مقاس XL", a 413, then a
         # model out of time, before a third answered)
+        tm = time.monotonic()
         try:
             plan = await llm.ask_json(UNDERSTAND_PROMPT.replace("{chat}", block), timeout=12, prefer="strong",
                                       step="plan_market", budget=MARKET_PLAN_BUDGET,
@@ -574,6 +575,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
             plan["market_checked"] = query.strip()[:150]
         except llm.LLMError as e:
             log.info("agent: planning again with the market's prices failed (%s): the first plan stands", e)
+        TIMES["plan_market"] = round(time.monotonic() - tm, 1)
     last = next((m.get("text", "") for m in reversed(messages) if m.get("role") == "user"), "")
     # names only: a price the LLM guessed would mislead the shopper and the judge
     plan["suggested_products"] = [_PRICE_TAIL.sub("", x).strip() for x in plan.get("suggested_products") or []
@@ -1148,6 +1150,7 @@ class _Times:
 
     def __setitem__(self, k, v):
         self._d()[k] = v
+        _mark(k)
 
     def __iter__(self):
         return iter(self._d())
@@ -1174,9 +1177,56 @@ class _Times:
 TIMES = _Times()
 
 
+def cpu_clock() -> dict:
+    """The server's CPU so far: this process's own CPU seconds, and (Linux containers) the whole container's CPU use
+    and the time its CPU quota froze it. Render's free plan gives a tenth of a CPU: a search whose steps wait for the
+    CPU, not for stores or models, shows it as frozen time (the live check prints it per step)."""
+    out = {"wall": time.monotonic(), "cpu": time.process_time()}
+    for path, use, frozen, scale in (("/sys/fs/cgroup/cpu.stat", "usage_usec", "throttled_usec", 1e6),
+                                     ("/sys/fs/cgroup/cpu,cpuacct/cpu.stat", "", "throttled_time", 1e9),
+                                     ("/sys/fs/cgroup/cpu/cpu.stat", "", "throttled_time", 1e9)):
+        try:
+            with open(path) as f:
+                rows = dict(row.split() for row in f if len(row.split()) == 2)
+        except (OSError, ValueError):
+            continue
+        if use and use in rows:
+            out["box_cpu"] = int(rows[use]) / scale
+        if frozen in rows:
+            out["frozen"] = int(rows[frozen]) / scale
+        break
+    return out
+
+
+_CLOCK: contextvars.ContextVar = contextvars.ContextVar("clock", default=None)
+_MARKS: contextvars.ContextVar = contextvars.ContextVar("marks", default=None)
+
+
+def _mark(step: str) -> None:
+    """When a step ended (seconds since the request started) and the CPU used by then: TIMES only says how long each
+    step took, not when, nor whether it waited for the CPU."""
+    start, marks = _CLOCK.get(), _MARKS.get()
+    if start is None or marks is None:
+        return
+    now = cpu_clock()
+    marks[step] = {k: round(now[k] - start[k], 1) for k in now if k in start}
+
+
+def timeline() -> dict:
+    """{step: {"wall": s since the request started, "cpu": this process's CPU s by then, "box_cpu"/"frozen": the
+    container's}} plus "total" (now)."""
+    out = dict(_MARKS.get() or {})
+    if (start := _CLOCK.get()) is not None:
+        now = cpu_clock()
+        out["total"] = {k: round(now[k] - start[k], 1) for k in now if k in start}
+    return out
+
+
 def new_search() -> None:
     """A shopper's request starts: its own stage times, not another request's."""
     _TIMES.set({})
+    _CLOCK.set(cpu_clock())
+    _MARKS.set({})
     _LLM_PAGES.set([])
     _PAGE_READS.set([0, 0])
     _VERIFY_ROUNDS.set([])
