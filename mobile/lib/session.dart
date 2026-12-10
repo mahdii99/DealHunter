@@ -85,12 +85,16 @@ class Session extends ChangeNotifier {
       notifyListeners();
       return null;
     } on GoogleSignInException catch (e) {
-      if (e.code == GoogleSignInExceptionCode.canceled) return null;
-      return 'مقدرناش نسجّل دخولك بجوجل، جرّب تاني.';
+      // Android reports a setup problem (app not known to Google yet) as "canceled" too, so it's never silent
+      final why = '(${e.code.name}${(e.description ?? '').isNotEmpty ? ': ${e.description}' : ''})';
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        return 'تسجيل الدخول اتقفل من غير ما يكمل. لو مكنتش انت اللي قفلته، ابعتلنا الرسالة دي: $why';
+      }
+      return 'مقدرناش نسجّل دخولك بجوجل $why';
     } on ApiError catch (e) {
       return e.friendly;
-    } catch (_) {
-      return 'مقدرناش نسجّل دخولك بجوجل، جرّب تاني.';
+    } catch (e) {
+      return 'مقدرناش نسجّل دخولك بجوجل ($e)';
     }
   }
 

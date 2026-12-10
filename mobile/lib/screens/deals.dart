@@ -19,6 +19,8 @@ class _DealsScreenState extends State<DealsScreen> {
   String? _error;
   String _kind = 'ok'; // ok = measured by us, store = the store's claim, all
   String? _cat;
+  String? _store;
+  String _sort = ''; // '' best first (the site's order), pct, low, high
   String _q = '';
 
   @override
@@ -65,9 +67,15 @@ class _DealsScreenState extends State<DealsScreen> {
       if (_kind == 'ok' && d['proven'] != true) return false;
       if (_kind == 'store' && d['proven'] == true) return false;
       if (_cat != null && d['category'] != _cat) return false;
+      if (_store != null && _storeOf(d) != _store) return false;
       if (q.isNotEmpty && !'${d['title']} ${d['store']} ${d['category_name']}'.toLowerCase().contains(q)) return false;
       return true;
     }).toList();
+    num n(Map<String, dynamic> d, String k) => asNum(d[k]) ?? 0;
+    if (_sort == 'pct') shown.sort((a, b) => n(b, 'pct').compareTo(n(a, 'pct')));
+    if (_sort == 'low') shown.sort((a, b) => n(a, 'price').compareTo(n(b, 'price')));
+    if (_sort == 'high') shown.sort((a, b) => n(b, 'price').compareTo(n(a, 'price')));
+    final stores = all.map(_storeOf).toSet().toList()..sort();
     return CustomScrollView(slivers: [
       SliverToBoxAdapter(
         child: Padding(
@@ -99,6 +107,26 @@ class _DealsScreenState extends State<DealsScreen> {
                 showSelectedIcon: false,
                 onSelectionChanged: (s) => setState(() => _kind = s.first),
               ),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: _Pick(
+                  value: _sort,
+                  items: const {'': 'الأحسن الأول', 'pct': 'أكبر خصم', 'low': 'الأرخص الأول', 'high': 'الأغلى الأول'},
+                  onChanged: (v) => setState(() => _sort = v ?? ''),
+                ),
+              ),
+              if (stores.length > 1) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _Pick(
+                    value: _store ?? '',
+                    items: {'': 'كل المتاجر', for (final st in stores) st: st},
+                    onChanged: (v) => setState(() => _store = (v ?? '').isEmpty ? null : v),
+                  ),
+                ),
+              ],
+            ]),
             SizedBox(
               height: 48,
               child: ListView(scrollDirection: Axis.horizontal, children: [
@@ -135,6 +163,31 @@ class _DealsScreenState extends State<DealsScreen> {
           ),
         ),
     ]);
+  }
+}
+
+String _storeOf(Map<String, dynamic> d) => (d['store_name'] ?? d['store'] ?? '').toString();
+
+class _Pick extends StatelessWidget {
+  const _Pick({required this.value, required this.items, required this.onChanged});
+  final String value;
+  final Map<String, String> items;
+  final ValueChanged<String?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return DropdownButtonFormField<String>(
+      initialValue: items.containsKey(value) ? value : items.keys.first,
+      isExpanded: true,
+      isDense: true,
+      decoration: InputDecoration(
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      items: [for (final e in items.entries) DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis))],
+      onChanged: onChanged,
+    );
   }
 }
 
@@ -207,7 +260,7 @@ class _DealCard extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 11.5, color: good ? cs.primary : cs.onSurfaceVariant)),
                 const Spacer(),
-                Text(d['store']?.toString() ?? '', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                Text(_storeOf(d), style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
               ]),
             ),
           ),

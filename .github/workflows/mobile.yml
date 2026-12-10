@@ -49,7 +49,8 @@ jobs:
           echo "$KEYSTORE" | base64 -d > android/upload.jks
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$PWD/android/upload.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
-      - run: flutter build apk --release --dart-define=API_BASE=$API_BASE
+      # the test APK knows its commit, so it can say when a newer one is on the app-latest release
+      - run: flutter build apk --release --dart-define=API_BASE=$API_BASE --dart-define=BUILD_SHA=$GITHUB_SHA --dart-define=UPDATES=github
       - run: flutter build appbundle --release --dart-define=API_BASE=$API_BASE
       - run: |
           mkdir -p out
@@ -65,7 +66,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete app-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create app-latest out/ScoutMM.apk --prerelease --title "ScoutMM app (latest test build)" \
+          gh release create app-latest out/ScoutMM.apk --target "$GITHUB_SHA" --prerelease --title "ScoutMM app (latest test build)" \
             --notes "Install on an Android phone to try the app. Built from ${GITHUB_SHA::7}."
 
   ios:

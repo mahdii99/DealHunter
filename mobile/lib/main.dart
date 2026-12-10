@@ -6,6 +6,8 @@ import 'screens/coupons.dart';
 import 'screens/deals.dart';
 import 'screens/search.dart';
 import 'session.dart';
+import 'updates.dart';
+import 'widgets/common.dart';
 
 const appName = 'ScoutMM';
 
@@ -60,17 +62,52 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   int _tab = 0;
+  bool _update = false;
+
+  @override
+  void initState() {
+    super.initState();
+    newerBuild().then((yes) {
+      if (yes && mounted) setState(() => _update = true);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final s = Session.instance;
     return Scaffold(
-      body: IndexedStack(index: _tab, children: [
-        const SearchScreen(),
-        const DealsScreen(),
-        const CouponsScreen(),
-        AccountScreen(openSearch: () => setState(() => _tab = 0)),
-      ]),
+      body: Column(
+        children: [
+          if (_update)
+            SafeArea(
+              bottom: false,
+              child: MaterialBanner(
+                content: const Text('فيه نسخة أحدث من الأبلكيشن.'),
+                leading: const Icon(Icons.system_update_rounded),
+                actions: [
+                  TextButton(onPressed: () => setState(() => _update = false), child: const Text('بعدين')),
+                  FilledButton(onPressed: () => openLink(context, apkUrl), child: const Text('نزّلها')),
+                ],
+              ),
+            ),
+          Expanded(
+            // under the banner the screens don't need the status bar's space again
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: _update,
+              child: IndexedStack(
+                index: _tab,
+                children: [
+                  const SearchScreen(),
+                  const DealsScreen(),
+                  const CouponsScreen(),
+                  AccountScreen(openSearch: () => setState(() => _tab = 0)),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
       bottomNavigationBar: ListenableBuilder(
         listenable: s,
         builder: (context, _) => NavigationBar(
@@ -78,10 +115,22 @@ class _HomeState extends State<Home> {
           onDestinationSelected: (i) => setState(() => _tab = i),
           destinations: [
             const NavigationDestination(icon: Icon(Icons.search_rounded), label: 'دوّر'),
-            const NavigationDestination(icon: Icon(Icons.local_offer_outlined), selectedIcon: Icon(Icons.local_offer), label: 'العروض'),
-            const NavigationDestination(icon: Icon(Icons.confirmation_number_outlined), selectedIcon: Icon(Icons.confirmation_number), label: 'كوبونات'),
+            const NavigationDestination(
+              icon: Icon(Icons.local_offer_outlined),
+              selectedIcon: Icon(Icons.local_offer),
+              label: 'العروض',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.confirmation_number_outlined),
+              selectedIcon: Icon(Icons.confirmation_number),
+              label: 'كوبونات',
+            ),
             NavigationDestination(
-              icon: Badge(isLabelVisible: s.unseen > 0, label: Text('${s.unseen}'), child: const Icon(Icons.person_outline)),
+              icon: Badge(
+                isLabelVisible: s.unseen > 0,
+                label: Text('${s.unseen}'),
+                child: const Icon(Icons.person_outline),
+              ),
               selectedIcon: const Icon(Icons.person),
               label: 'حسابي',
             ),

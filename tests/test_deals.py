@@ -79,6 +79,7 @@ def test_deals_page_and_cron(monkeypatch):
     # the phone app reads the same list: each deal says if we measured it and its section's Arabic name
     api = c.get("/api/deals").json()["deals"]
     assert api[0]["proven"] is True and api[0]["category_name"] == deals.category_name("phones")
+    assert api[0]["store_name"]  # the store filter's name
 
 
 def test_many_candidates_are_checked_a_batch_at_a_time(monkeypatch):
