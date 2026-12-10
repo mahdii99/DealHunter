@@ -152,8 +152,10 @@ Read the budget the way a shopper means it, and say which kind it is in budget_k
 Set budget_cleared true only when the shopper drops their budget ("مش مهم السعر", "أي سعر").
 
 The chat is a conversation. A new message usually CHANGES THE CURRENT REQUEST instead of starting over:
-"سامسونج بس" / "عايزه أرخص" / "بلاش الأحمر" / "مقاس XL" / "تحت 5000" -> keep everything from the current request
-that still applies and apply the change. "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
+"سامسونج بس" / "عايزه أرخص" / "بلاش الأحمر" / "مقاس XL" / "تحت 5000" / "عايزها نو فروست" -> keep everything from
+the current request that still applies and apply the change: the new request is the current one plus that condition,
+nothing tighter (never add a size, number or spec the shopper didn't write: products that fit before and meet the new
+condition must still fit). "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
 all one model -> "recommend" again with suggested_products that are OTHER models than the ones on screen (different
 brands where the budget allows), never the same list again.
 Shoppers don't say when they start something new: decide it yourself from the meaning, and set new_request.
@@ -165,6 +167,12 @@ Shoppers don't say when they start something new: decide it yourself from the me
   carries over (no budget, brand, size, color or requirement from it) unless the shopper says it again.
 Never change the product type the shopper named: if you don't recognize a model name (e.g. "anker r50i nc"),
 search the shopper's own words as they are instead of guessing a category.
+What the shopper said vs what you guess: a vague word about size or use ("لبيت صغير", "لأسرة كبيرة", "مش تقيلة",
+"لأوضة نوم") is NOT a size. Never turn it into a number in "requirements", "request", "product.size", "pick_options"
+or the searches (a 180 L fridge guessed for "a small house" hid every 14-18 ft fridge the shopper would buy): put
+your reading of it in "preferences" (e.g. 'smaller capacity preferred, about 10-16 ft') and search the kind of
+product with the conditions the shopper really stated. Requirements are what they said, or a minimum the need truly
+demands ("battery 5000 mAh or more" for "battery lasts two days").
 Every word the shopper wrote matters: never drop one from the request. A word that looks out of place often names
 the variant in Egyptian shop slang (control type, size, material, edition...): keep it in the request and, when you
 know what it means for this product, add that as a requirement in English.
@@ -226,8 +234,11 @@ Reply JSON (in this order):
               "size": "the size/capacity/storage they asked for, e.g. '8 kg', '256GB', '55 inch', '100 ml', or null",
               "model": "a model number only when they want ONE exact product, else null"} or null,
   "queries": ["1-2 short English store search queries, most specific first"],
-  "requirements": ["hard requirements a matching product must meet, in English, from the need too, e.g.
-     'battery 5000 mAh or more', 'black', 'crew (round) neck', 'plain, no print'"],
+  "requirements": ["hard requirements a matching product must meet, in English: what the shopper stated, or a
+     minimum their need truly demands, e.g. 'battery 5000 mAh or more', 'black', 'crew (round) neck', 'plain, no
+     print', 'No Frost'; never a size or amount you picked for a vague word (that is a preference)"],
+  "preferences": ["nice-to-haves you read from vague words or the use, in English, e.g. 'smaller capacity preferred
+     (about 10-16 ft)', 'light weight'; results are ordered by them but never dropped for missing one; else []"],
   "pick_options": ["the options the shopper named that a store page makes them pick for this product (size, color,
      storage, capacity...), in short Egyptian Arabic, e.g. 'مقاس 46', 'لون أسود', '256 جيجا'; [] if none. Each offer's
      own page is checked for these: offered, in stock, and its price"],
@@ -617,6 +628,10 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
         plan["checked"], plan["check_hits"] = True, hits
     said = " ".join(m.get("text", "") for m in messages if m.get("role") == "user")
     plan["pick_options"] = [o for o in _strs(plan.get("pick_options"), 4, 60) if shopper_named(o, said)]
+    plan["said"] = said[-600:]  # (the plan check may rewrite the requirements: softened again after it)
+    _soften_guesses(plan, said)
+    if plan["action"] == "search" and not plan["understood"]:  # (live 2026-12-10: a follow-up planned with no line)
+        plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", shown)
     log.info("agent: plan %s -> %r", plan["action"], reply if plan["action"] != "search" else plan["request"])
     return plan
 
@@ -665,7 +680,7 @@ product type, the variant they mean, and its official model numbers. Shoppers wr
 Arabic/English, and the same word can mean different things for different products: read every word in the context
 of this product, the way stores selling it use it. If the results clearly show the product, trust them over the first
 reading; if they are unrelated or unclear, keep the first reading. Never change the product type the shopper named.
-Keep every requirement of the first reading. Model numbers only pin down ONE exact product the shopper named; when
+Keep every requirement of the first reading, and never add a size or amount the shopper didn't write. Model numbers only pin down ONE exact product the shopper named; when
 they want a kind of product (any model that meets the specs), leave model_codes empty and keep the searches broad
 enough to find every fitting model (one query per brand they want, not one example model).
 If the shopper wants well-known brands, the queries must name brands
@@ -735,6 +750,8 @@ async def _check_plan(plan: dict, request: str) -> tuple[dict, list[dict]]:
                 plan[k] = [x for x in fix[k] if isinstance(x, str) and x.strip()]
         if isinstance(fix.get("understood"), str) and fix["understood"].strip():
             plan["understood"] = fix["understood"]
+        if isinstance(plan.get("said"), str):  # a size the check guessed is no requirement either
+            _soften_guesses(plan, plan["said"])
     TIMES["check"] = round(time.monotonic() - t, 1)
     log.info("agent: plan checked in %.1fs (changed=%s): %s", time.monotonic() - t, fix.get("changed"),
              plan.get("web_queries"))
@@ -788,7 +805,8 @@ product meet, keep the matches of one kind together in your order (best kind fir
                  "copy": true only if it may not be genuine, "other_kind": true only if it's another kind (above)}}],
              // for a need, a gift or a set: best for THIS shopper first (fit to the need and the occasion, quality,
              // value, a trusted store), not cheapest first; otherwise any order
-  "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if matches is empty: the closest good
+  "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if NO candidate meets every
+             // requirement (one that does is a match, not an alternative): the closest good
              // options from legit stores that are STILL the kind of product asked for (e.g. used/refurbished from a
              // real shop, another size or brand of the same thing). Another kind of product is never an alternative
              // (a keychain or rust paint is not a car cover, a ring box is not a necklace): when no candidate is
@@ -809,6 +827,9 @@ product meet, keep the matches of one kind together in your order (best kind fir
 The request and the candidates to judge (reply with the JSON above):
 Shopper request: {raw}
 Requirements: {req}
+Preferences (read from the shopper's vague words, NOT requirements: put candidates that meet them first, but a
+candidate that meets every requirement is a match even when it misses a preference, never dropped or made an
+alternative for it): {prefs}
 Model numbers of the requested product (from the planner, may be incomplete): {codes}
 Products the planner thinks fit the shopper's need (examples, NOT a complete list): {suggested}
 {kinds}Avoid: {avoid}
@@ -1084,7 +1105,7 @@ STEER: contextvars.ContextVar = contextvars.ContextVar("steer", default=None)
 # the plan fields an addition changes; the search fields only while nothing was searched yet
 STEER_FIELDS = ("request", "understood", "requirements", "pick_options", "product", "avoid", "max_price", "min_price",
                 "budget_kind", "budget_ok", "budget_cleared", "model_codes", "need_based", "suggested_products",
-                "need_specs", "kinds")
+                "need_specs", "kinds", "preferences")
 STEER_SEARCH_FIELDS = ("web_queries", "queries", "stores", "shopper_stores")
 STEER_WAIT = 12  # seconds the answer waits for an addition the planner is still reading
 
@@ -3216,7 +3237,7 @@ VERDICT_PRICE_MOVE = 0.15  # ... unless its price moved more than this since (a 
 _VERDICTS: dict[str, dict] = {}  # verdict key -> {page id: verdict}, also kept in the database (see _verdicts)
 
 
-VERDICTS_VERSION = "__verdicts5__:"  # a new judge prompt: verdicts the older one gave aren't reused
+VERDICTS_VERSION = "__verdicts6__:"  # a new judge prompt: verdicts the older one gave aren't reused
 
 
 def verdict_key(plan: dict, raw: str, options: str = "") -> str:
@@ -3341,6 +3362,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         try:
             prompt = JUDGE_PROMPT.format(
                 raw=raw, req=json.dumps(plan.get("requirements", []), ensure_ascii=False),
+                prefs=json.dumps(plan.get("preferences") or [], ensure_ascii=False),
                 avoid=json.dumps(plan.get("avoid", []), ensure_ascii=False), minp=minp, maxp=maxp, items=items,
                 codes=json.dumps(codes, ensure_ascii=False), known=known_text, can_do=CAN_DO,
                 kinds=(f"The shopper wants a SET of different kinds, or didn't say which of these kinds they want: "
@@ -5020,6 +5042,81 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
 
 _OPTION_WORDS = {"لون", "مقاس", "موديل", "سعه", "مساحه", "رام", "جيجا", "جيجابايت", "تيرا", "size", "color", "colour",
                  "model", "storage", "gb", "tb", "ram"}
+
+
+# a size or amount: a number with a unit of measure ("180 L", "14 قدم", "55 inch"), not a model number ("RTX 4060")
+_UNITS = (r"l|lt|ltr|liters?|litres?|لتر|ft|feet|foot|cu|cubic|قدم|cm|mm|m|meters?|سم|مم|متر|inch|inches|in|بوصه|"
+          r"kg|kgs|kilos?|كيلو|g|gm|grams?|جرام|ml|مل|ملي|w|watts?|وات|mah|gb|جيجا|tb|تيرا|hp|حصان|persons?|people|"
+          r"seats?|افراد|فرد|اشخاص|places?|كرسي|كراسي|pieces?|pcs|قطعه|قطع")
+_AMOUNT = re.compile(rf"(?<![\w.])(\d+(?:[.,]\d+)?)\s*({_UNITS})(?![^\W\d_])", re.I)
+# a requirement that is a floor or a ceiling ("5000 mAh or more", "8GB+") is what the need demands, not a guess
+_BOUND = re.compile(r"\bor (?:more|less|above|below|higher|lower|bigger|larger|smaller|better|newer)\b|"
+                    r"\bat (?:least|most)\b|\bminimum\b|\bmaximum\b|\bmin\b|\bmax\b|\bup to\b|\d\s*\w*\+|[<>≤≥]|"
+                    r"\b(?:over|under|above|below)\b", re.I)
+_NUMBER_WORDS = {"واحد": 1.0, "واحده": 1.0, "حصان": 1.0, "اتنين": 2.0, "اثنين": 2.0, "تلاته": 3.0, "ثلاثه": 3.0,
+                 "اربعه": 4.0, "خمسه": 5.0, "سته": 6.0, "سبعه": 7.0, "تمانيه": 8.0, "ثمانيه": 8.0, "تسعه": 9.0,
+                 "عشره": 10.0, "one": 1.0, "two": 2.0, "three": 3.0, "four": 4.0, "five": 5.0, "six": 6.0,
+                 "seven": 7.0, "eight": 8.0, "nine": 9.0, "ten": 10.0, "half": 0.5}
+
+
+def _num(text: str) -> float:
+    return float(text.replace(",", "") if "," in text and len(text.split(",")[-1]) == 3 else text.replace(",", "."))
+
+
+def _said_numbers(said: str) -> set[float]:
+    """The numbers in the shopper's own messages, in digits or words ("22 ألف" is 22 and 22000, "حصان ونص" 1.5)."""
+    text = _fold(said).translate(str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,."))
+    out = set()
+    for m in re.finditer(r"\d+(?:[.,]\d+)?", text):
+        n = _num(m.group())
+        out |= {n, n * 1000}
+    words = re.findall(r"[^\W\d_]+", text)
+    out |= {n for w in words for k, n in _NUMBER_WORDS.items() if w in (k, "و" + k, "ال" + k)}
+    if any(w in ("نص", "ونص", "نصف", "ونصف") for w in words):  # "حصان ونص" = 1.5 HP, "2 ونص" = 2.5
+        out |= {n + 0.5 for n in out | {1.0} if n < 100}
+    if any(w in ("ربع", "وربع") for w in words):
+        out |= {n + d for n in out | {1.0} if n < 100 for d in (0.25, 0.75, -0.25)}
+    return out
+
+
+def _soften_guesses(plan: dict, said: str) -> None:
+    """A size or amount the shopper never wrote, in a requirement that is no floor or ceiling, is the planner's guess
+    from a vague word: a preference (results ordered by it), not a requirement every match must meet, and not a search
+    word. Live 2026-12-10: "تلاجة لبيت صغير في حدود 22 ألف" then "عايزها نو فروست" was planned as "180 L": the
+    judge made every 338-440 L NoFrost fridge under 22k an alternative ("مفيش تطابق مؤكد") and the searches for
+    180 L found 4 offers instead of 9. Any product, any unit: what the shopper wrote stays a requirement."""
+    have = _said_numbers(said)
+
+    def guessed(text: str) -> set[float]:
+        return {_num(m.group(1)) for m in _AMOUNT.finditer(_fold(text))} - have
+    keep, drop = [], set()
+    soft = [x.strip()[:160] for x in plan.get("preferences") or [] if isinstance(x, str) and x.strip()]
+    for r in _strs(plan.get("requirements"), 12, 160):
+        if (g := guessed(r)) and not _BOUND.search(r):
+            soft.append(r)
+            drop |= g
+        else:
+            keep.append(r)
+    plan["requirements"], plan["preferences"] = keep, soft[:6]
+    product = plan.get("product")
+    if isinstance(product, dict) and isinstance(product.get("size"), str) and (g := guessed(product["size"])):
+        drop |= g
+        product["size"] = None
+    if not drop:
+        return
+    log.info("agent: %s never said by the shopper: a preference, not a requirement or a search word", sorted(drop))
+
+    def without(text: str) -> str:  # "ثلاجة نو فروست سعة 180 لتر سعر مصر" -> "ثلاجة نو فروست سعر مصر"
+        def cut(m: re.Match) -> str:
+            return " " if _num(m.group(2)) in drop else m.group(0)
+        text = re.sub(rf"(?:(?<=\s)|^)((?:سعة|سعه|capacity|size|مقاس)\s*)?(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])",
+                      cut, text, flags=re.I)
+        return re.sub(r"\s+", " ", text).strip()
+    for k in ("web_queries", "queries"):
+        if isinstance(plan.get(k), list):
+            plan[k] = [q for q in (without(q) for q in plan[k] if isinstance(q, str)) if q]
+    if isinstance(plan.get("request"), str):
+        plan["request"] = without(plan["request"]) or plan["request"]
 
 
 def shopper_named(option: str, said: str) -> bool:
