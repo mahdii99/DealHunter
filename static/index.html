@@ -1038,6 +1038,8 @@ async function send(text, opts = {}) {
   const showAnswer = (d, pending) => {
     if (myTurns && myTurns !== turns) return;  // the shopper opened another chat meanwhile
     if (d.action === 'search') currentRequest = d.request || currentRequest;
+    // what the agent said it understood, as the shopper read it while it searched, stays on the answer
+    if (d.action === 'search' && run.reply && !run.steered.length) d.understood = run.reply;
     const msg = {role: 'assistant', text: said(d).slice(0, 1500)};
     if (histIdx === null) { histIdx = history.length; history.push(msg); run.inHistory = true; } else history[histIdx] = msg;
     const idx = earlyIdx ?? (interimShown ? Number(a.dataset.turn) : shown.length);

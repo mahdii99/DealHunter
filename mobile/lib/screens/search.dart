@@ -177,6 +177,8 @@ class ChatController extends ChangeNotifier {
   }
 
   void _answer(Turn turn, Map<String, dynamic> d, bool again) {
+    // what the agent said it understood, as the shopper read it while it searched, stays on the answer
+    if ((d['action'] ?? 'search') == 'search' && turn.reply.isNotEmpty) d = {...d, 'understood': turn.reply};
     turn.d = d;
     if ((d['action'] ?? 'search') == 'search') {
       currentRequest = (d['request'] ?? currentRequest).toString();
@@ -210,7 +212,10 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
     }
     turn.moreBusy = false;
-    if (got != null) {
+    final added = (got?['results'] as List? ?? []).isNotEmpty;
+    if (got != null && !added) {
+      turn.moreStatus = (got['summary'] ?? 'ملقيناش عروض تانية متأكدين من سعرها دلوقتي.').toString();
+    } else if (got != null) {
       final results = List<dynamic>.from(d['results'] as List? ?? []);
       final have = results.map((p) => p['url']).toSet();
       results.addAll((got['results'] as List? ?? []).where((p) => !have.contains(p['url'])));
@@ -582,7 +587,7 @@ class _SearchScreenState extends State<SearchScreen> {
             label: Text(t.moreBusy ? t.moreStatus : 'دوّر في متاجر أكتر'),
           ),
         ),
-      if (!t.moreBusy && t.moreStatus.isNotEmpty && d['more_stores'] == true) _hint(t.moreStatus, warn: true),
+      if (!t.moreBusy && t.moreStatus.isNotEmpty) _hint(t.moreStatus, warn: true),
       if (!pending) _chips(_strings(d['suggestions'])),
     ];
   }
