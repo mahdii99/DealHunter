@@ -1,0 +1,22 @@
+name: cpu probe (temporary)
+on:
+  push:
+    branches: [perf/cpu-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - run: >
+          python -m scripts.cpu_probe
+          "https://www.amazon.eg/dp/B0FT8B7SW3" "https://www.amazon.eg/dp/B0H27BN7RD" "https://www.amazon.eg/dp/B0HJ9NGR12"
+          "https://www.amazon.eg/dp/B0HJMLSL6P" "https://www.amazon.eg/-/en/Now-Shoes-Lightweight-Athletic-D22/dp/B0DVFY4NH3"
+          "https://www.amazon.eg/s?k=men+running+shoes+size+42"
+          "https://btech.com/en/p/denx-upholstery-and-carpet-stain-cleaner-white-dx2909"
+          "https://btech.com/en/p/mellerware-cleany-carpet-600-carpet-cleaner-black-grey-31400"
+          "https://www.jumia.com.eg/ar/arshia-carpet-cleaner-with-advanced-scrubbing-brush-8001000w-11kpa-suction-2.1l-tank-heatforce-fast-drying-black-cw128-3061-134482904.html"
+          "https://www.jumia.com.eg/catalog/?q=men+sneakers"
