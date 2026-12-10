@@ -4165,7 +4165,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             _flag_price_outliers(g)
         picks = [p for g in groups.values() for p in g]
     else:
-        _flag_price_outliers(picks, None if fit_order(plan) else typical)
+        _flag_price_outliers(picks, None if fit_order(plan) else typical, one_product=_one_product(plan, codes))
     await asyncio.to_thread(_flag_copies, picks, list(pool) + list(products))
     picks, over = _keep_budget(picks, minp, maxp)
     picks = _shown_varied(_ordered(picks, options), plan)
@@ -4584,7 +4584,7 @@ async def more_stores(ctx: dict) -> dict:
     TIMES["widen"] = round(time.monotonic() - t, 1)
     _label_other_models(picks, ctx.get("raw") or "")
     picks, _ = _perfume_line_up(picks, ctx.get("raw") or "", plan, found)
-    _flag_price_outliers(found + picks)
+    _flag_price_outliers(found + picks, one_product=_one_product(plan, ctx.get("codes")))
     await asyncio.to_thread(_flag_copies, picks, found)
     picks = _ordered(picks, options)
     used = llm.usage()
@@ -5583,11 +5583,30 @@ def _same_item(p: Product, q: Product) -> bool:
     return not (a and b and a != b)
 
 
-def _flag_price_outliers(picks: list[Product], typical: float | None = None) -> None:
+def _one_product(plan: dict | None, codes: list[str] | None = None) -> bool:
+    """The shopper named one product (a brand or a model), not only a kind ("running shoes 43"): only then are the
+    offers the same thing, to be priced against each other."""
+    want = (plan or {}).get("product")
+    if not isinstance(want, dict) or not str(want.get("kind") or "").strip():
+        return True  # (no reading of the product: as before, the offers are taken as one product)
+    return bool(codes or str(want.get("brand") or "").strip() or str(want.get("model") or "").strip())
+
+
+def _flag_price_outliers(picks: list[Product], typical: float | None = None, one_product: bool = True) -> None:
     """Safety net after the judge: an offer far below what every other store asks for the same product (or, with
     few offers, far below what the judge says a genuine new one costs in Egypt) is usually a copy, a listing
-    mistake, another variant or a used item. Keep it, but say so and never call it the best deal."""
+    mistake, another variant or a used item. Keep it, but say so and never call it the best deal.
+    For a kind only (`one_product` False) the offers are different products at different prices: a 390 no-name
+    sneaker isn't a copy of a 2,400 Adidas, nor the Adidas "overpriced" (live 2026-12-10, six cards all flagged).
+    Only a price that is no price at all (a tenth of a genuine one) goes; copies are _flag_copies' job."""
     if not picks:
+        return
+    if not one_product:
+        for p in list(picks) if typical else []:
+            if _paid(p) * UNIT_ERROR < typical:
+                picks.remove(p)
+                log.info("agent: dropped %s at %s (a genuine one costs about %s): not a real price", p.store, _paid(p),
+                         typical)
         return
     # a tenth of what a genuine one costs is not a price: a placeholder ("100" on a call-for-price or sold-out page),
     # a deposit or an accessory. Only the judge's typical price can tell (the others may all carry the same placeholder)

@@ -3161,3 +3161,24 @@ def test_a_shop_once_far_under_the_big_stores_has_its_branded_items_marked_later
     other = P("othershop", "Nike Air Force 1 High", 360, "https://othershop.com/p/2")
     agent._flag_copies([later, other], [])
     assert later.suspect and "المتجر ده" in later.note and not other.suspect
+
+
+def test_a_kind_only_request_doesnt_price_different_products_against_each_other():
+    """Live 2026-12-10 "جزمة رياضي رجالي مقاس 43": no-name sneakers at 390-495 marked "may be a copy" and an Adidas
+    at 2,429 "overpriced", every card flagged: they're different products. A named product still is compared."""
+    from app.models import Product as P
+
+    def offers():
+        return [P("Amazon.eg", "Vinitto Men's Sneakers", 390, "https://www.amazon.eg/dp/a"),
+                P("Amazon.eg", "Vinitto Men Sports Sneakers", 495, "https://www.amazon.eg/dp/b"),
+                P("Amazon.eg", "Activ Running Shoes", 1989, "https://www.amazon.eg/dp/c"),
+                P("Jumia", "Adidas Galaxy 7 Running", 2429, "https://www.jumia.com.eg/x.html"),
+                P("Amazon.eg", "Vinitto Sports Sneakers", 875, "https://www.amazon.eg/dp/d")]
+    kind = offers()
+    agent._flag_price_outliers(kind, typical=1500,
+                               one_product=agent._one_product({"product": {"kind": "sneakers"}}, []))
+    assert len(kind) == 5 and not any(p.suspect or p.note for p in kind)
+    named = offers()
+    agent._flag_price_outliers(named, typical=1500,
+                               one_product=agent._one_product({"product": {"brand": "Vinitto"}}, []))
+    assert any(p.suspect or p.note for p in named)
