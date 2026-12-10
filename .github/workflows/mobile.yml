@@ -1,0 +1,84 @@
+# The phone app (mobile/, Flutter): checked and built on GitHub for free, so no Android Studio or Mac is needed.
+# - Android: an APK to install on a phone and try. On main it is also put on the "app-latest" release, a direct link:
+#   https://github.com/<owner>/<repo>/releases/download/app-latest/ScoutMM.apk
+# - iPhone: built without signing, only to prove it compiles (signing and the App Store need an Apple account).
+# Google Play upload key, when there is one: repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Without them the APK is signed with a debug key (fine for trying it).
+name: phone app
+on:
+  push:
+    branches: [main]
+    paths: ["mobile/**", ".github/workflows/mobile.yml"]
+  pull_request:
+    paths: ["mobile/**", ".github/workflows/mobile.yml"]
+  workflow_dispatch:
+env:
+  FLUTTER_VERSION: "3.50.2"
+  # the site's address; change it here once the domain is bought
+  API_BASE: https://dealhunter-opk9.onrender.com
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # the app-latest release on main
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+      - name: Upload key (only when its secrets are set)
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "no upload key: signing with the debug key"; exit 0; fi
+          echo "$KEYSTORE" | base64 -d > android/upload.jks
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$PWD/android/upload.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
+      - run: flutter build apk --release --dart-define=API_BASE=$API_BASE
+      - run: flutter build appbundle --release --dart-define=API_BASE=$API_BASE
+      - run: |
+          mkdir -p out
+          cp build/app/outputs/flutter-apk/app-release.apk out/ScoutMM.apk
+          cp build/app/outputs/bundle/release/app-release.aab out/ScoutMM.aab
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ScoutMM-android
+          path: mobile/out/
+      - name: Direct download link (main only)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete app-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create app-latest out/ScoutMM.apk --prerelease --title "ScoutMM app (latest test build)" \
+            --notes "Install on an Android phone to try the app. Built from ${GITHUB_SHA::7}."
+
+  ios:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign --dart-define=API_BASE=$API_BASE

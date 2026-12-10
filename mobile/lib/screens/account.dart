@@ -1,0 +1,285 @@
+// The shopper's account: Google sign-in (same account as the site), price alerts, followed products, saved chats.
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../format.dart';
+import '../session.dart';
+import '../widgets/common.dart';
+import 'search.dart';
+
+class AccountScreen extends StatefulWidget {
+  const AccountScreen({super.key, required this.openSearch});
+  final VoidCallback openSearch;
+
+  @override
+  State<AccountScreen> createState() => _AccountScreenState();
+}
+
+class _AccountScreenState extends State<AccountScreen> {
+  final _s = Session.instance;
+  bool _busy = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _s,
+      builder: (context, _) => _s.signedIn ? _signedIn() : _signedOut(),
+    );
+  }
+
+  Widget _signedOut() {
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('حسابي', style: TextStyle(fontWeight: FontWeight.w800))),
+      body: ListView(padding: const EdgeInsets.all(24), children: [
+        Icon(Icons.notifications_active_outlined, size: 56, color: cs.primary),
+        const SizedBox(height: 16),
+        Text('سجّل دخولك عشان نبلغك لما السعر ينزل',
+            textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 8),
+        Text('تابع سعر أي منتج من نتايج البحث، وهنبلغك أول ما ينزل. ومحادثاتك بتتحفظ وتلاقيها على الموقع كمان.',
+            textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.5)),
+        const SizedBox(height: 24),
+        FilledButton.icon(
+          onPressed: _busy || !_s.signInOn
+              ? null
+              : () async {
+                  setState(() => _busy = true);
+                  final err = await _s.signIn();
+                  if (!mounted) return;
+                  setState(() => _busy = false);
+                  if (err != null && context.mounted) toast(context, err);
+                },
+          icon: _busy
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.login_rounded),
+          label: const Text('سجّل الدخول بجوجل'),
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+        ),
+        const SizedBox(height: 16),
+        TextButton(onPressed: () => openLink(context, '$apiBase/privacy'), child: const Text('سياسة الخصوصية')),
+      ]),
+    );
+  }
+
+  Widget _signedIn() {
+    final u = _s.user!;
+    return DefaultTabController(
+      length: 3,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(u['name']?.toString() ?? 'حسابي', style: const TextStyle(fontWeight: FontWeight.w800)),
+          actions: [
+            PopupMenuButton<String>(
+              onSelected: (v) async {
+                if (v == 'out') await _s.signOut();
+                if (v == 'privacy' && mounted) openLink(context, '$apiBase/privacy');
+                if (v == 'delete') await _deleteAccount();
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'out', child: Text('تسجيل الخروج')),
+                PopupMenuItem(value: 'privacy', child: Text('سياسة الخصوصية')),
+                PopupMenuItem(value: 'delete', child: Text('امسح حسابي')),
+              ],
+            ),
+          ],
+          bottom: TabBar(tabs: [
+            Tab(text: _s.unseen > 0 ? 'التنبيهات (${arNum(_s.unseen)})' : 'التنبيهات'),
+            const Tab(text: 'بتتابع سعرهم'),
+            const Tab(text: 'محادثاتي'),
+          ]),
+        ),
+        body: TabBarView(children: [
+          const _Notifications(),
+          const _Watches(),
+          _Chats(openSearch: widget.openSearch),
+        ]),
+      ),
+    );
+  }
+
+  Future<void> _deleteAccount() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('تمسح حسابك؟'),
+        content: const Text('هنمسح حسابك والمنتجات اللي بتتابعها ومحادثاتك المحفوظة. مش هينفع ترجعهم تاني.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('لا')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('امسح')),
+        ],
+      ),
+    );
+    if (yes != true) return;
+    try {
+      await Api.instance.delete('/api/me');
+      await _s.signOut();
+      if (mounted) toast(context, 'اتمسح حسابك.');
+    } on ApiError catch (e) {
+      if (mounted) toast(context, e.friendly);
+    }
+  }
+}
+
+/// Loads a list once, with pull-to-refresh, a retry and an empty message.
+class _Loaded extends StatefulWidget {
+  const _Loaded({required this.load, required this.item, required this.empty});
+  final Future<List<dynamic>> Function() load;
+  final Widget Function(BuildContext, Map<String, dynamic>, VoidCallback reload) item;
+  final String empty;
+
+  @override
+  State<_Loaded> createState() => _LoadedState();
+}
+
+class _LoadedState extends State<_Loaded> {
+  List<Map<String, dynamic>>? _list;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+  }
+
+  Future<void> _reload() async {
+    try {
+      final l = await widget.load();
+      if (mounted) setState(() => _list = l.whereType<Map>().map((m) => m.cast<String, dynamic>()).toList());
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _error = e.friendly);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = _list;
+    if (l == null) {
+      return LoadState(
+          error: _error,
+          onRetry: () {
+            setState(() => _error = null);
+            _reload();
+          });
+    }
+    return RefreshIndicator(
+      onRefresh: _reload,
+      child: l.isEmpty
+          ? ListView(children: [const SizedBox(height: 100), LoadState(empty: widget.empty)])
+          : ListView.separated(
+              itemCount: l.length,
+              separatorBuilder: (_, _) => const Divider(height: 1),
+              itemBuilder: (c, i) => widget.item(c, l[i], _reload),
+            ),
+    );
+  }
+}
+
+class _Notifications extends StatelessWidget {
+  const _Notifications();
+
+  @override
+  Widget build(BuildContext context) {
+    return _Loaded(
+      empty: 'مفيش تنبيهات لسه. تابع سعر أي منتج وهنبلغك هنا أول ما ينزل.',
+      load: () async {
+        final d = await Api.instance.notifications();
+        if ((d['unseen'] as num? ?? 0) > 0) {
+          Api.instance.notificationsSeen().then((_) => Session.instance.seen()).catchError((_) {});
+        }
+        return d['notifications'] as List? ?? [];
+      },
+      item: (c, n, _) => ListTile(
+        leading: Icon(n['kind'] == 'price_drop' ? Icons.trending_down_rounded : Icons.info_outline,
+            color: n['seen'] == true ? null : Theme.of(c).colorScheme.primary),
+        title: Text(n['title']?.toString() ?? '', style: TextStyle(fontWeight: n['seen'] == true ? null : FontWeight.w700)),
+        subtitle: Text([n['body'], ago(asNum(n['created_at']))].where((x) => x != null && '$x'.isNotEmpty).join('\n')),
+        isThreeLine: (n['body'] ?? '').toString().isNotEmpty,
+        onTap: (n['url'] ?? '').toString().startsWith('http')
+            ? () => openLink(c, goUrl(n['url'].toString(), q: 'alert'))
+            : null,
+      ),
+    );
+  }
+}
+
+class _Watches extends StatelessWidget {
+  const _Watches();
+
+  @override
+  Widget build(BuildContext context) {
+    return _Loaded(
+      empty: 'مش بتتابع سعر أي منتج. دوس «تابع السعر» تحت أي نتيجة.',
+      load: Api.instance.watches,
+      item: (c, w, reload) {
+        final now = asNum(w['price']), first = asNum(w['first_price']);
+        return ListTile(
+          leading: ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: Container(color: Colors.white, child: StoreImage(w['image']?.toString(), size: 52)),
+          ),
+          title: Text(w['title']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
+          subtitle: Text([
+            w['store'],
+            if (now != null) 'آخر سعر ${money(now)}',
+            if (first != null && now != null && now < first) 'نزل من ${money(first)}',
+            if ((w['wanted'] ?? '').toString().isNotEmpty) w['wanted'],
+          ].where((x) => x != null && '$x'.isNotEmpty).join('، ')),
+          onTap: () => openLink(c, goUrl(w['url'].toString(), q: 'watch')),
+          trailing: IconButton(
+            tooltip: 'وقّف المتابعة',
+            icon: const Icon(Icons.notifications_off_outlined),
+            onPressed: () async {
+              try {
+                await Api.instance.unfollow((w['id'] as num).toInt());
+                await Session.instance.loadWatches();
+                reload();
+              } on ApiError catch (e) {
+                if (c.mounted) toast(c, e.friendly);
+              }
+            },
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _Chats extends StatelessWidget {
+  const _Chats({required this.openSearch});
+  final VoidCallback openSearch;
+
+  @override
+  Widget build(BuildContext context) {
+    return _Loaded(
+      empty: 'مفيش محادثات محفوظة لسه.',
+      load: Api.instance.chats,
+      item: (c, chat, reload) => ListTile(
+        leading: const Icon(Icons.chat_bubble_outline),
+        title: Text(chat['title']?.toString() ?? '', maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(ago(asNum(chat['updated_at']))),
+        onTap: () async {
+          try {
+            final full = await Api.instance.chat(chat['id'].toString());
+            ChatController.instance.open(chat['id'].toString(), (full['data'] as Map).cast<String, dynamic>());
+            openSearch();
+          } on ApiError catch (e) {
+            if (c.mounted) toast(c, e.friendly);
+          }
+        },
+        trailing: IconButton(
+          tooltip: 'امسحها',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: () async {
+            try {
+              await Api.instance.deleteChat(chat['id'].toString());
+              reload();
+            } on ApiError catch (e) {
+              if (c.mounted) toast(c, e.friendly);
+            }
+          },
+        ),
+      ),
+    );
+  }
+}

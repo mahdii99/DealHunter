@@ -2207,7 +2207,10 @@ async def coupons_page(request: Request):
 async def deals_api():
     got = await _db(deals.current, default={"checked_at": None, "deals": []})
     _deals_later(got)
-    return got
+    # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
+    # (deals.proven) and the section's Arabic name come with each deal
+    return {**got, "deals": [{**d, "proven": deals.proven(d), "category_name": deals.category_name(d.get("category") or "")}
+                             for d in got.get("deals") or []]}
 
 
 _DEALS_PAGE: dict = {}

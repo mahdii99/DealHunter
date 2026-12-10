@@ -1,0 +1,93 @@
+// ScoutMM phone app (Android + iPhone): the same search, deals and account as the site, on the same server.
+import 'package:material_ui/material_ui.dart';
+
+import 'screens/account.dart';
+import 'screens/coupons.dart';
+import 'screens/deals.dart';
+import 'screens/search.dart';
+import 'session.dart';
+
+const appName = 'ScoutMM';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  Session.instance.start();
+  runApp(const ScoutApp());
+}
+
+ThemeData _theme(Brightness b) {
+  final dark = b == Brightness.dark;
+  final scheme = ColorScheme.fromSeed(
+    seedColor: const Color(0xFF0F766E),
+    brightness: b,
+    primary: dark ? const Color(0xFF2DD4BF) : const Color(0xFF0F766E),
+    onPrimary: dark ? const Color(0xFF04221F) : Colors.white,
+    surface: dark ? const Color(0xFF0C1312) : const Color(0xFFF4F7F6),
+  );
+  return ThemeData(
+    colorScheme: scheme,
+    scaffoldBackgroundColor: scheme.surface,
+    cardColor: dark ? const Color(0xFF141F1D) : Colors.white,
+    cardTheme: CardThemeData(color: dark ? const Color(0xFF141F1D) : Colors.white),
+    appBarTheme: AppBarTheme(backgroundColor: scheme.surface, centerTitle: false, scrolledUnderElevation: 0),
+  );
+}
+
+class ScoutApp extends StatelessWidget {
+  const ScoutApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: appName,
+      debugShowCheckedModeBanner: false,
+      theme: _theme(Brightness.light),
+      darkTheme: _theme(Brightness.dark),
+      locale: const Locale('ar', 'EG'),
+      supportedLocales: const [Locale('ar', 'EG')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      home: const Home(),
+    );
+  }
+}
+
+class Home extends StatefulWidget {
+  const Home({super.key});
+
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  int _tab = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = Session.instance;
+    return Scaffold(
+      body: IndexedStack(index: _tab, children: [
+        const SearchScreen(),
+        const DealsScreen(),
+        const CouponsScreen(),
+        AccountScreen(openSearch: () => setState(() => _tab = 0)),
+      ]),
+      bottomNavigationBar: ListenableBuilder(
+        listenable: s,
+        builder: (context, _) => NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: [
+            const NavigationDestination(icon: Icon(Icons.search_rounded), label: 'دوّر'),
+            const NavigationDestination(icon: Icon(Icons.local_offer_outlined), selectedIcon: Icon(Icons.local_offer), label: 'العروض'),
+            const NavigationDestination(icon: Icon(Icons.confirmation_number_outlined), selectedIcon: Icon(Icons.confirmation_number), label: 'كوبونات'),
+            NavigationDestination(
+              icon: Badge(isLabelVisible: s.unseen > 0, label: Text('${s.unseen}'), child: const Icon(Icons.person_outline)),
+              selectedIcon: const Icon(Icons.person),
+              label: 'حسابي',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
