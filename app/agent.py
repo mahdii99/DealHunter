@@ -147,6 +147,8 @@ Read the budget the way a shopper means it, and say which kind it is in budget_k
   under the cheapest shown price, and widen the search to other models/brands of the same kind (keep the product
   type and the other requirements). If they asked for ONE exact model, there is nothing cheaper to find (the shown
   offers already are the cheapest checked ones): "answer" that honestly and suggest cheaper similar models instead.
+  Words that only describe the item as inexpensive ("حاجة رخيصة", "مش غالية أوي"), with no amount and no comparison
+  with the offers on screen, are no budget: budget_kind null and no prices (they want good value, not a cap).
 Set budget_cleared true only when the shopper drops their budget ("مش مهم السعر", "أي سعر").
 
 The chat is a conversation. A new message usually CHANGES THE CURRENT REQUEST instead of starting over:
@@ -2459,8 +2461,12 @@ def _amount(x) -> float | None:
     return x if x > 0 else None
 
 
+CHEAPER_WORDS = re.compile(r"[اأإ]رخص|[اأ]قل سعر|[اأ]قل من كد|cheaper|less expensive|lower price", re.I)
+
+
 def settle_budget(plan: dict, said: str, shown_prices: list[float] | None = None,
-                  earlier: tuple[float | None, float | None] = (None, None)) -> tuple[float | None, float | None]:
+                  earlier: tuple[float | None, float | None] = (None, None),
+                  newest: str | None = None) -> tuple[float | None, float | None]:
     """The price range a search must keep to, from the planner's reading of the budget (its kind: around / under /
     over / between / cheaper). The LLM understands the words; this applies them the same way every time:
     - kept only when the shopper really stated a budget (price words), wants cheaper than the offers on screen, or
@@ -2479,6 +2485,12 @@ def settle_budget(plan: dict, said: str, shown_prices: list[float] | None = None
         lo, hi, kind = w_lo, w_hi, ""
     earlier = (_amount(earlier[0]), _amount(earlier[1]))
     cheapest = min((p for p in (shown_prices or []) if _amount(p)), default=None)
+    if kind == "cheaper" and not CHEAPER_WORDS.search(newest if newest is not None else said):
+        # "cheaper than these" needs the shopper to compare with the offers on screen. "عايز حاجة رخيصة مش غالية أوي"
+        # while they change the size describes what they want, not a cap under the old (other size) offers (live
+        # 2026-12-10: a car cover search capped at 698 = the old cheapest - 1, so nothing fit)
+        log.info("agent: no budget from 'cheaper' (the shopper didn't compare with the offers on screen)")
+        kind, lo, hi = "", None, None
     if kind == "cheaper" and cheapest:
         hi = hi if hi is not None and hi < cheapest else max(cheapest - 1, 1)
         lo = None
@@ -3385,6 +3397,8 @@ def _index(v) -> int | None:
 # the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
 UNCONFIRMED_ONLY = ("لقينا {n} عرض ممكن يناسبوا طلبك، بس مقدرناش نتأكد من سعرهم{what} من صفحة المتجر دلوقتي، "
                     "فمش بنعرضهم عشان ميطلعش سعر غلط. جرب تاني كمان شوية.")
+NOTHING_FIT = ("مالقيناش عرض متأكدين إنه مطابق لطلبك{what} وسعره ظاهر على صفحة المتجر دلوقتي. جرب تكتب الطلب "
+               "بشكل أوسع شوية (ماركة أو مواصفة أقل) أو جرب تاني كمان شوية.")
 REVIEW_FAILED = ("الموديلات الذكية مشغولة دلوقتي فمقدرناش نراجع العروض اللي لقيناها ونتأكد إنها مناسبة لطلبك، "
                  "ده مش معناه إن مفيش. جرب تاني كمان دقيقة.")
 OLDER_NOTE = "ودي نتيجة نفس الطلب من بحث سابق، والأسعار اتأكدنا منها تاني دلوقتي من صفحة كل متجر."
@@ -3804,6 +3818,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         summary = REVIEW_FAILED
     elif not picks and unchecked:  # the judge found fitting offers, but no page confirmed one: not "0 fit" either
         summary = (UNCONFIRMED_ONLY.format(n=len(unchecked), what=" ومقاسهم" if options else "") + " " + summary).strip()
+    elif not picks and not (summary or "").strip():
+        # never an empty answer with no word on why (live 2026-12-10: sneakers size 46, "reviewed 50" and nothing else)
+        summary = NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "")
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now

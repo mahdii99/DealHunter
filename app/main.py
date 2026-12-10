@@ -353,7 +353,12 @@ async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text:
         key = db.cache_key(q, mk)
     more = payload.pop("_more", None)  # what "search more stores" needs: kept here, not sent to the page
     if more and not DEMO:
-        await _db(db.save_search, MORE_PREFIX + key, mk, more)
+        # under the key of the words searched and of the request the answer names (the page sends that one back
+        # with the button: payload "request" is the planner's standalone request, often other words than `q`; live
+        # 2026-12-10: every tap said "this search is a bit old" a minute after the answer)
+        more = {**more, "_key": key}
+        for k in dict.fromkeys([key, db.cache_key(payload.get("request") or q, mk)]):
+            await _db(db.save_search, MORE_PREFIX + k, mk, more)
     log.info("DONE in %.1fs: %d results (%s)", time.monotonic() - t, len(payload["results"]), payload.get("source"))
     log.info("=" * 70 + "\n")
     payload.update(query=q, count=len(payload["results"]), cached=False, demo=DEMO, market=mk)
@@ -472,13 +477,15 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
         await _db(db.add_price_context, d["results"])
         await _db(db.record_prices, d["results"], mk)
         await _db(catalog.remember_found, d["results"])
+    key = ctx.get("_key") or key  # the saved answer itself is kept under the words searched
     if (saved := await _db(db.cached_search, key, CACHE_TTL)) is not None:
         have = {r.get("url") for r in saved.get("results") or []}
         saved["results"] = (saved.get("results") or []) + [r for r in d["results"] if r.get("url") not in have]
         saved.update(count=len(saved["results"]), more_stores=False)
         await _db(db.save_search, key, mk, saved)
     public = {k: v for k, v in d.items() if k not in ("unchecked", "llm_usage", "timings", "web_searches")}
-    await _db(db.save_search, MORE_PREFIX + key, mk, {**ctx, "done": public})
+    for k in dict.fromkeys([key, db.cache_key(req, mk)]):
+        await _db(db.save_search, MORE_PREFIX + k, mk, {**ctx, "done": public})
     used = d.get("llm_usage") or {}
     if used.get("calls") and not DEMO:
         await _db(db.add_event, "llm", client, action="turn", results=used["calls"], price=used.get("tokens") or 0,
@@ -731,7 +738,7 @@ async def _steer_plan(turn: ChatTurn, steer: agent.Steer, client: str | None, ne
     log.info("STEER: %s (running: %s)", newest, steer.request or "-")
     plan = await agent.plan_turn(messages, steer.request or turn.request, shown, (lo, hi), market_check=False)
     said, shown_prices, earlier = _budget_context(plan, messages, newest, rng, shown, turn)
-    agent.settle_budget(plan, said, shown_prices, earlier)
+    agent.settle_budget(plan, said, shown_prices, earlier, newest)
     if rng:
         plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]}
@@ -937,7 +944,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     earlier = (turn.budget_min or None, turn.budget_max or None)  # the budget in force from the last turn
     if plan:  # the planner's reading of the budget, applied the same way every time (a real filter on the offers)
         said, shown_prices, earlier = _budget_context(plan, messages, newest, rng, shown, turn)
-        agent.settle_budget(plan, said, shown_prices, earlier)
+        agent.settle_budget(plan, said, shown_prices, earlier, newest)
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]} if plan else \
         {"max_price": earlier[1], "min_price": earlier[0]}
     if plan and plan["action"] == "ask":  # like a salesperson: one question first, to recommend the right thing

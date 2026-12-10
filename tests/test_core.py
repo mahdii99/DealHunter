@@ -2340,6 +2340,33 @@ def test_the_search_more_stores_button_runs_the_round_and_keeps_it_for_the_next_
     assert [json.loads(x) for x in gone.text.splitlines() if x.strip()][-1]["data"]["results"] == []
 
 
+def test_the_more_stores_button_works_when_the_answer_names_other_words_than_were_searched(monkeypatch):
+    """The page sends back the answer's "request" (the planner's standalone request), often not the words searched:
+    the button must still find the round (live 2026-12-10: "this search is a bit old" a minute after the answer)."""
+    from app import db, main, market
+    from app.models import Product
+    plan, rounds, _ = _widen_setup(monkeypatch, [Product("A", "Nike Air Force 1", 2699, "https://a.com/p/nike-af1-black")])
+    plan["request"] = "كوتشي نايكي أسود مقاس 46"
+    monkeypatch.setattr(main, "DEMO", False)
+    client = TestClient(main.app)
+    d = asyncio.run(main._search("طب عايز كوتشي نايكي مقاس 46", plan=plan))
+    assert d["more_stores"] is True and d["request"] == "كوتشي نايكي أسود مقاس 46"
+    r = client.post("/api/more/stream", json={"request": d["request"]})
+    done = [json.loads(x) for x in r.text.splitlines() if x.strip()][-1]
+    assert done["type"] == "done" and sorted(x["store"] for x in done["data"]["results"]) == ["B", "C"]
+    saved = db.cached_search(db.cache_key("طب عايز كوتشي نايكي مقاس 46", market.current().code), 3600)
+    assert sorted(x["store"] for x in saved["results"]) == ["A", "B", "C"]
+
+
+def test_cheap_words_without_a_comparison_are_no_budget():
+    """"عايز حاجة رخيصة مش غالية أوي" describes the item: never a cap under the offers on screen."""
+    plan = {"budget_kind": "cheaper", "max_price": 698}
+    assert agent.settle_budget(plan, "غطا مقاس أكبر وعايز حاجه رخيصه مش غاليه اوي", [699, 900],
+                               newest="غطا مقاس أكبر وعايز حاجه رخيصه مش غاليه اوي") == (None, None)
+    plan = {"budget_kind": "cheaper"}
+    assert agent.settle_budget(plan, "فيه أرخص؟", [699, 900], newest="فيه أرخص؟") == (None, 698)
+
+
 def test_the_planners_english_product_words_find_the_price_list_with_no_extra_call(monkeypatch):
     """An Arabic-only request used to cost one more LLM call (catalog_words) for English words our price list's
     titles use; the planner's own English product fields are enough."""
