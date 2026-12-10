@@ -132,7 +132,7 @@ def test_the_llm_understands_titles_so_arabic_words_find_them(monkeypatch):
                            "size": "8 kg", "specs": ["top load", "automatic"], "accessory": False}]}  # 1 skipped
     monkeypatch.setattr(llm, "ask_json", fake_ask)
     got = asyncio.run(catalog.understand())
-    assert got == {"understood": 1, "not_understood": 1, "asked": 2}
+    assert got == {"understood": 1, "not_understood": 1, "asked": 2, "guessed": 0}
     assert [p.title for p in catalog.offers(["غسالة"])] == ["Fresh Top Load 8KG FTM-8S"]
     assert db.catalog_to_understand("EG", 10) == []  # the skipped one isn't asked again and again
 
@@ -256,3 +256,61 @@ def test_a_cut_off_answer_leaves_the_titles_for_the_next_run(monkeypatch):
     monkeypatch.setattr(llm, "ask_json", fake_ask)
     asyncio.run(catalog.understand())
     assert len(db.catalog_to_understand("EG", 50)) == 9
+
+
+def test_titles_from_the_stores_sections_are_read_with_no_llm():
+    g = catalog.guess_attrs
+    a = g('Lenovo IdeaPad 1 15AMN7 Laptop - AMD Ryzen 5 7520U - 8GB RAM - 512GB SSD - 15.6" FHD', "laptops")
+    assert (a["brand"], a["line"], a["kind"], a["size"], a["model"]) == ("Lenovo", "IdeaPad 1 15AMN7", "laptop",
+                                                                         "512GB", "15AMN7")
+    assert g("Apple iPhone 16 Pro Max 256GB", "phones")["line"] == "iPhone 16 Pro Max"
+    assert g("Xiaomi Redmi Note 14 8GB 256GB", "phones")["line"] == "Redmi Note 14"
+    assert g("Samsung Odyssey G5 27 inch Gaming Monitor", "laptops") is None  # another kind on a laptops page
+    assert g("HP Laptop Bag 15.6", "laptops") is None  # an accessory
+    assert g("Lenovo Laptop 15.6 inch", "laptops") is None  # no model line: not one product
+    assert g("Toshiba 55 Inch Smart TV 55C350", "tvs") is None  # size first, model last: left to the LLM
+
+
+def test_cheap_laptops_the_llm_never_read_are_found_for_a_budget(monkeypatch):
+    """Live 2026-12-10: the LLM read no title for days and Amazon answered 503, so "لابتوب للمذاكرة تحت 20 ألف"
+    found 0-1 laptops while Jumia's laptops pages had many under 20,000."""
+    rows = [{"url": "https://www.jumia.com.eg/lenovo-ideapad-1.html", "store": "Jumia", "price": 17999,
+             "title": "Lenovo IdeaPad 1 15AMN7 Laptop - AMD Ryzen 5 7520U - 8GB RAM - 512GB SSD"},
+            {"url": "https://www.jumia.com.eg/hp-250.html", "store": "Jumia", "price": 19500,
+             "title": "HP 250 G10 Notebook Intel Core i5-1335U 8GB RAM 512GB SSD"},
+            {"url": "https://www.jumia.com.eg/asus-tuf.html", "store": "Jumia", "price": 58000,
+             "title": "ASUS TUF Gaming F16 Laptop Core i7 16GB RAM 1TB SSD"},
+            {"url": "https://www.jumia.com.eg/bag.html", "store": "Jumia", "price": 450, "title": "HP Laptop Bag 15.6"}]
+    db.save_catalog(rows, "EG", "laptops")
+
+    async def busy(*a, **kw):
+        raise llm.LLMError(details="daily budget used")
+    monkeypatch.setattr(llm, "ask_json", busy)
+    got = asyncio.run(catalog.understand())
+    assert got["guessed"] == 3 and got["understood"] == 0
+    plan = {"product": {"kind": "laptop"}, "need_based": True}
+    assert [p.price for p in agent._index_offers(plan, maxp=20000)] == [17999, 19500]
+    assert len(db.catalog_to_understand("EG", 10)) == 4  # the LLM still reads them when it can
+
+    # the LLM's reading replaces the guess; a title it skipped keeps the guess
+    async def reads(prompt, step="", **kw):
+        n = {line.split(".")[0] for line in prompt.splitlines() if "IdeaPad" in line and line[:1].isdigit()}.pop()
+        return {"items": [{"i": n, "brand": "Lenovo", "line": "IdeaPad 1", "kind": "laptop", "size": "512GB"}]
+                + [{"i": str(i), "kind": "laptop", "brand": "x"} for i in range(4) if str(i) != n][:2]}
+    monkeypatch.setattr(llm, "ask_json", reads)
+    got = asyncio.run(catalog.understand())
+    assert got["understood"] == 3 and got["not_understood"] == 1
+    attrs = {r["url"]: json.loads(r["attrs"] or "{}") for r in db.catalog_since("EG", 0)}
+    assert attrs["https://www.jumia.com.eg/lenovo-ideapad-1.html"]["line"] == "IdeaPad 1"
+    assert not attrs["https://www.jumia.com.eg/lenovo-ideapad-1.html"].get("guessed")
+
+
+def test_title_numbers_written_as_text_or_from_one_are_read(monkeypatch):
+    db.save_catalog([{"url": f"https://www.amazon.eg/dp/{i}", "store": "Amazon.eg", "title": f"Thing {i}",
+                      "price": 100 + i} for i in range(3)], "EG", "x")
+
+    async def from_one(prompt, step="", **kw):
+        return {"products": [{"i": f"{i}", "kind": "thing"} for i in (1, 2, 3)]}
+    monkeypatch.setattr(llm, "ask_json", from_one)
+    assert asyncio.run(catalog.understand())["understood"] == 3
+    assert db.catalog_to_understand("EG", 10) == []
