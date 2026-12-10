@@ -1695,6 +1695,17 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
                    trusted=trust.is_known(url), in_stock=stock, option=wanted or None, option_ok=option_ok)
 
 
+def _kind_said(request: str) -> str:
+    """No planner (every model busy): the one kind of product the shopper's words name, as the index writes it
+    ("لابتوب للمذاكرة تحت 20 ألف" -> "laptop"), so the index's offers in the budget still come first. "" when the words
+    name none or several kinds."""
+    kinds = kinds_in(english_words(_without_budget(request)))
+    if len(kinds) != 1:
+        return ""
+    key = next(iter(kinds))
+    return next((k[1] for k in catalog.SECTION_KINDS.values() if k[0] == key), key)
+
+
 _OPTION_WORDS = {"مقاس", "المقاس", "لون", "اللون", "سعة", "size", "color", "colour", "capacity"}
 
 
@@ -5139,7 +5150,7 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     shopper wants: the same kind, and the brand / size / model when the shopper named them. No LLM call, a database
     query: these are the first offers a shopper sees (each still checked on its own page before it's shown)."""
     want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
-    kind = str(want.get("kind") or "").lower().strip()
+    kind = str(want.get("kind") or "").lower().strip() or _kind_said(plan.get("request") or "")
     if not kind:
         return []
     brand, size, model = (str(want.get(k) or "").lower().strip() for k in ("brand", "size", "model"))
@@ -5705,7 +5716,23 @@ def describes(word: str) -> bool:
     """The word says how the product should be ("حلوة", "كويس") or names a part of it the shopper wants good
     ("كاميرته", "بطاريتها", "شاشتها"): words no title has, so the no-model match doesn't need them."""
     w = _fold(word)
-    return w in _DESCRIBING or bool(re.fullmatch(r"[\u0600-\u06ff]{3,}(?:ته|تها|تهم)", w))
+    return (w in _DESCRIBING or bool(re.fullmatch(r"[\u0600-\u06ff]{3,}(?:ته|تها|تهم)", w))
+            or _purpose(w))
+
+
+# who a product is for, which titles do say ("kids", "men"): never just a use
+_FOR_WHOM = {_fold(w) for w in ("اطفال", "أطفال", "رجاله", "رجالة", "رجال", "ولاد", "اولاد", "أولاد", "بيبي", "شباب",
+                                  "ستات", "بنات", "حريمي", "صغيرين", "كبار")}
+
+
+def _purpose(w: str) -> bool:
+    """"للمذاكرة", "للشغل", "للجامعة": what the shopper will use it for, which store titles don't say (live 2026-12-10:
+    "لابتوب للمذاكرة تحت 20 ألف" needed "مذاكرة" in a laptop's title, so with no model the price list gave 0). Not a
+    use our words know in English ("للالعاب" -> gaming, "للبشرة" -> skin) or who it is for ("للأطفال")."""
+    if not re.fullmatch(r"لل[\u0600-\u06ff]{3,}", w) or w[2:] in _FOR_WHOM:
+        return False
+    from .query import english_words
+    return not english_words(w).strip()
 
 
 def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]]:
