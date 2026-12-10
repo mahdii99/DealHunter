@@ -2879,3 +2879,29 @@ def test_busy_answer_says_why_models_were_left_out(monkeypatch):
         asyncio.run(llm.ask_json("plan", step="plan", budget=3))
     fails_seen = llm.usage()["by_step"]["plan"]["fails"]
     assert any(k.startswith("gemini-flash-lite-latest: skipped: resting") for k in fails_seen)
+
+
+def test_a_model_freed_during_the_call_is_asked_before_slow_ones(monkeypatch):
+    monkeypatch.setattr(llm, "_COOLDOWN", {"gemini-flash-lite-latest": time.time() + 0.3})
+    monkeypatch.setattr(llm, "_SOFT", {"gemini-flash-lite-latest"})
+    monkeypatch.setattr(llm, "PERSIST", False)
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+    monkeypatch.setattr(llm, "_LAST_GOOD", [])
+    asked = []
+
+    async def slow(client, model, prompt, on_text=None):
+        asked.append(model)
+        await asyncio.sleep(0.5)
+        return httpx.Response(504, text="gateway timeout")
+
+    async def good(client, model, prompt, on_text=None):
+        asked.append(model)
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": '{"ok": 1}'}]}}]})
+
+    async def attempts(client):
+        return [("cloudflare", "@cf/a", slow), ("nvidia", "n/b", slow), ("nvidia", "n/c", slow),
+                ("gemini", "gemini-flash-lite-latest", good)]
+    monkeypatch.setattr(llm, "_attempts", attempts)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    assert asyncio.run(llm.ask_json("plan", step="plan", prefer="strong", timeout=2, budget=5)) == {"ok": 1}
+    assert "gemini-flash-lite-latest" in asked and asked.index("gemini-flash-lite-latest") <= 2

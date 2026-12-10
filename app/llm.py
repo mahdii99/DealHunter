@@ -1227,7 +1227,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         need = need_tokens(prompt)
 
         def resting(a) -> bool:
-            return _COOLDOWN.get(a[1], 0) > now or minute_short(a[1], need, now) > 0
+            t = time.time()
+            return _COOLDOWN.get(a[1], 0) > t or minute_short(a[1], need, t) > 0
 
         def bad(a) -> bool:  # gave non-JSON answers to this step today: asked after the others, never left out
             return _BAD.get((quota_day(a[1]), a[1], step), 0) >= BAD_REPLIES
@@ -1250,16 +1251,18 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             if prefer == "strong":
                 return strong(a[1], a[0])
             return bool(prefer) and a[0] == prefer
-        attempts.sort(key=lambda a: (resting(a), bad(a),
-                                     not behind and _giant(a[1]),  # too slow for a shopper: only when all else fails
-                                     tier(a) if bulk else 0,
-                                     # bulk work leaves Groq's few free tokens a day (200K a model) to plans and judges
-                                     bulk and daily_tokens(a[0], a[1]) is not None,
-                                     bulk and behind and not gemma(a[1]),
-                                     not bulk and gemma(a[1]),  # planning/talk: Gemma only when nothing else answers
-                                     not preferred(a),
-                                     prefer == "strong" and "gpt-oss-120b" not in a[1],  # fast + strong judge
-                                     a[1] not in _LAST_GOOD))
+        def rank(a) -> tuple:
+            return (resting(a), bad(a),
+                    not behind and _giant(a[1]),  # too slow for a shopper: only when all else fails
+                    tier(a) if bulk else 0,
+                    # bulk work leaves Groq's few free tokens a day (200K a model) to plans and judges
+                    bulk and daily_tokens(a[0], a[1]) is not None,
+                    bulk and behind and not gemma(a[1]),
+                    not bulk and gemma(a[1]),  # planning/talk: Gemma only when nothing else answers
+                    not preferred(a),
+                    prefer == "strong" and "gpt-oss-120b" not in a[1],  # fast + strong judge
+                    a[1] not in _LAST_GOOD)
+        attempts.sort(key=rank)
         ready = [a for a in attempts if not resting(a)]
         if not ready:
             # every model is resting: only the ones free again within this call's time are worth waiting for. A model
@@ -1292,6 +1295,13 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             """The next model to try, or None. Waits for a resting model only when nothing else is running.
             A hedge (idle False: another model is still answering) skips the models with a small daily quota."""
             left = left_now()
+            # models that were resting when the call started and are free now join the queue in their place: a
+            # few-seconds rest (an overloaded answer) must not keep the best models out of the whole call while slow
+            # ones use up its time (live 2026-12-10: a plan asked 6 slow models, never the Gemini ones, then "busy")
+            freed = [a for a in attempts if a not in queue and a[1] not in tries and not resting(a)]
+            if freed:
+                queue.extend(freed)
+                queue.sort(key=rank)
             if queue and not idle:
                 # a hedge's tokens count even when its answer is thrown away: a big prompt (a plan, a judge) is never
                 # sent twice to a model whose free tokens a day are few (Groq: 200K, ~30 such calls)
