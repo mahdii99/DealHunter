@@ -4193,9 +4193,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         summary = REVIEW_FAILED
     elif not picks and unchecked:  # the judge found fitting offers, but no page confirmed one: not "0 fit" either
         summary = (UNCONFIRMED_ONLY.format(n=len(unchecked), what=" ومقاسهم" if options else "") + " " + summary).strip()
-    elif not picks and not (summary or "").strip():
+    elif not picks and not re.sub(r"\([^)]*\)", "", summary or "").strip():  # (only "removed N sold out" said)
         # never an empty answer with no word on why (live 2026-12-10: sneakers size 46, "reviewed 50" and nothing else)
-        summary = NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "")
+        summary = (NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "") + " " + (summary or "")).strip()
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
