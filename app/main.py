@@ -2209,8 +2209,14 @@ async def deals_api():
     _deals_later(got)
     # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
     # (deals.proven) and the section's Arabic name come with each deal
-    return {**got, "deals": [{**d, "proven": deals.proven(d), "category_name": deals.category_name(d.get("category") or "")}
-                             for d in got.get("deals") or []]}
+    return {**got, "deals": [{**d, "proven": deals.proven(d), "category_name": deals.category_name(d.get("category") or ""),
+                              "store_name": _store_name(d)} for d in got.get("deals") or []]}
+
+
+def _store_name(d: dict) -> str:
+    """The store's name as the /deals page's store filter writes it (one name per site, whatever the page said)."""
+    dom = coupons.domain_of(d.get("url") or "")
+    return coupons.store_name(dom) if dom in coupons.STORE_NAMES else (d.get("store") or dom)
 
 
 _DEALS_PAGE: dict = {}

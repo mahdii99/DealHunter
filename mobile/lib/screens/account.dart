@@ -48,7 +48,15 @@ class _AccountScreenState extends State<AccountScreen> {
                   final err = await _s.signIn();
                   if (!mounted) return;
                   setState(() => _busy = false);
-                  if (err != null && context.mounted) toast(context, err);
+                  if (err != null && context.mounted) {
+                    showDialog<void>(
+                      context: context,
+                      builder: (c) => AlertDialog(
+                        content: SelectableText(err),
+                        actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('تمام'))],
+                      ),
+                    );
+                  }
                 },
           icon: _busy
               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
