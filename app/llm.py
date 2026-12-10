@@ -258,7 +258,8 @@ HEDGE_TOKENS = 3000     # a prompt bigger than this isn't hedged to a model with
 # price list, nightly checks) never hedges, and a hedge never goes to a model with a small free daily quota
 # (gemini flash 20/day, flash-lite 500/day, openrouter 50/day): those are kept for the calls that need them, and
 # are still asked when the models before them fail.
-SCARCE_DAILY = 1000
+SCARCE_DAILY = 100  # (flash 20, OpenRouter 50; the flash-lite models have ~500 each and may be hedged to: a plan
+                   # whose hedges skipped every Gemini model ran out of time on slow ones, live 2026-12-10)
 STRONG_WAIT = 15         # the judge waits up to this for a strong model to free up before using a weaker one (planning: 3 s)
 STATE_FILE = Path(__file__).resolve().parent.parent / "debug" / "llm_state.json"
 
@@ -1239,8 +1240,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             fast strong models, then the rest. The strong models' daily quota is kept for planning and judging,
             which decide what the shopper sees."""
             small = not strong(a[1], a[0])
-            if gemma(a[1]):  # the biggest daily quota of all (14,400 requests): page reads go there first
-                return 0
+            if gemma(a[1]):  # the biggest daily quota of all (14,400 requests): page reads go there first, but the
+                # dense big one takes 10-30 s a read (AI models check 2026-12-10): background work only, else late
+                return 0 if behind or re.search(r"-a\d+b", a[1].lower()) else 3
             if small:
                 return 0 if a[0] in FAST_BULK else 1
             return 2 if a[0] == "gemini" else 3 if a[0] in FAST_BULK else 4
@@ -1260,7 +1262,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     bulk and behind and not gemma(a[1]),
                     not bulk and gemma(a[1]),  # planning/talk: Gemma only when nothing else answers
                     not preferred(a),
-                    prefer == "strong" and "gpt-oss-120b" not in a[1],  # fast + strong judge
+                    # fast + strong judge: Groq's gpt-oss-120b (Cloudflare's copy of it timed out on most plans and
+                    # judges, live 2026-12-10, and went first because of its name)
+                    prefer == "strong" and not (a[0] == "groq" and "gpt-oss-120b" in a[1]),
                     a[1] not in _LAST_GOOD)
         attempts.sort(key=rank)
         ready = [a for a in attempts if not resting(a)]
