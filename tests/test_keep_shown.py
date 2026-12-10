@@ -148,3 +148,24 @@ def test_a_title_that_says_it_lacks_what_was_asked_is_never_shown(monkeypatch):
             "requirements": ["نو فروست"], "web_queries": ["تلاجة نو فروست"]}
     out = asyncio.run(agent.run("عايزها نو فروست", plan=plan))
     assert [r["title"] for r in out["results"]] == ["Sharp NoFrost Refrigerator 385L"]
+
+
+def test_the_price_lists_close_choices_are_the_answer_when_no_store_has_a_match(monkeypatch):
+    """Live 2026-12-10, "لابتوب للمذاكرة تحت 20 ألف": the first judge named Jumia's renewed laptops as the closest
+    choices (no new laptop under 20,000), they were held back until the web was searched, the web had no match, and
+    the answer was 0 results."""
+    _index([{"url": "https://www.jumia.com.eg/elitebook.html", "store": "Jumia", "price": 9540,
+             "title": "Renewed HP EliteBook 840 G3 Laptop i5 8GB 256GB"}], "laptop", "laptops")
+
+    async def judge(products, plan, raw, minp, maxp, codes, web_queries, vkey, known=None, info=None, **kw):
+        picks = []
+        for p in products:
+            if "Renewed" in p.title and not known:
+                p.alternative = True
+                picks.append(p)
+        return list(products), picks, "", None, []
+    _searching(monkeypatch, judge)
+    plan = {"action": "search", "request": "لابتوب للمذاكرة تحت 20 ألف", "simple": True,
+            "product": {"kind": "laptop"}, "max_price": 20000, "budget_ok": True, "web_queries": ["لابتوب 20 الف"]}
+    out = asyncio.run(agent.run("لابتوب للمذاكرة تحت 20 ألف", plan=plan))
+    assert [(r["price"], r.get("alternative")) for r in out["results"]] == [(9540, True)]
