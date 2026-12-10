@@ -548,8 +548,10 @@ class _SearchScreenState extends State<SearchScreen> {
       meta = 'لحد دلوقتي اتأكدنا من ${arNum(all.length)} عرض، ولسه بنراجع باقي المتاجر';
     } else if (all.isEmpty && unchecked > 0) {
       meta = 'راجعنا ${arNum(checked)} منتج ولقينا ${arNum(unchecked)} ممكن يناسبوا، بس مقدرناش نتأكد من سعرهم دلوقتي';
+    } else if (all.isEmpty && checked > 0 && (asNum(d['sold_out_dropped'])?.toInt() ?? 0) > 0) {
+      meta = 'راجعنا ${arNum(checked)} منتج، واللي يناسب منهم خلصان${(d['options'] ?? '').toString().isNotEmpty ? ' أو المقاس مش متاح' : ''}';
     } else if (all.isEmpty && checked > 0) {
-      meta = 'راجعنا ${arNum(checked)} منتج، واللي يناسب منهم خلصان';
+      meta = 'راجعنا ${arNum(checked)} منتج ومالقيناش منهم حاجة مناسبة لطلبك بالظبط';
     } else {
       meta = all.isEmpty ? 'ملقيناش عروض سعرها متأكد منه دلوقتي' : '${arNum(all.length)} عرض سعرهم متأكد منه';
     }
