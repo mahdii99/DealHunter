@@ -3132,3 +3132,19 @@ def test_page_numbers_and_buy_box_read_once_per_page_same_answers():
     assert 8500 in first and agent._shown_numbers(page) == first
     assert cards.latin_digits("٨٬٥٠٠") == "8,500" and cards.latin_digits("8,500 EGP") == "8,500 EGP"
     assert buybox.read(page, "https://shop.example.com/p/1") == buybox.read(page, "https://shop.example.com/p/1")
+
+
+def test_a_small_shops_branded_item_far_under_the_big_stores_is_a_likely_copy():
+    """Live 2026-12-10: "Air Max 97 Nike" at 720 in a shoe shop was the best deal for running shoes, while the big
+    stores sell that line for thousands: marked as maybe not genuine, after the genuine ones, never the best deal."""
+    from app.models import Product as P
+    pool = [P("Amazon.eg", "Nike Men's Air Max 97 Running Shoes", 6500, "https://www.amazon.eg/dp/a"),
+            P("Amazon.eg", "Nike Air Max 97 Sneakers", 7200, "https://www.amazon.eg/dp/b")]
+    copy = P("mrkotchy.com", "Air Max 97 Nike", 720, "https://mrkotchy.com/p/1")
+    copy.best_deal = True
+    fair = P("shoes.com", "Nike Air Max 97 Black", 5900, "https://shoes.com/p/2")
+    plain = P("shoes.com", "Running Shoes Men", 400, "https://shoes.com/p/3")
+    agent._flag_copies([copy, fair, plain], pool)
+    assert copy.suspect and not copy.best_deal and "أصلي" in copy.note
+    assert not fair.suspect and not plain.suspect
+    assert [p.store for p in agent._show_order([copy, fair])] == ["shoes.com", "mrkotchy.com"]
