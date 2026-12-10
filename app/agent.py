@@ -2466,8 +2466,8 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                         continue
                     errors[trust.domain(url)] = f"{code}" if code else type(res).__name__
                     failed.append(url)
-                    if isinstance(res, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
-                        timed_out.append(url)
+                    if isinstance(res, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)) or code == 429:
+                        timed_out.append(url)  # (429: "too many at once", a shop's answer to the whole burst)
                     continue
                 if done is not None:
                     errors.pop(trust.domain(url), None)
@@ -5644,6 +5644,25 @@ _GENERIC = {"men", "mens", "women", "womens", "unisex", "adult", "adults", "kids
             "the", "edition", "color", "colour", "pack", "set", "egypt", "high", "low", "top", "pro", "plus", "max"}
 
 
+COPY_SHOP_PREFIX = "__copyshop__:"  # `searches` rows: shops whose branded items were far under the big stores
+COPY_SHOP_DAYS = 30
+
+
+def _copy_shop(shop: str) -> bool:
+    try:
+        return bool(shop) and db.cached_search(COPY_SHOP_PREFIX + shop, COPY_SHOP_DAYS * 86400) is not None
+    except Exception:  # (no database)
+        return False
+
+
+def _remember_copy_shop(shop: str) -> None:
+    try:
+        if shop:
+            db.save_search(COPY_SHOP_PREFIX + shop, market.current().code, {"shop": shop, "at": time.time()})
+    except Exception as e:
+        log.info("agent: copy shop not saved: %s", e)
+
+
 def _name_words(title: str) -> list[str]:
     """The words that name a product in a title (its brand and line: "nike", "air", "97"), not its kind or colour."""
     words = re.findall(r"[a-z]{3,}|\d{2,}", _fold(title or ""))
@@ -5672,7 +5691,16 @@ def _flag_copies(picks: list[Product], pool: list[Product]) -> None:
             except Exception as e:  # (no database: the search's own offers only)
                 log.info("agent: copy check without the price list: %s", e)
         prices = sorted({round(_paid(q)) for q in alike if _paid(q)})
+        shop = trust.domain(p.url)
         if len(prices) < COPY_COMPARABLES:
+            if _copy_shop(shop):
+                # no big store's price for this name now, but this shop's branded items were far under them before
+                # (live 2026-12-10: the same shoe shop's "Nike Air Force 1 High" at 360, a day after its Air Max 97 at 720)
+                p.unconfirmed = p.suspect = True
+                p.best_deal = False
+                p.note = ("ممكن يكون مش أصلي: المتجر ده عروضه لماركات معروفة كانت أرخص بكتير من المتاجر الكبيرة. "
+                          "اتأكد إنه أصلي قبل ما تشتري.")
+                log.info("agent: likely copy %s at %s (shop known for prices far under the big stores)", p.store, _paid(p))
             continue
         median = prices[len(prices) // 2]
         if _paid(p) < COPY_RATIO * median:
@@ -5681,6 +5709,7 @@ def _flag_copies(picks: list[Product], pool: list[Product]) -> None:
             p.note = (f"ممكن يكون مش أصلي: المتاجر الكبيرة بتبيع نفس الاسم بحوالي {median:,.0f} ج.م، وده أرخص بكتير. "
                       "اتأكد إنه أصلي قبل ما تشتري.")
             log.info("agent: likely copy %s at %s (big stores about %s for %s)", p.store, _paid(p), median, name)
+            _remember_copy_shop(shop)
 
 
 BUSY_NOTE = "الموديلات الذكية مشغولة دلوقتي، فدورتلك بالكلام اللي كتبته زي ما هو."
