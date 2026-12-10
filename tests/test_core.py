@@ -2320,6 +2320,25 @@ def test_enough_offers_need_no_button(monkeypatch):
     assert len(out["results"]) == 4 and out["more_stores"] is False and len(rounds) == 1
 
 
+def test_enough_offers_all_from_one_store_search_other_stores_by_themselves(monkeypatch):
+    """Four offers, every one from one store: the shopper wants a choice of stores, so the round in other stores runs
+    without a tap and asks the model for other stores than that one."""
+    from app.models import Product
+    first = [Product("A", f"Nike Air {i}", 2000 + i, f"https://a.com/p/nike-{i}") for i in range(4)]
+    plan, rounds, steps = _widen_setup(monkeypatch, first)
+    asked = []
+    ask = agent.llm.ask_json
+
+    async def spy(prompt, **kw):
+        if kw.get("step") == "widen":
+            asked.append(prompt)
+        return await ask(prompt, **kw)
+    monkeypatch.setattr(agent.llm, "ask_json", spy)
+    out = asyncio.run(agent.run("كوتشي نايكي مقاس 46", plan=plan))
+    assert len(rounds) == 2 and "widen" in steps and out["more_stores"] is False
+    assert {"B", "C"} <= {r["store"] for r in out["results"]} and "OTHER stores (not A)" in asked[0]
+
+
 def test_the_search_more_stores_button_runs_the_round_and_keeps_it_for_the_next_shopper(monkeypatch):
     from app import db, main, market
     from app.models import Product

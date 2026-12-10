@@ -847,6 +847,8 @@ PAGE_TIMEOUT = 7         # one store page: slower than this = a slow site, the r
 PATIENT_PAGE_TIMEOUT = 15  # the same in a background check (today's deals list)
 KNOWN_PAGE_TIMEOUT = 13  # a well-known store's page (Amazon's are ~2 MB, Jumia answers our crawler in 3-10 s)
 PAGES_DEADLINE = 9       # all store pages: stop waiting for stragglers after this
+RETRY_PAGES = 6          # smaller shops' pages that timed out among all the others: opened once more, alone
+RETRY_DEADLINE = 8       # ... within this (side by side with the reader service)
 KNOWN_PAGES_EXTRA = 5    # ... except a well-known store's pages, which get this much longer (Amazon, Jumia, B.TECH:
                          # their offers matter most, and their big pages are the slowest to read on the free server)
 READING_DEADLINE = 20    # LLM reading of pages without product data (incl. the reader service)
@@ -2211,13 +2213,21 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
 
         products, seen, unread, failed = [], set(), [], []
         unopened: set[str] = set()  # sites neither we nor the reader service could open this time
-        def triage() -> None:  # CPU work on every page: run in a worker thread, the server keeps answering
-            for url, res in zip(urls, pages):
+        timed_out: list[str] = []
+
+        def triage(done=None) -> None:  # CPU work on every page: run in a worker thread, the server keeps answering
+            for url, res in (done if done is not None else zip(urls, pages)):
                 if isinstance(res, Exception):
                     code = getattr(getattr(res, "response", None), "status_code", None)
+                    if done is not None:  # (a second try that failed too: its first error stands)
+                        continue
                     errors[trust.domain(url)] = f"{code}" if code else type(res).__name__
                     failed.append(url)
+                    if isinstance(res, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
+                        timed_out.append(url)
                     continue
+                if done is not None:
+                    errors.pop(trust.domain(url), None)
                 page_products, html = res
                 if not page_products and (cur := extract_mod.foreign_currency(html)):
                     errors[trust.domain(url)] = f"prices in {cur}"  # another country's store: not worth an LLM read
@@ -2317,6 +2327,14 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         failed = [u for u in failed if u not in crawled]
         if have:
             log.info("web: using the search service's copy of %s", [trust.domain(u) for u in have])
+        # the smaller shops that only timed out: all pages at once on the free server's small CPU, while they open in
+        # 1-4 s alone (live 2026-12-10: mrkotchy, rozks "TimeoutError" in a search, 200 in 1-4 s in the store pages
+        # check; Amazon answered with its robot check, so one store was left). One more try each, side by side with
+        # the reader service, now that the big pages are done
+        again = [u for u in timed_out if not trust.is_known(u)][:RETRY_PAGES]
+        retry = asyncio.ensure_future(_within(RETRY_DEADLINE, [_fetch_page(client, asyncio.Semaphore(RETRY_PAGES), u,
+                                                                           timeout=RETRY_DEADLINE, even_slow=True)
+                                                               for u in again])) if again else None
         if failed and llm.available():
             # the reader service gets part of the reading time and returns what it has by then; the LLM needs the rest
             failed = [u for u, _ in worth_reading([(u, "") for u in failed], MAX_READER_PAGES)]
@@ -2332,6 +2350,15 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                 errors[trust.domain(u)] = f"{errors.get(trust.domain(u), '')} / {reason}".strip(" /")
                 if not reason.endswith("too slow"):  # the reader answered: it can't open it either
                     unopened.add(trust.domain(u))
+        if retry is not None:
+            got = await retry
+            opened = [(u, r) for u, r in zip(again, got) if not isinstance(r, Exception)]
+            if opened:
+                n = len(products)
+                await asyncio.to_thread(triage, opened)
+                log.info("web: second try opened %s: %d offers", [trust.domain(u) for u, _ in opened], len(products) - n)
+                for u, r in opened:
+                    unopened.discard(trust.domain(u))
         # a product page's text copy that names its product and shows one clear price right after the name: read
         # with no LLM call (live 2026-11-26: nearly every page the LLM still read was such a copy, of noon, Jumia,
         # 2B, Raya...). Its price is checked on the live page before it's shown, like any other
@@ -3691,14 +3718,22 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         gone += more_gone
         first_picks = picks
         few = len(picks) < MIN_RESULTS and source == "web" and llm.available()
+        # enough checked offers, but every one from one store: the shopper wants a choice of stores (mahdy
+        # 2026-12-10), so the round in other stores runs by itself while there's time for it, else it's the button
+        # (with only 1-3 offers it stays the button: that round costs ~1 min and ~10 LLM calls, PR #36)
+        one_store = not few and bool(picks) and len({trust.domain(p.url) for p in picks}) == 1 and source == "web" \
+            and llm.available()
+        varied_now = one_store and SEARCH_TARGET - (time.monotonic() - t0) >= WIDEN_MIN
         seen_urls = {_page_id(p.url) or p.url for p in pool}
-        if few and picks:
+        if (few or one_store) and picks and not varied_now:
             # some checked offers: the answer comes now, and the shopper decides whether another round in other
             # stores (about a minute, 2-6 web searches and ~10 LLM calls) is worth waiting for: a button
             more = {"plan": {k: v for k, v in plan.items() if k not in ("check_hits", "reply", "answer")},
                     "raw": raw, "want": want, "options": options, "minp": minp, "maxp": maxp, "codes": codes,
                     "seen": sorted(seen_urls)[:300], "found": [p.to_dict() for p in picks]}
-        if few and not picks and not shelf_all:
+        if few and not picks and not shelf_all or varied_now:
+            if varied_now:
+                log.info("agent: every offer is from %s: one more round in other stores", trust.domain(picks[0].url))
             # nothing at all to show (and no checked price page in the budget either): a shopper with an empty page leaves, so look in other stores before answering
             tw, times = time.monotonic(), dict(TIMES)
             try:
@@ -4181,7 +4216,7 @@ WIDEN_JUDGE_BUDGET = 12  # seconds for judging that round's offers (the first ro
 
 WIDEN_PROMPT = """A shopper in Egypt asked: {request}
 We searched with: {queries}
-We found only {n} offer(s) still for sale that fit{option_note}: {found}
+We found only {n} offer(s) still for sale that fit{option_note}: {found}{stores_note}
 Write 2 NEW web searches that would find MORE Egyptian online stores selling what the shopper wants: other wording
 (Arabic as Egyptian shops write it, and English), the stores that specialise in this kind of product, other models or
 colors of the same product that also fit the request. Never change what the shopper asked for, never repeat the
@@ -4224,8 +4259,11 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
     """Too few offers survived the checks: the LLM writes new searches, and the new offers go through the same
     judge and page checks. Returns (new offers, unchecked, dropped as sold out, candidates judged)."""
     _progress("لقيت عروض قليلة، بدور كمان في متاجر تانية...")
+    shops = sorted({p.store or trust.domain(p.url) for p in found})
     prompt = WIDEN_PROMPT.format(
         request=plan.get("request") or raw, n=len(found),
+        stores_note=(f" All of them are from {shops[0]}: the shopper wants a choice of stores, so look for OTHER "
+                     f"stores (not {shops[0]})." if len(shops) == 1 else ""),
         queries=json.dumps(plan.get("web_queries", []), ensure_ascii=False),
         option_note=f" (with {options} in stock)" if options else "",
         found="; ".join(f"{p.title[:60]} at {p.store}" for p in found) or "none")
