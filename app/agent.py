@@ -5300,8 +5300,10 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     out = sorted({p.url: p for p in out}.values(), key=_paid)
     # a need ("موبايل كويس للتصوير في حدود 12 ألف"): the products the planner picked for that need first, not the
     # cheapest phones of the kind (live 2026-11-26: entry phones shown for a camera request)
+    # Only when the picked products give enough offers: 2 of them alone left a study laptop under 20,000 with 1
+    # result while 14 other laptops in the budget waited (live 2026-12-10); the judge still decides which fit
     fits = [p for p in out if _suggested(p.title, plan)] if plan.get("need_based") else []
-    if len(fits) >= 2:
+    if len(fits) >= MIN_RESULTS:
         out = fits
     elif fits:
         out = fits + [p for p in out if p not in fits]

@@ -361,3 +361,17 @@ def test_a_store_turning_us_away_now_leaves_its_places_to_one_that_opens(monkeyp
     assert {p.store for p in got} == {"Jumia"} and len(got) == 6
     monkeypatch.setitem(agent._HOSTS, "amazon.eg", {"refusing_until": 0.0})
     assert {p.store for p in agent._index_offers({"product": {"kind": "laptop"}}, maxp=20000)} == {"Jumia", "Amazon.eg"}
+
+
+def test_two_of_the_planners_picks_dont_shut_out_the_other_offers_in_the_budget():
+    rows = [{"url": f"https://www.jumia.com.eg/l{i}.html", "store": "Jumia", "price": 14000 + i * 500,
+             "title": t} for i, t in enumerate(["Dell Latitude 7420 Laptop i5 16GB 256GB",
+                                                "Dell Latitude 5420 Laptop i5 16GB 256GB",
+                                                "Renewed HP ZBook Firefly 14 G8 Laptop i5 8GB 256GB",
+                                                "Renewed HP EliteBook 840 G3 Laptop i5 8GB 256GB"])]
+    db.save_catalog(rows, "EG", "laptops")
+    catalog.guess_unread("EG")
+    plan = {"product": {"kind": "laptop"}, "need_based": True,
+            "suggested_products": ["Dell Latitude 7420", "Dell Latitude 5420", "Lenovo ThinkPad T14"]}
+    got = [p.title.split(" Laptop")[0] for p in agent._index_offers(plan, maxp=20000)]
+    assert got[:2] == ["Dell Latitude 7420", "Dell Latitude 5420"] and len(got) == 4
