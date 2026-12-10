@@ -18,7 +18,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, pricechart, problems, query, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, priceindex, pricechart, problems, query, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -199,9 +199,16 @@ async def sitemap(request: Request):
     from time import gmtime, strftime
     site = _site(request)
     urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/coupons", "/p", "/privacy", "/terms"))
-    for p in await _db(pages.listed, default=[]) or []:
+    listed = await _db(pages.listed, default=[]) or []
+    for p in listed:
         urls += (f"<url><loc>{site}/p/{p['slug']}</loc>"
                  f"<lastmod>{strftime('%Y-%m-%d', gmtime(p['checked_at']))}</lastmod></url>")
+    index = await _price_index(listed)
+    if index:
+        urls += f"<url><loc>{site}/prices</loc></url>"
+    for g in index.values():
+        when = max((i.get("checked_at") or 0) for i in g["items"]) or time.time()
+        urls += f"<url><loc>{site}/prices/{g['path']}</loc><lastmod>{strftime('%Y-%m-%d', gmtime(when))}</lastmod></url>"
     return Response('<?xml version="1.0" encoding="UTF-8"?>'
                     f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>',
                     media_type="application/xml")
@@ -2361,14 +2368,188 @@ async def products_page(request: Request):
     """Every product page with checked offers, by section (people and search engines find the product pages here)."""
     got = await _db(pages.listed, default=[]) or []
     site = _site(request)
-    key = (tuple((p["slug"], p.get("checked_at")) for p in got), site)
+    index = await _price_index(got)
+    key = (tuple((p["slug"], p.get("checked_at")) for p in got), site, id(index))
     if _PRODUCTS_PAGE.get("key") != key:  # the pages change every couple of hours: made once per change, off the loop
-        _PRODUCTS_PAGE.update(key=key, html=await asyncio.to_thread(_products_html, got, site))
+        _PRODUCTS_PAGE.update(key=key, html=await asyncio.to_thread(_products_html, got, site, index))
     return Response(_PRODUCTS_PAGE["html"], media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
 _PRODUCTS_PAGE: dict = {}
+_PRICE_INDEX: dict = {}
+INDEX_REBUILD_SECONDS = 600  # a product page checked again changes the list: the index is made again at most this often
+
+
+async def _price_index(listed: list[dict]) -> dict:
+    """The price index pages (app/priceindex.py) for the listed product pages, made again when the list changed (at
+    most every INDEX_REBUILD_SECONDS: a shopper opening a product page checks it again and changes the list)."""
+    key = tuple((p["slug"], p.get("checked_at")) for p in listed)
+    if _PRICE_INDEX.get("key") == key or (
+            "index" in _PRICE_INDEX and time.time() - _PRICE_INDEX.get("at", 0) < INDEX_REBUILD_SECONDS):
+        return _PRICE_INDEX.get("index") or {}
+    urls = [o["url"] for p in listed for o in pages.fresh_offers(p)]
+    hist = await _db(db.histories, urls, time.time() - (priceindex.DAYS + 5) * 86400, default={}) if urls else {}
+    index = await asyncio.to_thread(priceindex.build, listed, hist or {})
+    _PRICE_INDEX.update(key=key, index=index, at=time.time(), html={})
+    return index
+
+
+@app.get("/prices")
+async def price_index_home(request: Request):
+    """Every price index page: each section's average price and where it's going, by size and brand."""
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    return await _index_response(request, index, None)
+
+
+@app.get("/prices/{section}")
+@app.get("/prices/{section}/{facet}")
+async def price_index_page(request: Request, section: str = UrlPart(..., max_length=40, pattern="^[a-z0-9_-]+$"),
+                           facet: str | None = None):
+    """"أسعار شاشات 55 بوصة في مصر": one section, or one brand or size in it (app/priceindex.py)."""
+    if facet is not None and not re.fullmatch(r"[a-z0-9-]{1,40}", facet):
+        raise HTTPException(404)
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    path = section + (f"/{facet}" if facet else "")
+    if path not in index:
+        raise HTTPException(404, "مفيش صفحة أسعار بالاسم ده دلوقتي")
+    return await _index_response(request, index, path)
+
+
+async def _index_response(request: Request, index: dict, path: str | None) -> Response:
+    site = _site(request)
+    cache = _PRICE_INDEX.setdefault("html", {})
+    if (path, site) not in cache:
+        cache[(path, site)] = await asyncio.to_thread(_index_html, index, path, site)
+    return Response(cache[(path, site)], media_type="text/html; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=600"})
+
+
+INDEX_STYLE = """<style>
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:4px 0 10px}
+.tile{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:10px 12px}
+.tile small{display:block;font-size:12.5px;color:var(--muted)}.tile b{font-size:18px}.tile i{display:block;font-style:normal;font-size:12.5px;color:var(--muted)}
+.up{color:var(--deal)}.down{color:var(--ok)}@media (prefers-color-scheme:dark){.down{color:#34D399}}
+.advice{background:var(--soft);color:var(--ink);border-radius:12px;padding:10px 14px;margin:6px 0 4px}.advice b{display:block}
+.itable{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden;font-size:14px}
+.itable th,.itable td{padding:8px 10px;border-bottom:1px solid var(--border);text-align:start;vertical-align:top}
+.itable th{font-size:12.5px;color:var(--muted);font-weight:600}.itable td.n{white-space:nowrap}
+.plist a span{min-width:0}.plist small{display:block;font-size:12px;color:var(--muted)}
+</style>"""
+
+
+def _pct(change: float | None) -> str:
+    if change is None:
+        return '<span class="muted">—</span>'
+    if abs(change) < 0.005:
+        return "ثابت"
+    cls, arrow = ("up", "▲") if change > 0 else ("down", "▼")
+    return f'<span class="{cls}">{arrow} {abs(change) * 100:.0f}%</span>'
+
+
+def _stores_note(item: dict) -> str:
+    return f" · في {item['stores']} متاجر" if item["stores"] > 1 else ""
+
+
+def _index_links(groups: list[dict]) -> str:
+    from html import escape as e
+    return '<ul class="plist">' + "".join(
+        f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}<small>{g["count"]} منتج'
+        + (f' · {_pct(g["advice"]["change"])}' if g.get("advice") else "") + '</small></span>'
+        f'<b>متوسط {_money(g["avg"])}</b></a></li>' for g in groups) + "</ul>"
+
+
+def _index_html(index: dict, path: str | None, site: str) -> str:
+    """One price index page (or, with no path, the list of them): average, cheapest, range, 30-day change and "buy
+    or wait" from checked prices and their history, the products cheapest first, links to the sizes and brands."""
+    from html import escape as e
+    if path is None:
+        secs = priceindex.sections(index)
+        body = "".join(
+            f'<h2><a href="/prices/{e(g["path"])}">أسعار {e(g["label"])}</a></h2>'
+            + _index_links([g] + priceindex.children(index, g["section"], "size")
+                           + priceindex.children(index, g["section"], "brand")) for g in secs)
+        if not secs:
+            body = '<p class="empty">لسه بنجمع الأسعار. <a href="/p">شوف أسعار النهارده</a>.</p>'
+        ld = {"@context": "https://schema.org", "@type": "ItemList", "name": "مؤشر الأسعار في مصر",
+              "itemListElement": [{"@type": "ListItem", "position": n + 1, "url": f"{site}/prices/{g['path']}",
+                                   "name": f"أسعار {g['label']}"} for n, g in enumerate(secs)]}
+        head = (INDEX_STYLE + '<script type="application/ld+json">'
+                + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>")
+        crumbs = '<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/p">الأسعار</a> › <span>مؤشر الأسعار</span></nav>'
+        return (_shell("prices", site, head)
+                .replace("{TITLE}", "مؤشر الأسعار في مصر: متوسط أسعار الموبايلات والأجهزة | ScoutMM")
+                .replace("{DESC}", "متوسط أسعار الموبايلات والشاشات والأجهزة في مصر حسب المقاس والماركة، وهل الأسعار "
+                                   "طالعة ولا نازلة، من أسعار اتأكدنا منها في صفحات المتاجر.")
+                .replace("{H1}", "مؤشر الأسعار").replace("{LEAD}", "متوسط السوق لكل نوع ومقاس وماركة، والأسعار رايحة على "
+                                                                   "فين في آخر 30 يوم.")
+                .replace("{BODY}", crumbs + body))
+    g = index[path]
+    sec = index.get(g["section"])
+    label, cheap = g["label"], g["cheapest"]
+    adv = g["advice"]
+    basis = f"من تاريخ سعر {adv['known']} منتج" if adv else "محتاجين تاريخ أطول"
+    tiles = (f'<div class="tiles"><div class="tile"><small>متوسط السعر</small><b>{_money(g["avg"])}</b>'
+             f'<i>{g["count"]} منتج</i></div>'
+             f'<div class="tile"><small>أرخص سعر</small><b>{_money(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
+             f'<div class="tile"><small>من لحد</small><b>{_money(g["low"])} – {_money(g["high"])}</b></div>'
+             f'<div class="tile"><small>التغيير في آخر {adv["days"] if adv else priceindex.DAYS} يوم</small>'
+             f'<b>{_pct(adv["change"]) if adv else "لسه بنجمع"}</b>'
+             f'<i>{basis}</i></div></div>')
+    advice = (f'<div class="advice"><b>اشتري ولا استنى؟</b>{e(adv["text"])}</div>' if adv else
+              '<div class="advice"><b>اشتري ولا استنى؟</b>لسه بنسجل تاريخ الأسعار هنا، ومش هنقولك رأي من غير ما '
+              'يكون عندنا أرقام كفاية. تقدر تتابع سعر أي منتج ونقولك لما ينزل.</div>')
+    rows = "".join(
+        f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money(i["price"])}</td>'
+        f'<td>{e(i["store"])}{_stores_note(i)}</td>'
+        f'<td class="n">{_pct(i["change"])}</td></tr>' for i in g["items"])
+    table = ('<h2>المنتجات من الأرخص</h2><table class="itable"><thead><tr><th>المنتج</th><th>أرخص سعر</th><th>فين</th>'
+             f'<th>آخر {priceindex.DAYS} يوم</th></tr></thead><tbody>{rows}</tbody></table>')
+    more = ""
+    if g["facet"] is None:
+        sizes = priceindex.children(index, g["section"], "size")
+        brands = priceindex.children(index, g["section"], "brand")
+        more = ((f'<h2>حسب المقاس</h2>{_index_links(sizes)}' if sizes else "")
+                + (f'<h2>حسب الماركة</h2>{_index_links(brands)}' if brands else ""))
+    else:
+        sibs = [s for s in priceindex.children(index, g["section"], g["facet"]) if s["path"] != path]
+        title = "مقاسات تانية" if g["facet"] == "size" else "ماركات تانية"
+        more = ((f'<h2>{title}</h2>{_index_links(sibs)}' if sibs else "")
+                + (f'<h2>كل ال{e(sec["label"])}</h2>{_index_links([sec])}' if sec else ""))
+    note = ('<p class="when">كل سعر هنا ظهر في صفحة المتجر في آخر ساعات (بنراجعها كل ساعتين). المتوسط محسوب من أرخص سعر '
+            f'لكل منتج، والتغيير من تاريخ السعر اللي بنسجله لكل منتج من {priceindex.DAYS} يوم. الأسعار بتتغير، فبص على '
+            'السعر في صفحة المتجر قبل ما تطلب.</p>')
+    crumbs = ('<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/prices">مؤشر الأسعار</a> › '
+              + (f'<a href="/prices/{e(sec["path"])}">{e(sec["label"])}</a> › ' if g["facet"] and sec else "")
+              + f'<span>{e(label)}</span></nav>')
+    search = f'/?q={e(quote_plus(label))}'
+    body = (crumbs + tiles + advice + table + more + note
+            + f'<a class="cta" href="{search}">دوّر على {e(label)} في كل المتاجر دلوقتي ←</a>')
+    crumb_ld = [("مؤشر الأسعار", "/prices")] + ([(sec["label"], f"/prices/{sec['path']}")] if g["facet"] and sec else []) \
+        + [(label, f"/prices/{path}")]
+    ld = [{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+              {"@type": "ListItem", "position": n + 1, "name": nm, "item": site + u} for n, (nm, u) in enumerate(crumb_ld)]},
+          {"@context": "https://schema.org", "@type": "ItemList", "name": f"أسعار {label} في مصر",
+           "numberOfItems": g["count"], "itemListOrder": "https://schema.org/ItemListOrderAscending",
+           "itemListElement": [
+               {"@type": "ListItem", "position": n + 1, "url": f"{site}/p/{i['slug']}",
+                "item": {"@type": "Product", "name": i["name"], "url": f"{site}/p/{i['slug']}",
+                         **({"brand": {"@type": "Brand", "name": i["brand"]}} if i["brand"] else {}),
+                         **({"image": i["image"]} if i["image"] else {}),
+                         "offers": {"@type": "AggregateOffer", "priceCurrency": "EGP", "lowPrice": i["price"],
+                                    "highPrice": i["high"], "offerCount": i["offers"]}}}
+               for n, i in enumerate(g["items"])]}]
+    head = (INDEX_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
+            + "</script>")
+    trend = (f"، والأسعار {'طالعة' if adv['change'] >= priceindex.FLAT else 'نازلة' if adv['change'] <= -priceindex.FLAT else 'ثابتة'}"
+             f" في آخر {adv['days']} يوم" if adv else "")
+    desc = (f"أسعار {label} في مصر النهارده: {g['count']} منتج من {_money(g['low'])} لحد {_money(g['high'])}، متوسط "
+            f"{_money(g['avg'])}{trend}. أسعار اتأكدنا منها في صفحات المتاجر.")
+    lead = (f"{g['count']} منتج اتأكدنا من سعرهم في صفحة المتجر. أرخصهم {e(cheap['name'])} بـ {_money(cheap['price'])} "
+            f"في {e(cheap['store'])}.")
+    return (_shell(f"prices/{path}", site, head)
+            .replace("{TITLE}", e(f"أسعار {label} في مصر النهارده | ScoutMM")).replace("{DESC}", e(desc))
+            .replace("{H1}", e(f"أسعار {label} في مصر")).replace("{LEAD}", lead).replace("{BODY}", body))
 
 
 @app.get("/p/{slug}")
@@ -2380,11 +2561,14 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     page = await pages.refresh(page)  # checked over an hour ago: its store pages are opened again first
     urls = [o["url"] for o in pages.fresh_offers(page)]
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
-    return Response(await asyncio.to_thread(_product_html, page, _site(request), hist or {}), media_type="text/html; charset=utf-8",
+    index = _PRICE_INDEX.get("index") or {}  # (the last one made: linking needs no fresh one)
+    links = priceindex.for_product(index, page)
+    return Response(await asyncio.to_thread(_product_html, page, _site(request), hist or {}, links),
+                    media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
-def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
+def _product_html(page: dict, site: str, hist: dict | None = None, index_links: list[dict] | None = None) -> str:
     from html import escape as e
     from urllib.parse import quote
     name, offers = page["name"], pages.fresh_offers(page)
@@ -2416,8 +2600,12 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
             f'🔔 <span>تابع السعر</span></button></div>{chart}</li>')
     search = f'/?q={quote(name)}'
     cat = pages.category_name(page["category"])
+    sec_link = next((g for g in index_links or [] if g["facet"] is None), None)
     crumbs = (f'<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/p">الأسعار</a> › '
-              f'<span>{e(cat)}</span></nav>')
+              + (f'<a href="/prices/{e(sec_link["path"])}">{e(cat)}</a>' if sec_link else f'<span>{e(cat)}</span>')
+              + '</nav>')
+    more = "".join(f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}</span>'
+                   f'<b>{g["count"]} منتج</b></a></li>' for g in index_links or [])
     if offers:
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
@@ -2447,8 +2635,9 @@ def _product_html(page: dict, site: str, hist: dict | None = None) -> str:
                 f'المتجر. ارجع كمان شوية أو <a href="{e(search)}">دوّر عليه دلوقتي في كل المتاجر</a>.</p>')
         head = '<meta name="robots" content="noindex">'  # listed again once a check confirms an offer
         desc = f"سعر {name} في مصر في أمازون وجوميا ونون وغيرهم."
-    body = (crumbs + body +
-            f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
+    body = (crumbs + body
+            + (f'<h2>قارن بأسعار السوق</h2><ul class="plist">{more}</ul>' if more else "")
+            + f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
     return (_shell(f"p/{page['slug']}", site, head)
             .replace("{TITLE}", e(f"سعر {name} في مصر النهارده | ScoutMM"))
             .replace("{DESC}", e(desc)).replace("{H1}", e(f"سعر {name} في مصر")).replace("{LEAD}", lead)
@@ -2496,7 +2685,7 @@ var b=i.parentNode;if(b)i.insertAdjacentHTML('afterend','<span class="ph" aria-h
 function picOk(i){if(i.naturalWidth&&i.naturalWidth<16&&i.naturalHeight<16)picFail(i)}</script>"""
 
 
-def _products_html(rows: list[dict], site: str) -> str:
+def _products_html(rows: list[dict], site: str, index: dict | None = None) -> str:
     """The product pages as a shop shelf: picture, cheapest checked price, in how many stores, by section, with a
     search box and section chips; each card opens the product's page (every store's price and its history)."""
     from html import escape as e
@@ -2530,6 +2719,11 @@ def _products_html(rows: list[dict], site: str) -> str:
         f'<section class="psec" data-cat="{e(c)}"><h2>{e(pages.category_name(c))}<small>{len(by[c])} منتج</small></h2>'
         f'<div class="pgrid">{"".join(x[2] for x in sorted(by[c], key=lambda x: (x[0], x[1])))}</div></section>'
         for c in cats)
+    index_strip = ""
+    if index:
+        index_strip = ('<h2>مؤشر الأسعار: متوسط السوق ورايح على فين</h2><ul class="plist">' + "".join(
+            f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}</span>'
+            f'<b>متوسط {_money(g["avg"])}</b></a></li>' for g in priceindex.sections(index)) + '</ul>')
     if not sections:
         body = '<p class="empty">لسه بنجهز صفحات المنتجات. <a href="/">دوّر على اللي انت عايزه</a>.</p>'
     else:
@@ -2543,7 +2737,7 @@ def _products_html(rows: list[dict], site: str) -> str:
                  + '<div class="more"><label>رتّب<select id="psort"><option value="">الأكتر في المتاجر</option>'
                  '<option value="low">الأرخص الأول</option><option value="high">الأغلى الأول</option></select></label>'
                  '</div></div>')
-        body = (tools + sections +
+        body = (tools + index_strip + sections +
                 '<div class="empty" id="pnone" hidden>مفيش منتج بالاسم ده هنا. '
                 '<a id="pask" href="/">دوّر عليه في كل المتاجر</a>.</div>'
                 '<p class="when">فتحنا صفحة كل متجر وقرينا السعر منها. دوس على أي منتج تشوف سعره في كل متجر، '
