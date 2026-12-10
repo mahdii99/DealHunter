@@ -29,6 +29,7 @@ from urllib.parse import urlparse
 import httpx
 
 from . import db, fetchers, llm, market, trust
+from .query import BRANDS, is_accessory, kinds_in
 from .extract import extract_products
 from .models import Product
 from .stores.amazon import parse_amazon_cards
@@ -429,10 +430,88 @@ def _words(attrs: dict) -> str:
     return " ".join(seen)[:1000]
 
 
+# What a product of the big stores' own sections is, read from its section and title with no LLM: the sections a
+# budget search reads (agent.budget_shelf, agent._index_offers, pages.KINDS). The LLM may not get to a title for days
+# (live 2026-12-10: its answers read no title in a week of runs, so Jumia's 240 laptops had no kind, and with Amazon
+# answering 503 "لابتوب تحت 20 ألف" found 0-1 laptops). KIND_WORDS kind, then the English and Arabic kind saved.
+# Only sections whose titles start with the brand and the model line ("Lenovo IdeaPad 1 15AMN7 Laptop ..."): a TV's or
+# a washer's title puts its size first and its model code last, which only the LLM reads well.
+SECTION_KINDS = {"phones": ("phone", "smartphone", "موبايل"), "laptops": ("laptop", "laptop", "لابتوب"),
+                 "tablets": ("tablet", "tablet", "تابلت")}
+GUESS_MAX = 5000  # titles guessed per run (a database read and string work, no LLM)
+# words that end a product line in a title: what comes after them is the specs, not the name
+_LINE_END = {"intel", "amd", "core", "ryzen", "celeron", "pentium", "snapdragon", "mediatek", "windows", "win", "with",
+             "laptop", "notebook", "smartphone", "mobile", "phone", "tv", "smart", "ram", "ssd", "hdd", "dual", "sim",
+             "4g", "5g", "lte", "fhd", "uhd", "hd", "led", "oled", "qled", "android", "for", "and", "&", "+", "by",
+             "inch", "inches", "black", "white", "silver", "grey", "gray", "blue", "green", "gold", "red", "-"}
+_SPEC_TOKEN = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|inch|in|\"|hz|mah|mp|w|kg|l|ft|cm|mm|g)$|\d+(?:\.\d+)?\"$", re.I)
+_STORAGE = re.compile(r"\b(\d{2,4})\s*(gb|tb)\b(?!\s*(?:of\s*)?(?:ram|ddr|lpddr|memory))", re.I)
+
+
+def guess_attrs(title: str, category: str) -> dict | None:
+    """What the title of a product from a store's own section surely is (brand, line, kind, size), with no LLM; None
+    when it doesn't say clearly: another kind, an accessory, no known brand, or no model line. The LLM's reading
+    replaces this when it comes."""
+    kinds = SECTION_KINDS.get(category)
+    if not kinds or not title:
+        return None
+    key, kind, kind_ar = kinds
+    named = kinds_in(title)
+    # the section's kind named in the title (a monitor or a bag on a laptops page isn't a laptop); phones' titles
+    # rarely say "phone", so a phones page's titles that name no other kind but give the storage count too
+    if key not in named and not (category in ("phones", "tablets") and not named and _STORAGE.search(title)):
+        return None
+    if is_accessory(title):
+        return None
+    words = re.findall(r"[A-Za-z0-9][\w.+\"\-/]*|[|,()\[\]–]", title)
+    lower = [w.lower() for w in words]
+    at = next((i for i, w in enumerate(lower[:3]) if w in BRANDS), None)
+    if at is None:
+        return None
+    brand = "apple" if lower[at] == "iphone" else lower[at]
+    start = at if lower[at] == "iphone" else at + 1
+    line: list[str] = []
+    for w in words[start:]:
+        lw = w.lower().strip("-/")
+        if not lw or lw in _LINE_END or w in "|,()[]–" or _SPEC_TOKEN.fullmatch(lw) or line and lw in BRANDS:
+            break
+        line.append(w.strip("-/"))
+        if len(line) == 4:
+            break
+    if not line or not (len(line) > 1 or any(ch.isdigit() for ch in line[0])):
+        return None  # a bare series word ("Galaxy", "IdeaPad") isn't one product
+    size = None
+    sizes = [(int(n) * (1024 if u.lower() == "tb" else 1), f"{n}{u.upper()}") for n, u in _STORAGE.findall(title)]
+    sizes = [x for x in sizes if x[0] >= 32]  # (storage: the RAM is 4-24 GB)
+    size = max(sizes)[1] if sizes else None
+    model = next((w for w in line if re.search(r"\d", w) and re.search(r"[A-Za-z]", w) and len(w) >= 4), None)
+    attrs = {"brand": brand.upper() if len(brand) <= 3 else brand.title(), "line": " ".join(line), "kind": kind,
+             "kind_ar": kind_ar, "specs": [], "accessory": False, "guessed": True}
+    if model:
+        attrs["model"] = model
+    if size:
+        attrs["size"] = size
+    return attrs
+
+
+def guess_unread(mk: str, limit: int = GUESS_MAX) -> int:
+    """The big stores' products the LLM hasn't read yet get what their section and title surely say, so searches
+    and product pages find them by kind, brand and line now (the LLM's reading still comes and replaces it)."""
+    rows = db.catalog_unread(mk, tuple(SECTION_KINDS), limit)
+    items = [(r["url"], json.dumps(a, ensure_ascii=False), _words(a))
+             for r in rows if (a := guess_attrs(r["title"], r["category"]))]
+    if items:
+        db.save_guessed(items)
+    log.info("catalog: %d of %d unread titles guessed with no LLM", len(items), len(rows))
+    return len(items)
+
+
 async def understand(limit: int = UNDERSTAND_MAX) -> dict:
     """The LLM reads the titles of new index products (light models first, at quiet times: a cron job) and saves
     brand, line, model, kind (English and Arabic), size and specs, so a search can find a product by any of them."""
     mk = market.current().code
+    # first, with no LLM: what the big stores' own sections and the titles surely say (kept until the LLM reads them)
+    guessed = await asyncio.to_thread(guess_unread, mk)
     todo = await asyncio.to_thread(db.catalog_to_understand, mk, limit)
     done, failed = 0, 0
     for start in range(0, len(todo), UNDERSTAND_BATCH):
@@ -446,22 +525,59 @@ async def understand(limit: int = UNDERSTAND_MAX) -> dict:
             failed += len(part)
             break
         rows = []
-        for a in got.get("items") or []:
-            i = a.get("i") if isinstance(a, dict) else None
-            if not isinstance(i, int) or not 0 <= i < len(part):
+        answers = [a for a in _answer_list(got) if isinstance(a, dict)]
+        shift = _numbering(answers, len(part))
+        for a in answers:
+            i = _item_number(a)
+            i = None if i is None else i - shift
+            if i is None or not 0 <= i < len(part):
                 continue
             attrs = {k: a.get(k) for k in ("brand", "line", "model", "kind", "kind_ar", "size")
                      if isinstance(a.get(k), str) and a.get(k).strip()}
             attrs["specs"] = [s for s in a.get("specs") or [] if isinstance(s, str)][:5]
             attrs["accessory"] = a.get("accessory") is True
             rows.append((part[i]["url"], json.dumps(attrs, ensure_ascii=False), _words(attrs)))
-        missed = len(part) - len(rows)
+        read = len(rows)
         got_urls = {u for u, _, _ in rows}
-        if len(rows) * 2 >= len(part):
+        if read * 2 >= len(part):
             # a title the LLM skipped in an answer that read the others isn't asked again and again (it is still
             # found by its own words); a cut-off answer leaves the rest for the next run
             rows += [(r["url"], "{}", "") for r in part if r["url"] not in got_urls]
+        elif not read:
+            log.warning("catalog: an answer read no title (items: %s)", str(answers[:2])[:300])
         await asyncio.to_thread(db.save_understood, rows)
-        done += len(rows) - missed
-        failed += missed
-    return {"understood": done, "not_understood": failed, "asked": len(todo)}
+        done += read
+        failed += len(part) - read
+    return {"understood": done, "not_understood": failed, "asked": len(todo), "guessed": guessed}
+
+
+def _answer_list(got) -> list:
+    """The answer's list of titles: under "items", or the one list a model put under another name."""
+    if isinstance(got, list):
+        return got
+    if not isinstance(got, dict):
+        return []
+    if isinstance(got.get("items"), list):
+        return got["items"]
+    return next((v for v in got.values() if isinstance(v, list) and v and isinstance(v[0], dict)), [])
+
+
+def _item_number(a: dict) -> int | None:
+    """An answer's title number, however the model wrote it: 3, "3", "3.", 3.0, or under "id" / "index"."""
+    for key in ("i", "id", "index", "n"):
+        v = a.get(key)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, int):
+            return v
+        if isinstance(v, float) and v.is_integer():
+            return int(v)
+        if isinstance(v, str) and (m := re.fullmatch(r"\s*#?(\d+)\.?\s*", v)):
+            return int(m.group(1))
+    return None
+
+
+def _numbering(answers: list[dict], n: int) -> int:
+    """1 when the model counted the titles from 1 (no 0 and one numbered n, past the last of 0..n-1), else 0."""
+    got = {_item_number(a) for a in answers} - {None}
+    return 1 if got and 0 not in got and n in got and all(1 <= i <= n for i in got) else 0

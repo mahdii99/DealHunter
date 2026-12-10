@@ -685,8 +685,26 @@ def catalog_to_understand(market: str, limit: int) -> list[dict]:
 def save_understood(items: list[tuple[str, str, str]]) -> None:
     """(url, attrs JSON, keywords) for products the LLM read the title of."""
     now = time.time()
-    _db.run_many("UPDATE catalog SET attrs = ?, keywords = ?, norm_at = ? WHERE url = ?",
-                 [(attrs[:2000], words[:1000], now, url) for url, attrs, words in items])
+    # a title the LLM skipped ("{}") keeps what was read of it with no LLM (catalog.guess_attrs)
+    _db.run_many("UPDATE catalog SET attrs = CASE WHEN ? = '{}' AND attrs <> '' THEN attrs ELSE ? END, "
+                 "keywords = CASE WHEN ? = '{}' AND attrs <> '' THEN keywords ELSE ? END, norm_at = ? WHERE url = ?",
+                 [(attrs[:2000], attrs[:2000], attrs[:2000], words[:1000], now, url) for url, attrs, words in items])
+
+
+def catalog_unread(market: str, categories: tuple[str, ...], limit: int) -> list[dict]:
+    """The big stores' products in these sections that nothing has read yet (no LLM reading, no guess), newest first."""
+    if not categories:
+        return []
+    return _rows(f"SELECT url, title, category FROM catalog WHERE market = ? AND norm_at IS NULL AND attrs = '' "
+                 f"AND category IN ({', '.join('?' * len(categories))}) ORDER BY seen_at DESC LIMIT ?",
+                 (market, *categories, limit), "url title category")
+
+
+def save_guessed(items: list[tuple[str, str, str]]) -> None:
+    """(url, attrs JSON, keywords) read with no LLM: saved while the LLM hasn't read the title (norm_at stays NULL, so
+    it still does, and its reading replaces this)."""
+    _db.run_many("UPDATE catalog SET attrs = ?, keywords = ? WHERE url = ? AND norm_at IS NULL",
+                 [(attrs[:2000], words[:1000], url) for url, attrs, words in items])
 
 
 PICTURE_DAYS = 14        # a picture no list used for this long is removed
