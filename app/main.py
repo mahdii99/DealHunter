@@ -831,6 +831,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     d["web_searches"] = websearch.usage()  # this turn's web searches per service (the live check prints them)
     d["llm_pages"] = agent.llm_pages()  # (the live check shows which store pages still needed an LLM read)
     d["server"] = server_state()  # the live check prints it: a restart (memory, health check) shows as a small uptime
+    d["work_cpu"] = agent.work_cpu()  # worker-thread CPU by function (the live check prints it)
     d["timeline"] = agent.timeline()  # when each step ended and the CPU used by then (the live check prints it)
     if user:
         await asyncio.to_thread(_personalize, d, user)

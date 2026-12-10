@@ -89,6 +89,7 @@ def report(text: str, got: dict) -> str:
                  f"{k} {v.get('wall')}|{v.get('cpu')}" + (f"|box {v['box_cpu']}" if "box_cpu" in v else "")
                  + (f"|frozen {v['frozen']}" if "frozen" in v else "")
                  for k, v in sorted((d.get("timeline") or {}).items(), key=lambda kv: kv[1].get("wall", 0))) or "-"),
+             "  thread CPU (s, calls): " + (", ".join(f"{k} {v[0]}/{v[1]}" for k, v in (d.get("work_cpu") or {}).items()) or "-"),
              "  server: " + (", ".join(f"{k} {v}" for k, v in (d.get("server") or {}).items()) or "-"),
              "  web searches: " + (", ".join(f"{k} {v}" for k, v in (d.get("web_searches") or {}).items()) or "-"),
              f"  store errors: {d.get('store_errors') or '-'}",
