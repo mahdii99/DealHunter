@@ -2820,3 +2820,37 @@ def test_big_prompt_not_hedged_to_a_token_limited_model(monkeypatch):
     asked.clear()
     asyncio.run(llm.ask_json("small", step="judge"))
     assert len(asked) == 2  # a small call is still hedged
+
+
+def test_overloaded_model_asked_again_in_seconds(monkeypatch):
+    monkeypatch.setattr(llm, "_COOLDOWN", {})
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+    llm._rest("gemini-flash-lite-latest", httpx.Response(503, json={"error": {"message": "The model is overloaded."}}))
+    assert llm._COOLDOWN["gemini-flash-lite-latest"] - time.time() <= llm.OVERLOAD_SECONDS
+    assert llm.hard_wait("gemini-flash-lite-latest") == 0  # never "busy" for the shopper
+    llm._rest("glm-4.7-flash", httpx.Response(429, json={"error": {"code": "1305", "message": "temporarily overloaded"}}))
+    assert llm.hard_wait("glm-4.7-flash") == 0
+    llm._rest("openai/gpt-oss-120b", httpx.Response(429, text="Rate limit reached ... try again in 20s"))
+    assert llm.hard_wait("openai/gpt-oss-120b") > 10  # a real per-minute limit still rests
+
+
+def test_plan_retries_an_overloaded_model_within_its_time(monkeypatch):
+    monkeypatch.setattr(llm, "_COOLDOWN", {})
+    monkeypatch.setattr(llm, "_SOFT", set())
+    monkeypatch.setattr(llm, "PERSIST", False)
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+    monkeypatch.setattr(llm, "OVERLOAD_SECONDS", 0.2)
+    calls = []
+
+    async def flaky(client, model, prompt, on_text=None):
+        calls.append(model)
+        if len(calls) == 1:
+            return httpx.Response(503, json={"error": {"message": "overloaded"}})
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
+
+    async def attempts(client):
+        return [("nvidia", "meta/llama-3.3-70b-instruct", flaky)]
+    monkeypatch.setattr(llm, "_attempts", attempts)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    assert asyncio.run(llm.ask_json("plan", step="plan", budget=5)) == {"ok": 1}
+    assert len(calls) == 2

@@ -802,6 +802,20 @@ def _note_minute_left(model: str, r: httpx.Response) -> None:
         _SOFT.discard(model)
 
 
+OVERLOAD_SECONDS = 4  # a provider's "overloaded / try again" (503, Z.ai's 1305): it usually answers on the next try
+
+
+def _overloaded(r: httpx.Response | None) -> bool:
+    """The provider had no room for this one request (Gemini/Gemma 503 "model is overloaded", Z.ai 429 code 1305
+    "temporarily overloaded"): not a limit of ours. Resting such a model a whole minute made every Google model rest
+    at once when Google was busy, and the shopper got "every model is busy" with most of the day's quota left (live
+    2026-12-10, a sneakers request answered by the quick answer)."""
+    if r is None or r.status_code not in (429, 503):
+        return False
+    body = r.text[:600].lower()
+    return r.status_code == 503 or "overloaded" in body or '"1305"' in body
+
+
 def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> None:
     """Skip a model for a while: until tomorrow if its daily quota is gone, else a few minutes (or as long as the
     provider says, when it says). slow=True: it timed out with its full time; each time in a row it rests twice
@@ -822,8 +836,11 @@ def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> No
                             else _daily_quota_reset(utc_midnight=model.startswith("@cf/")) if daily or refused
                             else time.time() + min(BUSY_SECONDS, hint + 0.5) if hint is not None
                             else time.time() + (BUSY_SECONDS if busy else COOLDOWN_SECONDS))
-    if r is None:  # timed out or failed oddly: it can still answer, so it never counts as "busy" for the shopper
-        _SOFT.add(model)
+    overloaded = _overloaded(r) and not daily and hint is None
+    if overloaded:  # the provider's servers were full for this one request: asked again in a few seconds
+        _COOLDOWN[model] = time.time() + OVERLOAD_SECONDS
+    if r is None or overloaded:  # timed out, failed oddly or "overloaded": it can still answer, so it never counts
+        _SOFT.add(model)         # as "busy" for the shopper
     else:
         _SOFT.discard(model)
     if busy and not daily:
