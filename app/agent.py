@@ -1647,7 +1647,7 @@ def _by_model(url: str, html: str, title: str) -> Product | None:
     """The followed product's page read by the learned price reader (app/pricemodel.py), no LLM call: only when the
     page names this product, the model is sure of its price and the part of the page around it has its buy button
     (or says sold out)."""
-    if "<" not in html[:2000] or not (got := pricemodel.read(html, url)):
+    if "<" not in html[:2000] or not pricemodel.store_trusted(url) or not (got := pricemodel.read(html, url)):
         return None
     price, _, stock = got
     name = extract_mod.page_title(html) or ""

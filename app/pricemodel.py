@@ -22,7 +22,9 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from . import cards
 
-MIN_SURE = 0.95     # the best candidate's chance needed to read the page without the LLM
+MIN_SURE = 0.95     # the best candidate's chance needed to read the page without the LLM (the weights file's own
+                    # "_min_sure" wins: each training picks the lowest level at which it was almost never wrong)
+TRUST_AFTER = 2     # a store's pages are read by the model only after it read this many of them right in a row
 MARGIN = 0.4        # ... and how far above the best candidate showing another number
 MAX_CANDIDATES = 80
 WEIGHTS_FILE = os.path.join(os.path.dirname(__file__), "price_model.json")
@@ -232,7 +234,7 @@ def read(html: str, url: str) -> tuple[float, float, bool | None] | None:
     scored = sorted(((score(f, w), v, chain) for v, f, chain in cands), key=lambda x: -x[0])
     best_p, best_v, chain = scored[0]
     other = max((p for p, v, _ in scored[1:] if abs(v - best_v) >= 1), default=0.0)
-    if best_p < MIN_SURE or best_p - other < MARGIN:
+    if best_p < w.get("_min_sure", MIN_SURE) or best_p - other < MARGIN:
         return None
     site = urlparse(url).netloc.lower().removeprefix("www.")
     stock = None
@@ -244,11 +246,49 @@ def read(html: str, url: str) -> tuple[float, float, bool | None] | None:
     return best_v, best_p, stock
 
 
+def _store_key(url: str) -> str:
+    from . import trust
+    return "model:" + trust.domain(url)
+
+
+def store_trusted(url: str) -> bool:
+    """The model read this store's pages right TRUST_AFTER times in a row (checked against pages whose price was known
+    another way) and hasn't been wrong on it since: only then does it read the store's pages alone. A store where it
+    was wrong waits until it is right again that many times (it learns the store at the next trainings)."""
+    from . import db
+    try:
+        row = db.get_recipe(_store_key(url))
+    except Exception:  # the database is down: the LLM reads the page
+        return False
+    return bool(row) and row["ok"] >= TRUST_AFTER and not row["fails"]
+
+
+def _check_store(url: str, html: str, price: float) -> None:
+    """A page whose price is known: would the model, if sure, have read it right? That's how each store earns (or
+    loses) the model's use, page by page, with no LLM call."""
+    from . import db
+    if (got := read(html, url)) is None:
+        return  # not sure here: nothing learned about the store
+    right = abs(got[0] - price) < 1
+    key = _store_key(url)
+    if db.get_recipe(key) is None:
+        db.save_recipe(key, json.dumps({"kind": "model"}))  # (starts at 1 right)
+        if not right:
+            db.recipe_result(key, False)
+    else:
+        db.recipe_result(key, right)
+
+
 def remember(url: str, html: str, price: float, how: str) -> None:
-    """A page whose main price is known becomes a training example (when that price is one of its candidates)."""
+    """A page whose main price is known becomes a training example (when that price is one of its candidates), and a
+    check of the model on its store."""
     from . import db, trust
     if "<" not in html[:2000]:
         return
+    try:
+        _check_store(url, html, price)
+    except Exception:  # (learning never breaks a search)
+        pass
     try:
         cands = candidates(html, url)
         if not any(abs(v - price) < 1 for v, _ in cands):

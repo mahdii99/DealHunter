@@ -1,11 +1,11 @@
-# Retrains the learned price reader (app/pricemodel.py) every week on the pages the site learned from (the saved
+# Retrains the learned price reader (app/pricemodel.py) twice a week on the pages the site learned from (the saved
 # pages' facts in scripts/price_training_base.json + the examples collected live, table price_examples), and commits
-# the new weights to main only when, tested on stores it never saw, it was sure and wrong on no page.
+# the new weights to main only when, tested on stores it never saw, it was almost never wrong at some sureness level.
 # Uses the DATABASE_URL secret (the same database as the site). Run it by hand too: Actions -> train price model.
 name: train price model
 on:
   schedule:
-    - cron: "30 3 * * 5"  # Fridays 03:30 UTC
+    - cron: "30 3 * * 1,4"  # Mondays and Thursdays 03:30 UTC: it keeps learning from the pages read since
   workflow_dispatch:
 permissions:
   contents: write
