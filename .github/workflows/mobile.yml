@@ -36,6 +36,18 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      # Gradle's own download of the NDK came back corrupt on two main builds ("Error reading Zip content"):
+      # install the version Flutter asks for beforehand, retrying a bad download
+      - name: Android NDK
+        run: |
+          NDK=$(grep -o 'val ndkVersion: String = "[^"]*"' "$(dirname "$(which flutter)")/../packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt" | cut -d'"' -f2)
+          echo "NDK $NDK"
+          for i in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" > /dev/null && \
+              [ -f "$ANDROID_HOME/ndk/$NDK/source.properties" ] && break
+            rm -rf "$ANDROID_HOME/ndk/$NDK"; sleep 10
+          done
+          [ -f "$ANDROID_HOME/ndk/$NDK/source.properties" ]
       - run: flutter analyze
       - run: flutter test
       - name: Upload key (only when its secrets are set)
