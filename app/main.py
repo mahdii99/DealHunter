@@ -198,7 +198,8 @@ async def sitemap(request: Request):
     """The site's pages, and every product page with an offer checked recently (app/pages.py)."""
     from time import gmtime, strftime
     site = _site(request)
-    urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/coupons", "/p", "/privacy", "/terms"))
+    urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/coupons", "/p", "/about", "/contact",
+                                                                     "/privacy", "/terms"))
     listed = await _db(pages.listed, default=[]) or []
     for p in listed:
         urls += (f"<url><loc>{site}/p/{p['slug']}</loc>"
@@ -228,6 +229,18 @@ def site_verification(name: str):
 def privacy():
     """Privacy policy: Google requires its link before sign-in can be opened to everyone."""
     return FileResponse(ROOT / "static" / "privacy.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/about")
+def about():
+    """Who runs the site and how it works: affiliate networks look for it before they accept a site."""
+    return FileResponse(ROOT / "static" / "about.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/contact")
+def contact():
+    """A contact form that goes to the feedback box (/api/feedback, shown on /admin): no personal email published."""
+    return FileResponse(ROOT / "static" / "contact.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/terms")
@@ -2976,8 +2989,10 @@ def _coupons_html(rows: list[dict], site: str) -> str:
 
 
 def _shell(page: str, site: str, head: str = "") -> str:
-    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if k == page else ""}>{t}</a>'
-                   for k, t in (("deals", "🔥 العروض"), ("p", "📱 الأسعار"), ("coupons", "🏷️ أكواد الخصم")))
+    # the price index is a tab too: every page of the site links it, so search engines find and index it
+    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
+                   for k, t in (("deals", "🔥 العروض"), ("p", "📱 الأسعار"), ("prices", "📊 مؤشر الأسعار"),
+                                ("coupons", "🏷️ أكواد الخصم")))
     return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
             .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
@@ -3000,7 +3015,7 @@ DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><m
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "IBM Plex Sans Arabic",system-ui,Tahoma,sans-serif}
 main{max-width:1080px;margin:0 auto;padding:16px 16px 48px}header{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;margin-bottom:6px}
 header>a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:8px;font-weight:700}
-nav.tabs{display:flex;gap:6px;margin-inline-start:auto}nav.tabs a{padding:6px 14px;border-radius:999px;text-decoration:none;color:var(--text);border:1px solid var(--border);background:var(--card);font-weight:600;font-size:14px}
+nav.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:auto}nav.tabs a{padding:6px 14px;border-radius:999px;text-decoration:none;color:var(--text);border:1px solid var(--border);background:var(--card);font-weight:600;font-size:14px}
 nav.tabs a[aria-current]{background:var(--accent);color:var(--on);border-color:var(--accent)}
 h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12px}.when{font-size:13px}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}.chips button{flex:none;height:34px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--text);font:inherit;font-size:14px;cursor:pointer}
@@ -3021,6 +3036,7 @@ h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12
 .go{text-align:center;background:var(--accent);color:var(--on);padding:8px;border-radius:10px;text-decoration:none;font-weight:600}.src{font-size:12px;color:var(--muted)}
 .empty{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}a{color:var(--accent)}[hidden]{display:none!important}
 .cta{display:inline-block;margin:16px 0 0;color:var(--accent);font-weight:600}
+.sf{display:flex;flex-wrap:wrap;gap:6px 18px;border-top:1px solid var(--border);margin-top:28px;padding-top:14px;font-size:13px}.sf a{color:var(--muted)}
 .crumbs{font-size:13px;color:var(--muted);margin:0 0 10px}.crumbs a{color:var(--muted)}
 .offers{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .offer{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px;flex-wrap:wrap}
@@ -3076,6 +3092,7 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 <h1>{H1}</h1><p class="lead">{LEAD}</p>
 {BODY}
 <a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
+<footer class="sf"><a href="/about">عن ScoutMM</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a></footer>
 </main><script>
 document.querySelectorAll('[data-ts]').forEach(function(el){var d=new Date(el.dataset.ts*1000);
 el.textContent='الساعة '+d.toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+' يوم '+d.toLocaleDateString('ar-EG',{weekday:'long'});});
@@ -3191,7 +3208,7 @@ site for shoppers in Egypt. Once or twice a day it reads a few public category p
 example the mobile phones category) to know their current prices, and it sends shoppers to the store's own page to
 buy.</p><ul><li>It obeys robots.txt.</li><li>It opens one page at a time per store, with a pause between pages (a
 few dozen pages per store per day).</li><li>It never signs in, never adds to cart and never reads personal data.</li>
-</ul><p>To ask us to slow down or stop, write to us through the feedback box on <a href="/">the site</a>.</p>"""
+</ul><p>To ask us to slow down or stop, write to us on our <a href="/contact">contact page</a>.</p>"""
 
 
 def _page_title(html: str) -> str:
