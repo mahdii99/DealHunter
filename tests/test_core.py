@@ -3148,3 +3148,16 @@ def test_a_small_shops_branded_item_far_under_the_big_stores_is_a_likely_copy():
     assert copy.suspect and not copy.best_deal and "أصلي" in copy.note
     assert not fair.suspect and not plain.suspect
     assert [p.store for p in agent._show_order([copy, fair])] == ["shoes.com", "mrkotchy.com"]
+
+
+def test_a_shop_once_far_under_the_big_stores_has_its_branded_items_marked_later():
+    """Live 2026-12-10: after its Air Max 97 at 720, the same shop's "Nike Air Force 1 High" at 360 had no big-store
+    price to compare with in that search: the shop is remembered, its branded items are marked as maybe not genuine."""
+    from app.models import Product as P
+    pool = [P("Amazon.eg", "Nike Air Max 97 Running Shoes", 6500, "https://www.amazon.eg/dp/a"),
+            P("Amazon.eg", "Nike Air Max 97 Sneakers", 7200, "https://www.amazon.eg/dp/b")]
+    agent._flag_copies([P("copyshoes", "Air Max 97 Nike", 720, "https://copyshoes.com/p/1")], pool)
+    later = P("copyshoes", "كوتشي نايك اير فورس | Nike Air Force 1 High", 360, "https://copyshoes.com/p/2")
+    other = P("othershop", "Nike Air Force 1 High", 360, "https://othershop.com/p/2")
+    agent._flag_copies([later, other], [])
+    assert later.suspect and "المتجر ده" in later.note and not other.suspect
