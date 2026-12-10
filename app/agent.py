@@ -12,7 +12,7 @@ Fallbacks: no search key -> the built-in direct stores (app.stores); no LLM key 
 import asyncio
 from collections import OrderedDict
 import copy
-from dataclasses import fields
+from dataclasses import fields, replace as _replace
 import contextvars
 import hashlib
 import json
@@ -29,7 +29,7 @@ import httpx
 
 from . import buybox, pricemodel
 from . import cards as cards_mod
-from . import catalog, coupons, db, fetchers, llm, market, noon_index, recipes, trust, websearch
+from . import catalog, coupons, db, fetchers, llm, market, noon_index, optionlearn, recipes, trust, websearch
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
@@ -1391,6 +1391,33 @@ def _read_outcome(data: dict, wanted: str) -> str:
     return f"{price}, offered {word.get(opt.get('offered'), '?')}, available {word.get(opt.get('available'), '?')}"
 
 
+def _choice_state(wanted: str, choices: str) -> str:
+    """The shopper's option in the page's own choice menu (the list after "CHOICES ON THE PAGE: "): "on" (listed),
+    "off" (listed and greyed out), "absent" (the menu doesn't list it, or lists it more than once), "none" (no menu)."""
+    if not choices:
+        return "none"
+    items = [x.strip() for x in choices.split(" | ") if x.strip()]
+    labels = [(x.removesuffix(" (unavailable)"), not x.endswith(" (unavailable)"), None) for x in items]
+    hit = _option_hit(wanted, labels)
+    return "absent" if hit is None else "on" if hit[1] else "off"
+
+
+def _free_price(url: str, html: str, title: str) -> Product | None:
+    """The page's main price read the ways that need no LLM call (its text copy's one clear price, its buy box, the
+    store's trusted recipe, the learned price reader), for a page whose size/color the store's learned habits settle
+    (app/optionlearn.py). None when none of them is sure: the LLM reads the page."""
+    if "<" not in html[:2000]:
+        return _by_text(url, html, title)
+    if got := _by_buybox(url, html, title):
+        return got
+    if got := recipes.read(url, html):
+        price, stock = got
+        if shows(_shown_numbers(html), price):
+            return Product(store=trust.store_name(url), title=title or url, price=float(price), url=url,
+                           trusted=trust.is_known(url), in_stock=stock)
+    return _by_model(url, html, title)
+
+
 def _main_price_text(url: str, html: str, title: str, wanted: str) -> tuple[str, list]:
     """The top of the page as text for a main-price read, and the store's own stock data per option."""
     words = [w for w in re.split(r"\W+", title) if len(w) > 2]
@@ -1422,7 +1449,7 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
         return got
     if (not wanted or _size_option_shown(wanted, title, html)) and (got := _by_buybox(url, html, title)):
         _count_read(False)
-        return got if not wanted else got.model_copy(update={"option": wanted, "option_ok": got.in_stock})
+        return got if not wanted else _replace(got, **{"option": wanted, "option_ok": got.in_stock})
     if not wanted and (by_recipe := await asyncio.to_thread(recipes.read, url, html)):
         price, stock = by_recipe  # the store's learned recipe read this page: no LLM call
         if shows(_shown_numbers(html), price):
@@ -1432,10 +1459,26 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
     if variants and wanted and (got := _by_variant(url, html, title, wanted, variants)):
         _count_read(False)
         return got
-    if wanted and "<" in html[:2000] and _choice_off(wanted, text.rpartition("\nCHOICES ON THE PAGE: ")[2]):
+    page = "<" in html[:2000]
+    choices = text.rpartition("\nCHOICES ON THE PAGE: ")[2] if "\nCHOICES ON THE PAGE: " in text else ""
+    state = _choice_state(wanted, choices) if wanted else "none"
+    if wanted and page and _choice_off(wanted, choices):
         _count_read(False)  # the page greys out the shopper's size/color: not offered now
         return Product(store=trust.store_name(url), title=title or url, price=0.0, url=url, trusted=trust.is_known(url),
                        in_stock=None, option=wanted, option_ok=False)
+    if wanted and not variants and state in ("on", "none"):
+        # what this store's pages say about a size, learned from the LLM's reads of them (app/optionlearn.py): its
+        # menu greys out sold-out sizes (a listed size is in stock), or its pages never say (the LLM's answer would be
+        # "check the size" too). The price is then read the free way; when none is sure, the LLM reads the page.
+        how = ("marks" if page and state == "on" and await asyncio.to_thread(optionlearn.trusted, "marks", url, page)
+               else "silent" if await asyncio.to_thread(optionlearn.trusted, "silent", url, page) else None)
+        if how and (got := await asyncio.to_thread(_free_price, url, html, title)) is not None:
+            await asyncio.to_thread(optionlearn.used, how, url, page)
+            _count_read(False, f"{trust.domain(url)} check (option): the store's "
+                        + ("size menu" if how == "marks" else "pages never say the size") + ", learned")
+            if got.in_stock is False:
+                return _replace(got, **{"option": wanted, "option_ok": None})
+            return _replace(got, **{"option": wanted, "option_ok": True if how == "marks" else None})
     model_said = None
     if not wanted and (got := await asyncio.to_thread(_by_model, url, html, title)):
         if not _model_spot_check():
@@ -1461,6 +1504,10 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
         _count_read(True, f"{label} -> {_read_outcome(data, wanted)}")
         if reuse:
             _keep_read(prompt, data)
+        if wanted and not variants and data.get("same_product") is True:  # the store learns how its pages show sizes
+            opt = data.get("option") if isinstance(data.get("option"), dict) else {}
+            await asyncio.to_thread(optionlearn.after_llm_read, url, page, state, "(unavailable)" in choices,
+                                    opt.get("offered"), opt.get("available"))
     if data.get("same_product") is not True:
         return None
     stock = data.get("in_stock")
