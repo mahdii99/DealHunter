@@ -3120,3 +3120,15 @@ def test_background_cpu_work_waits_while_a_shopper_searches(monkeypatch):
     asyncio.run(main())
     assert order == ["shopper", "job"]
     assert agent.cpu_clock()["other"] >= 0
+
+
+def test_page_numbers_and_buy_box_read_once_per_page_same_answers():
+    """A page's shown numbers, buy box and variants are worked out once per page text: asking again gives the same
+    answer, and Arabic digits still count."""
+    from app import agent, buybox, cards
+    page = ('<html><body><h1>Sony Headphones WH-1000XM5 Black</h1><div class="box"><span class="old-price">٩٬٩٩٩ جنيه</span>'
+            '<span class="price">٨٬٥٠٠ جنيه</span><button>أضف إلى السلة</button></div></body></html>')
+    first = agent._shown_numbers(page)
+    assert 8500 in first and agent._shown_numbers(page) == first
+    assert cards.latin_digits("٨٬٥٠٠") == "8,500" and cards.latin_digits("8,500 EGP") == "8,500 EGP"
+    assert buybox.read(page, "https://shop.example.com/p/1") == buybox.read(page, "https://shop.example.com/p/1")

@@ -423,7 +423,22 @@ def _variant_label(v: dict) -> str:
     return " / ".join(p.strip() for p in parts if p.strip())[:40]
 
 
+_VARIANTS_KEPT: dict[tuple[int, int], list] = {}
+
+
 def variant_stock(html: str) -> list[tuple[str, bool, float | None]]:
+    """See _variant_stock. A page asked this by several steps of a search is read once (walking Amazon's page data
+    cost 0.05-0.1 s of the free server's CPU each time)."""
+    key = (len(html), hash(html))
+    if (got := _VARIANTS_KEPT.get(key)) is None:
+        got = _variant_stock(html)
+        if len(_VARIANTS_KEPT) > 48:
+            _VARIANTS_KEPT.clear()
+        _VARIANTS_KEPT[key] = got
+    return list(got)
+
+
+def _variant_stock(html: str) -> list[tuple[str, bool, float | None]]:
     """The product's variants (sizes, colors...) with their stock, from the page's own data: WooCommerce's
     data-product_variations, Shopify's variants, any list of variant objects that carry a stock flag.
     A size menu often lists every size while only this data says which ones are sold out.
