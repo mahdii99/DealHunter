@@ -140,6 +140,24 @@ def test_a_hedge_never_spends_a_small_daily_quota(_models):
     assert "gemini-flash-latest" not in used  # the 20-a-day model waits for a real failure, not a slow answer
 
 
+def test_a_hedge_goes_to_another_provider_than_the_slow_one(_models, monkeypatch):
+    # live 2026-12-10 at night: a judge hedged from one slow Gemini flash-lite to the next, all out of time, while
+    # other providers were never asked; a slow model is mostly its provider being overloaded
+    used, slow = _models
+    lites = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest", "gemini-3.1-flash-lite"]
+    lists = {"groq": ["llama-3.3-70b-versatile"], "gemini": lites}
+
+    async def fake_list(client, provider):
+        return lists.get(provider, [])
+    monkeypatch.setattr(llm, "_list_models", fake_list)
+    assert not any(llm.scarce("gemini", m) for m in lites)
+    slow.update({m: 3 for m in lites})
+    t = time.monotonic()
+    got = asyncio.run(llm.ask_json("x", prefer="strong", timeout=5, budget=10))
+    assert got == {"ok": "llama-3.3-70b-versatile"} and time.monotonic() - t < 1.5
+    assert used[0] in lites and used[1] == "llama-3.3-70b-versatile"
+
+
 def test_a_small_quota_model_still_answers_when_the_others_fail(_models, monkeypatch):
     used, _ = _models
 

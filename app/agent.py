@@ -3423,8 +3423,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 info["failed"] = True
             # the request's own words in English (no model): the offers with most of them or the model's number,
             # and always the brand and size the shopper wrote
-            eng = english_words(raw)
-            guess = [p for p in _fitting(fresh, eng) if _matches_request(p, eng)] if eng else []
+            eng = _fallback_words(raw, plan)
+            guess =[p for p in _fitting(fresh, eng) if _matches_request(p, eng)] if eng else []
             # (a set's kinds and the products the planner picked for a need name what fits, often in the titles'
             # own English: live 2026-12-02 suit accessories searched in Arabic, judged by no model, showed nothing)
             named = set_kinds(plan) + [re.sub(r"\([^)]*\)", "", x) for x in plan.get("suggested_products") or []]
@@ -3444,6 +3444,19 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         # those offers stay, marked to check, never as the best deal
         picks = _named_product_offers(pool, plan, raw)
     return pool, picks, summary, typical, follow_ups
+
+
+def _fallback_words(raw: str, plan: dict) -> str:
+    """The words offers must have when no model could judge them: the shopper's own words in English without their
+    budget (live 2026-12-10: "لابتوب للمذاكرة تحت 20 ألف" kept "20" as a model number, so every laptop was "another
+    model" and 1 of 32 offers was shown), and when those name no kind of product, the kind the planner understood
+    ("حاجة أنضف بيها السجاد" -> "carpet cleaner"): the model already understood the request, only judging failed."""
+    eng = english_words(_without_budget(raw))
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    kind = english_words(str(want.get("kind") or "")) if not kinds_in(eng) else ""
+    if kind and kinds_in(kind):  # a kind our rules know (else its words would only be one more thing to match)
+        eng = f"{eng} {' '.join(sorted(kinds_in(kind)))}".strip()
+    return eng
 
 
 def _index(v) -> int | None:
@@ -4125,8 +4138,45 @@ def _over_budget_shelf(plan: dict, raw: str, maxp: float) -> list[Product]:
 
 
 def _shelf_note(n: int, minp, maxp) -> str:
-    return (f"ضفتلك {n} من صفحات الأسعار بتاعتنا في ميزانيتك ({_budget_text(minp, maxp)})، وسعر كل واحد اتشيّك من "
+    where = f" في ميزانيتك ({_budget_text(minp, maxp)})" if minp or maxp else ""
+    return (f"ضفتلك {n} من صفحات الأسعار بتاعتنا{where}، وسعر كل واحد اتشيّك من "
             "صفحة المتجر في آخر كام ساعة (مكتوب على كل كارت إمتى).")
+
+
+def pages_matching(eng: str, minp=None, maxp=None) -> list[Product]:
+    """Our price pages (/p) for what the shopper wrote (english_words, no budget), with no model: the section of
+    its kind, each page's cheapest offer checked on its store page in the last few hours whose title passes the word
+    checks (brand, kind, model, size...). One whose title doesn't say the size asked for comes after the others,
+    marked to check the size. For the quick answer when every model is busy: a store's page that doesn't open right
+    now (Amazon at night, live 2026-12-10: 4 of 6 Toshiba fridges) still has its price checked a few hours ago,
+    which the card says."""
+    from . import pages  # (pages imports this module)
+    kinds = kinds_in(eng)
+    section = next((c for c, rx in pages._KIND_RE.items() if any(rx.search(k) for k in kinds)), None)
+    # no kind word ("سامسونج A56 256 جيجا"): a model number the titles must have names the product in any section
+    model = any(re.search(r"[a-z]", w) and re.search(r"\d", w) and not re.fullmatch(r"\d+(gb|tb|inch|kg|hp|mah|w|ml)", w)
+                for w in eng.split())
+    if not section and not model:
+        return []
+    exact, unsure = [], []
+    for page in pages.distinct([r for r in _db_safe(pages.listed) or [] if not section or r.get("category") == section]):
+        offers = sorted((o for o in pages.fresh_offers(page) if isinstance(o.get("price"), (int, float))
+                         and (maxp is None or o["price"] <= maxp) and (minp is None or o["price"] >= minp)),
+                        key=lambda o: o["price"])
+        for o in offers:
+            title = o.get("title") or page.get("name") or ""
+            why = why_not(title, eng)
+            if why not in (None, "size?"):
+                continue
+            p = Product(store=o["store"], title=title, price=o["price"], url=o["url"], image=o.get("image") or None,
+                        old_price=o.get("old_price"), checked_at=o.get("checked_at"), verified=True, in_stock=True,
+                        trusted=True, trust_score=100, trust_signals=["متجر مشهور"])
+            p.discount_pct = _discount(p)
+            (exact if why is None else unsure).append(p)
+            break
+    exact.sort(key=_paid)
+    unsure.sort(key=_paid)
+    return exact + [_mark_unsure_size(p) for p in unsure]
 
 
 async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, maxp, codes: list[str],
@@ -5590,6 +5640,17 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         on_pages = [p for p in await asyncio.to_thread(budget_shelf, {"product": want, "need_based": True}, raw, lo,
                                                        hi) if p.url not in have_urls][:SHELF_MAX - len(shown)]
         shown = _keep_budget(shown + on_pages, lo, hi)[0]
+    if len(shown) < MIN_RESULTS and eng:
+        # still thin (no budget, or the budget's pages gave few): our price pages of the very thing they wrote,
+        # checked on their store pages in the last few hours, so a store page that doesn't open now (Amazon at night)
+        # or a model missing from today's price list doesn't leave the answer with one or two offers
+        have_urls = {p.url for p in shown}
+        more = [p for p in await asyncio.to_thread(pages_matching, eng, lo, hi) if p.url not in have_urls]
+        more = more[:max(0, SHELF_MAX - len(on_pages))][:max(0, OUTAGE_MAX - len(shown))]
+        for p in more:
+            p.unconfirmed = True  # no model compared them to the request either: "check the model"
+        on_pages += more
+        shown += more
     # how many offers each step kept, for the live check: where a request with no model ends with too few
     funnel = {"understood": eng, "price_list": len(shelf), "store_search": len(found), "store_fitting": len(fitting),
               "matched": len(picks), "checked": len(shown), "sold_out": gone, "budget": [lo, hi],

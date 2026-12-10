@@ -1314,8 +1314,13 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             if queue and not idle:
                 # a hedge's tokens count even when its answer is thrown away: a big prompt (a plan, a judge) is never
                 # sent twice to a model whose free tokens a day are few (Groq: 200K, ~30 such calls)
-                plenty = next((x for x in queue if not scarce(x[0], x[1])
-                               and not (need > HEDGE_TOKENS and daily_tokens(x[0], x[1]))), None)
+                ok = [x for x in queue if not scarce(x[0], x[1]) and not (need > HEDGE_TOKENS and daily_tokens(x[0], x[1]))]
+                # a hedge goes to another provider than the ones still answering: a slow model is mostly its provider
+                # being overloaded, and its other models hang the same way (live 2026-12-10 at night: a judge asked
+                # three Gemini flash-lite models one after the other, all out of time, while Z.ai and NVIDIA were
+                # never reached, and the shopper got offers sorted by price only)
+                running_providers = {a[0] for a in attempts if any(a[1] == m for m, _ in running.values())}
+                plenty = next((x for x in ok if x[0] not in running_providers), ok[0] if ok else None)
                 if plenty is None:
                     return None
                 if plenty is not queue[0]:
