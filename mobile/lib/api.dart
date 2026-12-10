@@ -1,0 +1,229 @@
+// Talks to the same server as the website (app/main.py): no separate backend for the app.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// The site's address. Build with --dart-define=API_BASE=https://scoutmm.com once the domain is bought.
+const String apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https://dealhunter-opk9.onrender.com');
+
+const _cookieName = 'dh_session';
+const _userAgent = 'ScoutMM-App/1.0';
+
+class ApiError implements Exception {
+  ApiError(this.status, [this.message = '']);
+  final int status;
+  final String message;
+
+  /// What the shopper reads: the server's own Arabic message when it sends one, otherwise a plain one.
+  String get friendly {
+    if (message.isNotEmpty && RegExp(r'[؀-ۿ]').hasMatch(message)) return message;
+    if (status == 429) return 'وصلت لحد البحث النهارده، جرّب تاني بكره أو سجّل دخولك عشان تاخد بحث أكتر.';
+    if (status == 401) return 'محتاج تسجّل دخولك الأول.';
+    if (status == 0) return 'مفيش اتصال بالنت، اتأكد من النت وجرّب تاني.';
+    return 'حصلت مشكلة عندنا، جرّب تاني بعد شوية.';
+  }
+
+  @override
+  String toString() => 'ApiError($status, $message)';
+}
+
+/// One line of /api/chat/stream (NDJSON): status, reply, partial, done, update or error.
+class StreamEvent {
+  StreamEvent(this.type, this.text, this.data, this.status);
+  final String type;
+  final String? text;
+  final Map<String, dynamic>? data;
+  final int? status;
+
+  static StreamEvent? parse(String line) {
+    line = line.trim();
+    if (line.isEmpty) return null;
+    try {
+      final m = jsonDecode(line);
+      if (m is! Map<String, dynamic>) return null;
+      final d = m['data'];
+      return StreamEvent(m['type']?.toString() ?? '', m['text']?.toString(), d is Map<String, dynamic> ? d : null,
+          m['status'] is int ? m['status'] as int : null);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+String newId() {
+  final r = Random.secure();
+  return List.generate(12, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+}
+
+/// Links and pictures go through our own server, like on the site: /go counts the click and adds the affiliate
+/// code, /img serves a copy of the store's picture.
+String goUrl(String url, {int? rank, String q = ''}) {
+  final params = {'u': url, 'src': 'app', if (rank != null) 'rank': '$rank', if (q.isNotEmpty) 'q': q};
+  return Uri.parse('$apiBase/go').replace(queryParameters: params).toString();
+}
+
+String imgUrl(String url) => Uri.parse('$apiBase/img').replace(queryParameters: {'u': url}).toString();
+
+class Api {
+  Api._();
+  static final Api instance = Api._();
+
+  final http.Client _client = http.Client();
+  String? _session;
+
+  Future<void> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    _session = prefs.getString(_cookieName);
+  }
+
+  bool get hasSession => _session != null;
+
+  Map<String, String> _headers({bool json = false}) => {
+        'User-Agent': _userAgent,
+        'Accept': 'application/json',
+        if (json) 'Content-Type': 'application/json',
+        if (_session != null) 'Cookie': '$_cookieName=$_session',
+      };
+
+  Future<void> _keepSession(http.BaseResponse r) async {
+    final raw = r.headers['set-cookie'];
+    if (raw == null) return;
+    final m = RegExp('$_cookieName=([^;,\\s]*)').firstMatch(raw);
+    if (m == null) return;
+    final prefs = await SharedPreferences.getInstance();
+    final v = m.group(1)!;
+    if (v.isEmpty || v == '""') {
+      _session = null;
+      await prefs.remove(_cookieName);
+    } else {
+      _session = v;
+      await prefs.setString(_cookieName, v);
+    }
+  }
+
+  Future<void> clearSession() async {
+    _session = null;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_cookieName);
+  }
+
+  Future<dynamic> _send(String method, String path, {Object? body}) async {
+    final req = http.Request(method, Uri.parse('$apiBase$path'));
+    req.headers.addAll(_headers(json: body != null));
+    if (body != null) req.body = jsonEncode(body);
+    http.Response r;
+    try {
+      // the free server sleeps after 15 idle minutes and takes up to a minute to wake
+      r = await http.Response.fromStream(await _client.send(req).timeout(const Duration(seconds: 90)));
+    } on TimeoutException {
+      throw ApiError(0);
+    } catch (_) {
+      throw ApiError(0);
+    }
+    await _keepSession(r);
+    final text = utf8.decode(r.bodyBytes);
+    if (r.statusCode >= 400) {
+      var msg = '';
+      try {
+        final d = jsonDecode(text);
+        if (d is Map && d['detail'] is String) msg = d['detail'] as String;
+      } catch (_) {}
+      if (r.statusCode == 401) await clearSession();
+      throw ApiError(r.statusCode, msg);
+    }
+    return text.isEmpty ? null : jsonDecode(text);
+  }
+
+  Future<Map<String, dynamic>> get(String path) async => (await _send('GET', path)) as Map<String, dynamic>;
+  Future<dynamic> post(String path, [Object? body]) => _send('POST', path, body: body ?? {});
+  Future<dynamic> put(String path, Object body) => _send('PUT', path, body: body);
+  Future<dynamic> patch(String path, Object body) => _send('PATCH', path, body: body);
+  Future<dynamic> delete(String path) => _send('DELETE', path);
+
+  /// A chat turn, as /api/chat/stream sends it: one event per line until "done" (and "update" when the first answer
+  /// was the checked offers so far, with the search still going on).
+  Stream<StreamEvent> chatStream(Map<String, dynamic> turn) => _ndjson('/api/chat/stream', turn);
+
+  /// "دوّر في متاجر أكتر" under an answer with few offers: status lines, then "done" with the new offers.
+  Stream<StreamEvent> moreStores(String request) => _ndjson('/api/more/stream', {'request': request});
+
+  Stream<StreamEvent> _ndjson(String path, Map<String, dynamic> turn) async* {
+    final req = http.Request('POST', Uri.parse('$apiBase$path'));
+    req.headers.addAll(_headers(json: true));
+    req.body = jsonEncode(turn);
+    http.StreamedResponse r;
+    try {
+      r = await _client.send(req).timeout(const Duration(seconds: 90));
+    } catch (_) {
+      yield StreamEvent('error', null, null, 0);
+      return;
+    }
+    await _keepSession(r);
+    if (r.statusCode >= 400) {
+      final text = await r.stream.bytesToString();
+      var msg = '';
+      try {
+        final d = jsonDecode(text);
+        if (d is Map && d['detail'] is String) msg = d['detail'] as String;
+      } catch (_) {}
+      yield StreamEvent('error', msg, null, r.statusCode);
+      return;
+    }
+    try {
+      final lines = r.stream.transform(utf8.decoder).transform(const LineSplitter());
+      await for (final line in lines.timeout(const Duration(minutes: 4))) {
+        final e = StreamEvent.parse(line);
+        if (e != null) yield e;
+      }
+    } catch (_) {
+      yield StreamEvent('error', null, null, 0);
+    }
+  }
+
+  // --- accounts (Google sign-in makes the same session cookie as on the site) ---
+  Future<Map<String, dynamic>> config() => get('/api/config');
+  Future<Map<String, dynamic>> me() => get('/api/me');
+  Future<Map<String, dynamic>> signIn(String idToken) async =>
+      (await post('/api/auth/google', {'credential': idToken})) as Map<String, dynamic>;
+  Future<void> signOut() async {
+    try {
+      await post('/api/auth/logout');
+    } catch (_) {}
+    await clearSession();
+  }
+
+  Future<List<dynamic>> watches() async => (await get('/api/watches'))['watches'] as List<dynamic>? ?? [];
+  Future<void> follow(Map<String, dynamic> offer) => post('/api/watches', {
+        'url': offer['url'],
+        'title': (offer['title'] ?? '').toString(),
+        'store': (offer['store'] ?? '').toString(),
+        'image': (offer['image'] ?? '').toString(),
+        'price': offer['price'],
+        'option': (offer['option'] ?? '').toString(),
+      });
+  Future<void> unfollow(int id) => delete('/api/watches/$id');
+
+  Future<Map<String, dynamic>> notifications() => get('/api/notifications');
+  Future<void> notificationsSeen() => post('/api/notifications/seen');
+
+  Future<List<dynamic>> chats() async => (await get('/api/chats'))['chats'] as List<dynamic>? ?? [];
+  Future<Map<String, dynamic>> chat(String id) => get('/api/chats/$id');
+  Future<void> saveChat(String id, String title, Map<String, dynamic> data) =>
+      put('/api/chats/$id', {'title': title, 'data': data});
+  Future<void> deleteChat(String id) => delete('/api/chats/$id');
+
+  // --- pages that need no account ---
+  Future<Map<String, dynamic>> deals() => get('/api/deals');
+  Future<List<dynamic>> coupons() async => (await get('/api/coupons'))['coupons'] as List<dynamic>? ?? [];
+  /// Request ideas from what's trending now (the server makes them twice a day); [] = keep the built-in ones.
+  Future<List<String>> suggestions() async {
+    final d = await _send('GET', '/api/suggestions');
+    if (d is Map && d['ar'] is List && (d['ar'] as List).length >= 3) {
+      return (d['ar'] as List).map((e) => e.toString()).toList();
+    }
+    return [];
+  }
+}

@@ -76,6 +76,9 @@ def test_deals_page_and_cron(monkeypatch):
     page = c.get("/deals").text
     assert "Galaxy A56" in page and "23,000 ج.م" in page and "أقل سعر شفناه" in page and "data-ts=" in page
     assert "/deals" in c.get("/sitemap.xml").text
+    # the phone app reads the same list: each deal says if we measured it and its section's Arabic name
+    api = c.get("/api/deals").json()["deals"]
+    assert api[0]["proven"] is True and api[0]["category_name"] == deals.category_name("phones")
 
 
 def test_many_candidates_are_checked_a_batch_at_a_time(monkeypatch):
