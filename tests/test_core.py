@@ -3023,3 +3023,20 @@ def test_a_page_reader_out_of_credits_is_skipped_until_it_renews(monkeypatch):
     assert a == {} and "firecrawl" not in names and "scrapingant" in names
     assert list(b) == ["https://s.example/3"]
     assert asked.count("api.firecrawl.dev") <= 2
+
+
+def test_a_no_name_offer_is_no_match_when_the_shopper_named_brands():
+    """Adidas / Puma / Nike asked: a Latin title naming none of them (nor a line the search's own titles tie to a
+    brand, like "Galaxy" for Samsung) isn't a match; Arabic titles and the brand's own shop are left to the judge."""
+    from app.models import Product
+    plan = {"product": {"brand": "Adidas / Puma / Nike", "kind": "sneakers"}}
+    titles = ["PUMA unisex Caven 2.0", "Nike Air Max 90", "Men's Casual Chunky Sole Sneakers"]
+    lines = agent._brand_lines(plan, titles)
+    miss = lambda t, u="https://www.amazon.eg/dp/x": agent._misses_named_brand(Product("A", t, 100, u), plan, lines)
+    assert miss("Men's Casual Chunky Sole Sneakers")
+    assert not miss("PUMA unisex Caven 2.0") and not miss("Air Force 1 '07") and not miss("كوتشي بوما رجالي")
+    assert not miss("Runfalcon 3.0 Shoes", "https://www.adidas.com.eg/runfalcon")
+    samsung = {"product": {"brand": "Samsung"}}
+    seen = agent._brand_lines(samsung, ["Samsung Galaxy S24 Ultra"])
+    assert not agent._misses_named_brand(Product("A", "Galaxy S24", 1, "https://b.com/x"), samsung, seen)
+    assert not agent._misses_named_brand(Product("A", "anything", 1, "https://b.com/x"), {"product": {}}, set())

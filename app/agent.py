@@ -2666,6 +2666,41 @@ def _brand(title: str) -> str:
         (b for b, names in BRAND_ALIASES.items() if b in BRANDS and any(_fold(n) in _fold(title) for n in names)), "")
 
 
+def _named_brands(plan: dict) -> list[str]:
+    want = (plan or {}).get("product") or {}
+    return [w for w in re.findall(r"[a-z][a-z0-9'&-]{2,}", _fold(str(want.get("brand") or "")))
+            if w not in ("and", "or", "the", "any", "brand", "brands")]
+
+
+def _brand_lines(plan: dict, titles: list[str]) -> set[str]:
+    """The brands' product lines, learned from this search's own titles: the word after the brand ("Samsung Galaxy",
+    "Apple iPhone", "Nike Air"), so a title that names only the line ("Galaxy S24") still counts as the brand."""
+    lines = set()
+    for b in _named_brands(plan):
+        for t in titles:
+            lines |= {w for w in re.findall(rf"\b{re.escape(b)}\s+([a-z]{{3,}})", _fold(t or "")) if not w.isdigit()}
+    return lines - {"men", "women", "mens", "womens", "unisex", "kids", "boys", "girls", "original", "new", "for",
+                    "with", "the", "and", "shoes", "sneakers", "phone", "smart"}
+
+
+def _misses_named_brand(p: Product, plan: dict, lines: set[str] | None = None) -> bool:
+    """The shopper named the brand(s) (the planner's product brand, e.g. "Adidas / Puma / Nike") and this offer's
+    title, all in Latin letters, names none of them, nor the model the planner named, nor is it the brand's own
+    shop: a no-name item (live 2026-12-10: a 499 "Men's Casual Chunky Sole Sneakers" for Adidas/Puma/Nike size 46,
+    let through by a busy small judge). Arabic titles are left to the judge (brands spelled in Arabic)."""
+    want = (plan or {}).get("product") or {}
+    brands = _named_brands(plan)
+    title = p.title or ""
+    if not brands or re.search(r"[\u0600-\u06ff]", title) or not re.search(r"[a-zA-Z]{3}", title):
+        return False
+    words = set(re.findall(r"[a-z0-9]+", _fold(title))) | set(re.findall(r"[a-z0-9]+", _fold(trust.domain(p.url))))
+    folded = _fold(title + " " + trust.domain(p.url)).replace(" ", "")
+    named = [w for w in re.findall(r"[a-z0-9]+", _fold(str(want.get("model") or ""))) if len(w) >= 3]
+    return not any(b.replace("-", "").replace("'", "") in folded or b in words for b in brands) \
+        and not any(w in words for w in named) and not (words & (lines or set())) \
+        and not (_brands_in(title) & set(brands))
+
+
 def _brands_in(text: str) -> set[str]:
     """Every brand (query.BRANDS) a text names, in English or Arabic ("جي بي ال", "انكر"), as whole words."""
     words = set(re.findall(r"[a-z0-9]+", _fold(text)))
@@ -3312,10 +3347,14 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                                                  if isinstance(a, dict) and a.get("same_kind") is True]
                                                 if alternatives else None) or []
             now, fits, ranked_before = time.time(), {}, len(picks)
+            lines = _brand_lines(plan, [q.title for q in fresh] + [q.title for q in known or []])
             for place, m in enumerate(chosen):
                 i = _index(m.get("id") if isinstance(m, dict) else m)
                 if i is not None and 0 <= i < len(fresh):
                     p = fresh[i]
+                    if not alternatives and _misses_named_brand(p, plan, lines):
+                        log.info("agent: %s at %s names none of the brands asked for: not a match", p.title[:60], p.store)
+                        continue
                     if fit_first and not alternatives:  # the judge's order: best fit for this shopper first
                         p.fit_rank = ranked_before + place
                         # a set's kinds take turns on the list; a need's kinds stay together, in the judge's order
