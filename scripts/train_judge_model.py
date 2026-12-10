@@ -45,9 +45,9 @@ def main():
         rows = json.load(open(sys.argv[sys.argv.index("--from") + 1], encoding="utf-8"))
     elif "--db" in sys.argv:
         from app import db
+        rows = db.judge_examples()  # (the first query connects: only then does it know whether Postgres answered)
         if os.getenv("DATABASE_URL") and not db._db.pg:
-            sys.exit("can't reach DATABASE_URL")
-        rows = db.judge_examples()
+            sys.exit("can't reach DATABASE_URL: not training on the local file")
     else:
         sys.exit("give --db or --from <file>")
     if "--save-examples" in sys.argv:
