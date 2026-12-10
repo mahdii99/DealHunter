@@ -7,7 +7,8 @@ facts only, no page content), so the weekly run (.github/workflows/train-price-m
 --save-base rewrites that file from the folder's pages.
 --db also takes the examples the agent collected live (table price_examples: every page whose price an LLM read or a
 clear read knew, from every store it opened; needs DATABASE_URL). That's how the reader learns new stores.
---only-if-safe writes the new weights only when it was sure and wrong on no page of a store it hadn't seen.
+--only-if-safe writes the new weights only when some sureness level kept it almost never wrong (MAX_WRONG_SHARE) on
+stores it hadn't seen; that level is saved with the weights ("_min_sure") and the reader uses it.
 
 A page's known price comes from its own product data (JSON-LD / og:price), or from labels.json ({file name: price},
 prices read by the LLM or by clear reads). Every candidate showing that number is a positive example, the rest are
@@ -85,6 +86,10 @@ def collected():
             yield row["url"], float(row["price"]), cands
 
 
+LEVELS = (0.8, 0.9, 0.95, 0.97, 0.98, 0.99)  # sureness levels tried, lowest first
+MAX_WRONG_SHARE = 0.03  # of the pages it is sure of on stores it never saw, at most this share may be wrong
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     folder = args[0] if args else None
@@ -120,13 +125,16 @@ def main():
 
     def fit(rows):
         X, y = xy(rows)
-        m = LogisticRegression(C=1.0, max_iter=2000, class_weight="balanced")
+        try:  # (scikit-learn 1.10 renamed C to alpha = 1/C)
+            m = LogisticRegression(alpha=1.0, max_iter=2000, class_weight="balanced")
+        except TypeError:
+            m = LogisticRegression(C=1.0, max_iter=2000, class_weight="balanced")
         m.fit(X, y)
         return {"bias": float(m.intercept_[0]), **{k: float(c) for k, c in zip(keys, m.coef_[0])}}
 
     folds = 5
     right = sure = wrong = 0
-    sweep = {t: [0, 0] for t in (0.8, 0.9, 0.95, 0.97, 0.99)}
+    sweep = {t: [0, 0] for t in LEVELS}
     for k in range(folds):
         fold = lambda r: zlib.crc32(_store(r).encode()) % folds  # noqa: E731  (the same split on every run)
         train = [r for r in data if fold(r) != k]
@@ -150,11 +158,16 @@ def main():
     n = len(data)
     print(f"unseen stores: top pick right {right}/{n}; sure {sure}/{n}; sure and wrong {wrong}")
     print("  sure at each threshold (pages, wrong):", sweep)
-    if "--only-if-safe" in sys.argv and wrong:
+    # the level of sureness it reads alone at: the lowest at which it was almost never wrong on stores it hadn't seen
+    # (a store it reads is also checked page by page against known prices first: pricemodel.store_trusted)
+    level = next((t for t in LEVELS if sweep[t][0] and sweep[t][1] <= MAX_WRONG_SHARE * sweep[t][0]), None)
+    if "--only-if-safe" in sys.argv and level is None:
         # A safe "no" is the check doing its job, not a failed run: exit 0 so GitHub sends no failure email.
-        print("sure and wrong on unseen stores: keeping the current weights")
+        print("wrong too often on unseen stores at every level: keeping the current weights")
         sys.exit(0)
+    print(f"reads alone at {level}: {sweep[level][0]} pages sure, {sweep[level][1]} wrong" if level else "no safe level")
     w = fit(data)
+    w["_min_sure"] = level or 0.999
     with open(pricemodel.WEIGHTS_FILE, "w", encoding="utf-8") as f:
         json.dump({k: round(v, 4) for k, v in w.items()}, f, indent=0, sort_keys=True)
     print("wrote", pricemodel.WEIGHTS_FILE)

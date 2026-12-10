@@ -208,6 +208,7 @@ def test_the_learned_reader_is_used_only_when_the_page_agrees(monkeypatch):
     html = page('<p class="price">16,499 EGP</p><button>Add to cart</button>')
     title = "Sharp Washing Machine 8 Kg Inverter"
     monkeypatch.setattr(pricemodel, "read", lambda h, u: (16499.0, 0.99, True))
+    monkeypatch.setattr(pricemodel, "store_trusted", lambda u: True)
     got = agent._by_model(URL, html, title)
     assert (got.price, got.in_stock) == (16499.0, True)
     # another product's page, nothing saying it can be bought, a price the page doesn't show: the LLM reads it
@@ -230,3 +231,39 @@ def test_a_page_whose_price_is_known_becomes_a_training_example(monkeypatch):
     assert 16499.0 in values and 17999.0 in values  # the old price is there too: a negative example
     pricemodel.remember(URL, html, 1234.0, "llm")  # a price the page doesn't show as a price: nothing to learn
     assert len(saved) == 1
+
+
+def test_the_learned_reader_earns_each_store_page_by_page(tmp_path, monkeypatch):
+    """The model reads a store's pages alone only after it read TRUST_AFTER of them right (pages whose price was known
+    another way); one wrong page and it waits until it is right again that many times."""
+    from app import db, llm, pricemodel
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(llm, "STATE_FILE", tmp_path / "llm_state.json")
+    monkeypatch.setattr(db, "save_price_example", lambda *a: None)
+    reads = iter([16499.0, 16499.0, 999.0, 16499.0, 16499.0])
+    monkeypatch.setattr(pricemodel, "read", lambda h, u: (next(reads), 0.99, True))
+    html = page('<p class="price">16,499 EGP</p><button>Add to cart</button>')
+    try:
+        assert not pricemodel.store_trusted(URL)
+        pricemodel.remember(URL, html, 16499.0, "clear")
+        assert not pricemodel.store_trusted(URL)
+        pricemodel.remember(URL, html, 16499.0, "clear")
+        assert pricemodel.store_trusted(URL)
+        pricemodel.remember(URL, html, 16499.0, "llm")  # the model read 999: wrong on this store
+        assert not pricemodel.store_trusted(URL)
+        pricemodel.remember(URL, html, 16499.0, "clear")
+        pricemodel.remember(URL, html, 16499.0, "clear")
+        assert pricemodel.store_trusted(URL)
+    finally:
+        db.close()
+
+
+def test_the_learned_reader_uses_the_sureness_level_its_training_chose(monkeypatch):
+    from app import pricemodel
+    html = page('<p class="price">16,499 EGP</p><button>Add to cart</button>')
+    monkeypatch.setattr(pricemodel, "score", lambda f, w: 0.96 if f.get("first") else 0.1)
+    monkeypatch.setattr(pricemodel, "_load_weights", lambda: {"bias": 0.0, "_min_sure": 0.97})
+    assert pricemodel.read(html, URL) is None
+    monkeypatch.setattr(pricemodel, "_load_weights", lambda: {"bias": 0.0, "_min_sure": 0.95})
+    assert pricemodel.read(html, URL)[0] == 16499.0
