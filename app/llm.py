@@ -302,6 +302,10 @@ DAILY_LIMITS = [
 DAILY_TOKENS = [("groq", "", 200_000)]
 FAILING_AFTER = 3  # failed requests today, with no answer at all, after which /admin says "trying and failing"
 BACKGROUND_SHARE = float(os.getenv("LLM_BACKGROUND_SHARE", "0.4"))  # the rest of each daily quota is kept for shoppers
+# Page reads (a size check reads up to 24 pages a search) may use only this share of a model's day: the rest is kept
+# for planning searches and judging offers, which a shopper's answer can't do without (live 2026-12-10: shoe searches'
+# size checks spent 11-16 Gemini flash-lite requests each while Gemma was overloaded, out of its 500 a day)
+BULK_SHARE = float(os.getenv("LLM_BULK_SHARE", "0.5"))
 PERSIST = True        # save the day's counts in the database (off in tests)
 FLUSH_EVERY = 30      # seconds between saves
 _DAY: dict[tuple[str, str, str], list[int]] = {}    # (day, model, step) -> [calls, tokens], today's (and the db's)
@@ -399,13 +403,14 @@ def scarce(provider: str, model: str) -> bool:
     return (entry := _limit_entry(provider, model)) is not None and entry[2] < SCARCE_DAILY
 
 
-def over_budget(provider: str, model: str, background: bool) -> bool:
+def over_budget(provider: str, model: str, background: bool, bulk: bool = False) -> bool:
     """True when this call should skip the model: its free daily requests are used up, or (background work) the
-    share kept for shoppers is all that's left. What the provider itself said wins over our own count."""
+    share kept for shoppers is all that's left, or (bulk work: reading pages) the share kept for understanding
+    requests and judging offers. What the provider itself said wins over our own count."""
     used, rpd = real_use(provider, model)
     if used is None:
         return True  # the provider said it's used up
-    share = BACKGROUND_SHARE if background else 1.0
+    share = min(BACKGROUND_SHARE if background else 1.0, BULK_SHARE if bulk else 1.0)
     # Groq's free daily TOKENS run out long before its requests (200K a model ~ a dozen searches): background work
     # stops at its share of them too, and nobody asks a model whose tokens are gone (it only answers 429 all day)
     if (tpd := daily_tokens(provider, model)) and tokens_today(model) >= tpd * share - TOKENS_MARGIN:
@@ -1215,7 +1220,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         # a model whose free daily requests are used up (or, for background work, all but the shoppers' share) is
         # not asked: a 429 would only cost time, and background work must leave the rest of the day to shoppers
         every = await _attempts(client)
-        attempts = [a for a in every if not over_budget(a[0], a[1], behind)]
+        attempts = [a for a in every if not over_budget(a[0], a[1], behind, prefer == "bulk")]
         skipped = {a[1]: "daily limit" for a in every if a not in attempts}
         if not attempts:
             _failed(step, "every model", "daily budget used")

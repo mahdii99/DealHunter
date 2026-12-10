@@ -48,6 +48,7 @@ def _no_result_page_check(monkeypatch):
     checks that step itself."""
     from app import agent
     monkeypatch.setattr(agent, "VERIFY_PICKS", False)
+    agent._READ_CACHE.clear()  # a page read in one test is never answered from another test's read
     from app import recipes
     monkeypatch.setattr(recipes, "ENABLED", False)  # tests that check it turn it on
 
