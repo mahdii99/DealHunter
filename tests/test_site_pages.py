@@ -74,3 +74,14 @@ def test_old_training_examples_and_saved_searches_are_deleted(tmp_path, monkeypa
         assert [k for (k,) in db._db.run("SELECT key FROM searches")] == ["EG:new request"]
     finally:
         db.close()
+
+
+def test_privacy_rights_transfers_and_links():
+    c = TestClient(main.app)
+    html = c.get("/privacy").text
+    assert "حقوقك" in html and "151" in html and "بره مصر" in html and "Your rights" in html
+    assert "مشفّرة" not in html and "مش مربوطة بيك" not in html  # a hash is not encryption; request text can be personal
+    for page in ("/privacy", "/terms", "/about", "/contact"):
+        text = c.get(page).text
+        for link in ("/prices", "/about", "/contact", "/privacy", "/terms"):
+            assert f'href="{link}"' in text, (page, link)
