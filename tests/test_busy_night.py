@@ -76,3 +76,25 @@ def test_busy_models_answer_adds_checked_price_pages(monkeypatch):
     assert all(r["unconfirmed"] for r in out["results"])
     assert "صفحات الأسعار" in out["summary"] and "ميزانيتك" not in out["summary"]
     assert out["no_llm_funnel"]["price_pages"] == 3
+
+
+def test_no_judge_reads_a_shoe_size_as_its_size_not_a_model():
+    # live 2026-12-10: "جزمة رياضي رجالي مقاس 41" with no judge kept 1 of 42 shoes ("41" read as a model number)
+    eng = agent._fallback_words("جزمة رياضي رجالي مقاس 41", {})
+    assert eng == "shoes men"
+    shoes = [Product(store="Amazon.eg", title=t, price=1500, url=str(i)) for i, t in enumerate(
+        ["Adidas Mens Runfalcon 3.0 Running Shoes", "Nike Revolution 7 Men Road Running Shoes, Black",
+         "Women Running Shoes Pink"])]
+    assert [p.title for p in agent._fitting(shoes, eng) if agent._matches_request(p, eng)] == [shoes[0].title,
+                                                                                              shoes[1].title]
+    assert agent._fallback_words("موبايل سامسونج A56", {}) == agent.english_words("موبايل سامسونج A56")  # not clothes
+
+
+def test_an_around_budget_with_few_offers_in_its_band_reaches_cheaper_ones():
+    plan = {"budget_kind": "around"}
+    offers = [Product(store="s", title="watch", price=x, url=str(x)) for x in (1200, 900, 800, 700, 300)]
+    assert agent._around_floor(plan, offers, 1050, 1575) == 630 and plan["min_price"] == 630
+    many = [Product(store="s", title="watch", price=x, url=str(x)) for x in (1100, 1200, 1300, 1400, 900)]
+    assert agent._around_floor({"budget_kind": "around"}, many, 1050, 1575) == 1050  # enough in the band
+    assert agent._around_floor({"budget_kind": "under"}, offers, 1050, 1575) == 1050  # only "around"
+    assert agent._around_floor(plan, offers[:1], 1050, 1575) == 1050  # nothing cheaper found

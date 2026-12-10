@@ -2689,6 +2689,29 @@ def settle_budget(plan: dict, said: str, shown_prices: list[float] | None = None
     return lo, hi
 
 
+AROUND_FLOOR = 0.4  # "في حدود 1500" with too few offers in its band: cheaper ones down to 40% of it count too
+
+
+def _around_floor(plan: dict, products: list[Product], minp, maxp):
+    """"Around X" ("في حدود 1500") keeps a band near X (settle_budget). When the band has fewer than MIN_RESULTS of the
+    offers found and cheaper ones exist, the band reaches down to AROUND_FLOOR of X: to a shopper "في حدود" is mostly a
+    cap, and something a bit cheaper beats an empty answer (live 2026-12-10: "هدية لصاحبي في حدود 1500 جنيه بيحب
+    الساعات" judged 4 offers, perfumes and wallets, and answered 0; the watches found cost less than 1,050). The
+    answer's budget line shows the wider band."""
+    if str(plan.get("budget_kind") or "").lower() != "around" or not (minp and maxp):
+        return minp
+    floor = round(maxp * AROUND_FLOOR)
+    if floor >= minp:
+        return minp
+    in_band = sum(1 for p in products if minp <= _paid(p) <= maxp)
+    below = sum(1 for p in products if floor <= _paid(p) < minp)
+    if in_band >= MIN_RESULTS or not below:
+        return minp
+    log.info("agent: only %d offers in the band %s-%s, %d cheaper: band down to %s", in_band, minp, maxp, below, floor)
+    plan["min_price"] = floor
+    return floor
+
+
 def _slug(url: str) -> str:
     """Readable product link path, e.g. '/ar/p/olympic-electric-waterheater-50l-945105411'."""
     path = unquote(urlparse(url).path)
@@ -3595,6 +3618,18 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     return pool, picks, summary, typical, follow_ups
 
 
+def _without_wear_size(eng: str) -> tuple[str, bool]:
+    """Clothes and shoes: "36", "XL", "43" is the size, which no store search title says, not a model number (live
+    2026-12-09: jeans in 36 shown as "other models of the same brand"; 2026-12-10: "جزمة رياضي رجالي مقاس 41" with
+    no judge kept 1 of 42 shoes). Returns (the words without it, whether one was taken out): the size is checked on
+    each offer's page (pick_options) or its card says to check it."""
+    if not (kinds_in(eng) & WEAR_KINDS):
+        return eng, False
+    words = eng.split()
+    kept = [w for w in words if not _ONLY_FOR_WHO.fullmatch(w) or w in WHO_WORDS]
+    return " ".join(kept), len(kept) < len(words)
+
+
 def _fallback_words(raw: str, plan: dict) -> str:
     """The words offers must have when no model could judge them: the shopper's own words in English without their
     budget (live 2026-12-10: "لابتوب للمذاكرة تحت 20 ألف" kept "20" as a model number, so every laptop was "another
@@ -3605,7 +3640,7 @@ def _fallback_words(raw: str, plan: dict) -> str:
     kind = english_words(str(want.get("kind") or "")) if not kinds_in(eng) else ""
     if kind and kinds_in(kind):  # a kind our rules know (else its words would only be one more thing to match)
         eng = f"{eng} {' '.join(sorted(kinds_in(kind)))}".strip()
-    return eng
+    return _without_wear_size(eng)[0]
 
 
 def _index(v) -> int | None:
@@ -3832,6 +3867,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         products = [p for p in _dedupe(products) if _vid(p) not in early_ids]
     else:
         products = _dedupe(stocked + products)
+    minp = _around_floor(plan, products, minp, maxp)
     review: dict = {}  # review["failed"]: no model could judge these offers now
     try:
         pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
@@ -5856,10 +5892,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     # clothes and shoes: "36", "XL", "43" is the size, which no title of the stores' search says, not a model number
     # (live 2026-12-09: jeans in 36 shown as "other models of the same brand"). Matched without it; each offer says
     # to check the size on its page (no model reads the page for it)
-    wear_size = bool(kinds_in(eng) & WEAR_KINDS) and any(_ONLY_FOR_WHO.fullmatch(w) and w not in WHO_WORDS
-                                                         for w in eng.split())
-    if wear_size:
-        eng = " ".join(w for w in eng.split() if not _ONLY_FOR_WHO.fullmatch(w) or w in WHO_WORDS)
+    eng, wear_size = _without_wear_size(eng)
     fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
     shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, raw, request),
