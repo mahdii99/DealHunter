@@ -4103,6 +4103,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         picks = [p for g in groups.values() for p in g]
     else:
         _flag_price_outliers(picks, None if fit_order(plan) else typical)
+    await asyncio.to_thread(_flag_copies, picks, list(pool) + list(products))
     picks, over = _keep_budget(picks, minp, maxp)
     picks = _shown_varied(_ordered(picks, options), plan)
     if (line := _budget_line(picks)) and line not in (summary or ""):
@@ -4518,6 +4519,7 @@ async def more_stores(ctx: dict) -> dict:
     _label_other_models(picks, ctx.get("raw") or "")
     picks, _ = _perfume_line_up(picks, ctx.get("raw") or "", plan, found)
     _flag_price_outliers(found + picks)
+    await asyncio.to_thread(_flag_copies, picks, found)
     picks = _ordered(picks, options)
     used = llm.usage()
     alts = sum(p.alternative for p in picks)
@@ -5562,6 +5564,53 @@ def _flag_price_outliers(picks: list[Product], typical: float | None = None) -> 
         p.note = (f"السعر أقل بكتير {usual}، ممكن يكون تقليد أو غلط في الإعلان أو "
                   "موديل/حالة مختلفة. اتأكد من صفحة المنتج والمتجر قبل الشراء.")
         log.info("agent: price outlier %s %s (reference %s)", p.store, _paid(p), ref)
+
+
+COPY_RATIO = 0.45  # a smaller shop's price under this share of what the big stores ask for the same named product
+COPY_COMPARABLES = 2  # ... measured on at least this many big-store offers
+_GENERIC = {"men", "mens", "women", "womens", "unisex", "adult", "adults", "kids", "boys", "girls", "shoes", "shoe",
+            "sneakers", "sneaker", "running", "walking", "casual", "sport", "sports", "size", "black", "white", "grey",
+            "gray", "blue", "red", "green", "pink", "navy", "beige", "brown", "new", "original", "with", "for", "and",
+            "the", "edition", "color", "colour", "pack", "set", "egypt", "high", "low", "top", "pro", "plus", "max"}
+
+
+def _name_words(title: str) -> list[str]:
+    """The words that name a product in a title (its brand and line: "nike", "air", "97"), not its kind or colour."""
+    words = re.findall(r"[a-z]{3,}|\d{2,}", _fold(title or ""))
+    return list(dict.fromkeys(w for w in words if w not in _GENERIC))[:4]
+
+
+def _flag_copies(picks: list[Product], pool: list[Product]) -> None:
+    """A smaller shop's offer far under what the big stores (Amazon, Jumia, B.TECH, the brand's...) ask for the same
+    named product is likely a copy, whatever the shopper asked: an "Air Max 97 Nike" at 720 in a shoe shop, marked the
+    best deal for "running shoes 43", while the big stores sell that line for thousands (live 2026-12-10). The big
+    stores' prices come from this search's own candidates and our price list (never shown as prices). It stays,
+    marked "may not be genuine", after the genuine ones and never the best deal."""
+    big = [q for q in pool if q.price and (q.trusted or trust.is_known(q.url))]
+    for p in picks:
+        if p.suspect or p.alternative or p.trusted or trust.is_known(p.url) or not _paid(p):
+            continue
+        name = _name_words(p.title)
+        if len([w for w in name if not w.isdigit()]) < 2:
+            continue
+        alike = [q for q in big if all(w in set(_name_words(q.title)) | set(re.findall(r"[a-z]+|\d+", _fold(q.title)))
+                                       for w in name)]
+        if len(alike) < COPY_COMPARABLES:
+            try:
+                alike += [q for q in catalog.offers([" ".join(name[:2])]) if q.trusted and q.price
+                          and all(w in _fold(q.title) for w in name)]
+            except Exception as e:  # (no database: the search's own offers only)
+                log.info("agent: copy check without the price list: %s", e)
+        prices = sorted({round(_paid(q)) for q in alike if _paid(q)})
+        if len(prices) < COPY_COMPARABLES:
+            continue
+        median = prices[len(prices) // 2]
+        if _paid(p) < COPY_RATIO * median:
+            p.unconfirmed = p.suspect = True
+            p.best_deal = False
+            p.note = (f"ممكن يكون مش أصلي: المتاجر الكبيرة بتبيع نفس الاسم بحوالي {median:,.0f} ج.م، وده أرخص بكتير. "
+                      "اتأكد إنه أصلي قبل ما تشتري.")
+            log.info("agent: likely copy %s at %s (big stores about %s for %s)", p.store, _paid(p), median, name)
 
 
 BUSY_NOTE = "الموديلات الذكية مشغولة دلوقتي، فدورتلك بالكلام اللي كتبته زي ما هو."
