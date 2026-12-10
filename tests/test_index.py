@@ -314,3 +314,19 @@ def test_title_numbers_written_as_text_or_from_one_are_read(monkeypatch):
     monkeypatch.setattr(llm, "ask_json", from_one)
     assert asyncio.run(catalog.understand())["understood"] == 3
     assert db.catalog_to_understand("EG", 10) == []
+
+
+def test_with_every_model_busy_a_study_laptop_under_a_budget_still_finds_laptops(monkeypatch):
+    """Live 2026-12-10 after #227: no planner, so no kind for the index, and "للمذاكرة" was a word the price list's
+    titles had to have: 15 laptops in our list, 0 shown."""
+    db.save_catalog([{"url": "https://www.jumia.com.eg/lenovo-ideapad-1.html", "store": "Jumia", "price": 17999,
+                      "title": "Lenovo IdeaPad 1 15AMN7 Laptop - AMD Ryzen 5 7520U - 8GB RAM - 512GB SSD"},
+                     {"url": "https://www.jumia.com.eg/asus-tuf.html", "store": "Jumia", "price": 58000,
+                      "title": "ASUS TUF Gaming F16 Laptop Core i7 16GB RAM 1TB SSD"}], "EG", "laptops")
+    db.save_guessed([(u, json.dumps(a), catalog._words(a)) for r in db.catalog_since("EG", 0)
+                     if (a := catalog.guess_attrs(r["title"], r["category"])) for u in [r["url"]]])
+    raw = "عايز لابتوب للمذاكرة تحت 20 ألف جنيه"
+    plan = {"action": "search", "request": "لابتوب للمذاكرة", "simple": True}
+    assert [p.price for p in agent._index_offers(plan, maxp=20000)] == [17999]
+    assert [p.price for p in agent._shelf_offers(raw, "لابتوب للمذاكرة")] == [17999]
+    assert agent.describes("للمذاكرة") and not agent.describes("للأطفال") and not agent.describes("للالعاب")
