@@ -375,3 +375,12 @@ def test_two_of_the_planners_picks_dont_shut_out_the_other_offers_in_the_budget(
             "suggested_products": ["Dell Latitude 7420", "Dell Latitude 5420", "Lenovo ThinkPad T14"]}
     got = [p.title.split(" Laptop")[0] for p in agent._index_offers(plan, maxp=20000)]
     assert got[:2] == ["Dell Latitude 7420", "Dell Latitude 5420"] and len(got) == 4
+
+
+def test_the_planners_other_word_for_the_kind_finds_the_same_products():
+    db.save_catalog([{"url": "https://www.jumia.com.eg/zbook.html", "store": "Jumia", "price": 18487,
+                      "title": "Renewed HP ZBook Firefly 14 G8 Laptop i5 8GB 256GB"}], "EG", "laptops")
+    catalog.guess_unread("EG")
+    for kind in ("notebook", "business laptop", "laptop computer", "refurbished laptop"):
+        assert [p.price for p in agent._index_offers({"product": {"kind": kind}}, maxp=20000)] == [18487], kind
+    assert agent._index_offers({"product": {"kind": "laptop bag"}}, maxp=20000) == []
