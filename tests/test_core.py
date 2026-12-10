@@ -232,12 +232,12 @@ def test_agent_web_mode_finds_stores_itself(monkeypatch):
     monkeypatch.setattr(agent, "_search_all", direct_must_not_run)
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "ask_json", fake_ask)
-    out = asyncio.run(agent.run("باور بانك"))
+    out = asyncio.run(agent.run("باور بانك 10000"))
     assert out["source"] == "web"
     assert out["results"][0]["store"] == "B.TECH" and out["results"][0]["trusted"] is True
     assert "unknown-shop.com" in out["store_errors"] and "youtube.com" not in out["store_errors"]
     # one check search of the shopper's own words, then each checked query on famous stores and on the other shops
-    assert searched[0] == "check: باور بانك" and sorted(searched[1:]) == ["famous", "famous", "other", "other"]
+    assert searched[0] == "check: باور بانك 10000" and sorted(searched[1:]) == ["famous", "famous", "other", "other"]
     assert out["queries"] == ["سعر باور بانك 10000", "power bank 10000mAh egypt"]
 
 
@@ -2497,7 +2497,7 @@ def test_chat_budget_filters_results_and_carries_to_the_next_turn(monkeypatch):
 
 def test_suggestions_are_limited_to_what_the_agent_can_do():
     for prompt in (agent.UNDERSTAND_PROMPT, agent.JUDGE_PROMPT.format(
-            raw="", req="", avoid="", minp=None, maxp=None, items="", codes="", known="", suggested="", kinds="",
+            raw="", req="", prefs="", avoid="", minp=None, maxp=None, items="", codes="", known="", suggested="", kinds="",
             can_do=agent.CAN_DO)):
         assert "Offer ONLY what this site" in prompt and "cheaper offers of the same exact model" in prompt
     assert "أرخص من كده'" not in agent.JUDGE_PROMPT
@@ -2696,7 +2696,7 @@ def test_prompts_put_the_fixed_instructions_first():
     assert _fixed_prefix(one, two) > 0.95 * len(one)
 
     def judge(raw, items):
-        return agent.JUDGE_PROMPT.format(raw=raw, req="[]", codes="[]", suggested="[]", kinds="", avoid="[]",
+        return agent.JUDGE_PROMPT.format(raw=raw, req="[]", prefs="[]", codes="[]", suggested="[]", kinds="", avoid="[]",
                                          minp=None, maxp=None, known="", items=items, can_do=agent.CAN_DO)
     a, b = judge("سماعة جي بي ال", "0. [Jumia] JBL Tune"), judge("لابتوب لينوفو", "0. [B.TECH] Lenovo IdeaPad")
     assert _fixed_prefix(a, b) > 0.85 * len(a)
@@ -3059,3 +3059,38 @@ def test_a_no_name_offer_is_no_match_when_the_shopper_named_brands():
     seen = agent._brand_lines(samsung, ["Samsung Galaxy S24 Ultra"])
     assert not agent._misses_named_brand(Product("A", "Galaxy S24", 1, "https://b.com/x"), samsung, seen)
     assert not agent._misses_named_brand(Product("A", "anything", 1, "https://b.com/x"), {"product": {}}, set())
+
+
+def test_guessed_size_is_a_preference_not_a_requirement():
+    # live 2026-12-10: "تلاجة لبيت صغير في حدود 22 ألف" then "عايزها نو فروست" was planned as a 180 L fridge: every
+    # NoFrost fridge under 22k became an alternative and the searches for 180 L found 4 offers instead of 9
+    said = "محتاج تلاجة لبيت صغير في حدود 22 ألف عايزها نو فروست"
+    plan = {"requirements": ["No Frost", "capacity around 180 L"], "request": "تلاجة نو فروست سعة 180 لتر لبيت صغير",
+            "web_queries": ["ثلاجة نو فروست سعة 180 لتر سعر مصر", "No Frost refrigerator 180 L price Egypt",
+                            "Beko RDN350M20 price"],
+            "queries": ["No Frost refrigerator 180L"], "product": {"kind": "refrigerator", "size": "180 L"}}
+    agent._soften_guesses(plan, said)
+    assert plan["requirements"] == ["No Frost"] and plan["preferences"] == ["capacity around 180 L"]
+    assert plan["web_queries"] == ["ثلاجة نو فروست سعر مصر", "No Frost refrigerator price Egypt",
+                                   "Beko RDN350M20 price"]  # (a model number is no size)
+    assert plan["queries"] == ["No Frost refrigerator"] and plan["product"]["size"] is None
+    assert "180" not in plan["request"]
+    # what the shopper wrote (digits, Arabic digits, words) and floors the need demands stay requirements
+    for words, req in [("تكييف حصان ونص", "1.5 HP"), ("موبايل بطاريته تكمل يومين", "battery 5000 mAh or more"),
+                       ("سامسونج A56 256 جيجا", "256GB storage"), ("تلاجة ١٤ قدم", "14 cubic feet"),
+                       ("لابتوب جيمنج", "RTX 4060 GPU"), ("غسالة 10 كيلو", "10 kg")]:
+        p = {"requirements": [req]}
+        agent._soften_guesses(p, words)
+        assert p["requirements"] == [req], words
+    p = {"requirements": ["55 inch"]}
+    agent._soften_guesses(p, "شاشة كبيرة للصالة")
+    assert p["requirements"] == [] and p["preferences"] == ["55 inch"]
+
+
+def test_judge_sees_preferences_apart_from_requirements():
+    prompt = agent.JUDGE_PROMPT.format(raw="تلاجة نو فروست", req='["No Frost"]', prefs='["smaller capacity"]',
+                                       codes="[]", suggested="[]", kinds="", avoid="[]", minp=None, maxp=22000,
+                                       known="", items="0. [B.TECH] Beko NoFrost 350 L", can_do=agent.CAN_DO)
+    assert 'Requirements: ["No Frost"]' in prompt and '["smaller capacity"]' in prompt
+    assert "never dropped or made" in prompt and "ONLY if NO candidate meets every" in prompt
+    assert "عايزها نو فروست" in agent.UNDERSTAND_PROMPT and '"preferences"' in agent.UNDERSTAND_PROMPT
