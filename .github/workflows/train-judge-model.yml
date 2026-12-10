@@ -1,0 +1,36 @@
+# Trains the small learned judge (app/judgemodel.py) twice a week on the LLM judge's verdicts the site saved (table
+# judge_examples) and commits its weights to main. It only judges beside the LLM (shadow) for now: each answer says how
+# often the two agreed. Uses the DATABASE_URL secret. Run it by hand too: Actions -> train judge model.
+name: train judge model
+on:
+  schedule:
+    - cron: "45 3 * * 1,4"  # Mondays and Thursdays 03:45 UTC
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: train-judge-model
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt scikit-learn
+      - name: Train
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m scripts.train_judge_model --db
+      - name: Commit the new weights
+        run: |
+          if [ ! -f app/judge_model.json ]; then echo "not enough lessons yet"; exit 0; fi
+          git add app/judge_model.json
+          if git diff --cached --quiet; then echo "weights unchanged"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Retrain the small judge on the LLM judge's verdicts"
+          git pull --rebase origin main
+          git push

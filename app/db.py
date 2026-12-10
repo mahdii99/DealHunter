@@ -193,6 +193,18 @@ CREATE TABLE IF NOT EXISTS price_examples (
     at {FLOAT} NOT NULL
 );
 CREATE INDEX IF NOT EXISTS price_examples_domain ON price_examples (domain);
+-- the LLM judge's verdicts, one row per candidate it saw: lessons for the small learned judge (app/judgemodel.py)
+CREATE TABLE IF NOT EXISTS judge_examples (
+    key TEXT PRIMARY KEY,               -- request + candidate
+    request TEXT NOT NULL,              -- the request's key (the same for all candidates of one request)
+    candidate TEXT NOT NULL,            -- JSON: store, trust, condition, price, discount, title, link
+    context TEXT NOT NULL,              -- JSON: the shopper's words, the plan's request/requirements/codes, median price
+    fit INTEGER NOT NULL,               -- the LLM kept it (1) or dropped it (0)
+    sure INTEGER NOT NULL,
+    model TEXT NOT NULL,                -- the model that judged
+    at {FLOAT} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS judge_examples_at ON judge_examples (at);
 -- store promo codes (app/coupons.py): only from an affiliate network's feed or added by the owner from the store
 -- itself / a network's offer page. `source` says which, and the page shows it.
 CREATE TABLE IF NOT EXISTS coupons (
@@ -755,6 +767,19 @@ def save_price_example(url: str, domain: str, price: float, how: str, candidates
     _db.run("INSERT INTO price_examples (url, domain, price, how, candidates, at) VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT (url) DO UPDATE SET price = excluded.price, how = excluded.how, "
             "candidates = excluded.candidates, at = excluded.at", (url, domain, price, how, candidates, time.time()))
+
+
+def save_judge_examples(rows: list[tuple]) -> None:
+    """rows: (key, request, candidate, context, fit, sure, model, at); a candidate judged again keeps the newest."""
+    _db.run_many("INSERT INTO judge_examples (key, request, candidate, context, fit, sure, model, at) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET candidate = excluded.candidate, "
+                 "context = excluded.context, fit = excluded.fit, sure = excluded.sure, model = excluded.model, "
+                 "at = excluded.at", rows)
+
+
+def judge_examples(since: float = 0) -> list[dict]:
+    return _rows("SELECT key, request, candidate, context, fit, sure, model, at FROM judge_examples WHERE at >= ? "
+                 "ORDER BY at", (since,), "key request candidate context fit sure model at")
 
 
 def price_examples(since: float = 0) -> list[dict]:

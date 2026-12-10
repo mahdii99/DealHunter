@@ -29,7 +29,7 @@ import httpx
 
 from . import buybox, pricemodel
 from . import cards as cards_mod
-from . import catalog, coupons, db, fetchers, llm, market, noon_index, optionlearn, recipes, trust, websearch
+from . import catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, trust, websearch
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
@@ -1176,6 +1176,25 @@ def new_search() -> None:
     _LLM_PAGES.set([])
     _PAGE_READS.set([0, 0])
     _VERIFY_ROUNDS.set([])
+    _JUDGE_SHADOW.set([])
+
+
+# each LLM judge call of this search, with the small learned judge beside it (app/judgemodel.py): how often they agreed
+_JUDGE_SHADOW: contextvars.ContextVar[list | None] = contextvars.ContextVar("judge_shadow", default=None)
+
+
+def judge_shadow() -> list[dict]:
+    return list(_JUDGE_SHADOW.get() or [])
+
+
+def _judge_lesson(fresh: list[Product], fits: dict, plan: dict, raw: str, codes: list[str], model: str) -> dict | None:
+    """The LLM judge's verdicts on these candidates: saved as lessons for the small judge, which judges beside it."""
+    cands = [judgemodel.cand_of(p, _slug(p.url), _paid(p)) for p in fresh]
+    ctx = judgemodel.context(raw, plan, codes, [c["price"] for c in cands])
+    kept = [id(p) in fits for p in fresh]
+    stats = judgemodel.shadow(cands, ctx, kept)
+    judgemodel.remember(cands, ctx, kept, [id(p) in fits and not p.unconfirmed for p in fresh], model)
+    return stats
 
 
 # each results check of this search (_verify_stock): how many result pages it had, opened, checked, skipped when its
@@ -3302,6 +3321,12 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                     if not alternatives:
                         fits[id(p)] = p
             _note_refused(p for p in fresh if id(p) not in fits)  # (an alternative isn't what was asked either)
+            try:  # a lesson for the small judge, which judges beside the LLM (it changes nothing yet)
+                shadow = await asyncio.to_thread(_judge_lesson, fresh, fits, plan, raw, codes, llm.last_model() or "")
+                if shadow and (rows := _JUDGE_SHADOW.get()) is not None and len(rows) < 6:
+                    rows.append(shadow)
+            except Exception as e:
+                log.info("agent: judge lesson: %s: %s", type(e).__name__, e)
             if vkey:  # remembered for the next round / the next shopper asking the same
                 new = {_vid(p): {"fit": id(p) in fits, "sure": not p.unconfirmed if id(p) in fits else False,
                                  "note": (p.note or "")[:200] if id(p) in fits else "", "price": _paid(p), "at": now,

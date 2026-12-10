@@ -95,6 +95,9 @@ def report(text: str, got: dict) -> str:
              "  pages the LLM read: " + (", ".join(d.get("llm_pages") or []) or "-"),
              "  results checks: " + ("; ".join(", ".join(f"{k} {v}" for k, v in r.items())
                                                for r in d.get("verify_rounds") or []) or "-")]
+    lines.append("  small judge beside the LLM: " + ("; ".join(
+        f"{r['agree']}/{r['n']} agree, sure {r['sure']} ({r['sure_agree']} agree, {r['sure_no_but_fit']} dropped what the LLM kept)"
+        for r in d.get("judge_shadow") or []) or "-"))
     if d.get("no_llm_funnel"):
         lines.append("  no-model steps: " + ", ".join(f"{k} {v}" for k, v in d["no_llm_funnel"].items()))
     for p in (d.get("results") or [])[:12]:

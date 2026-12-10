@@ -799,6 +799,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
                       "by_step": {k: dict(v) for k, v in used["by_step"].items()}}
     d["page_reads"] = agent.page_reads()
     d["verify_rounds"] = agent.verify_rounds()  # each results check: pages opened / checked / late (the live check)
+    d["judge_shadow"] = agent.judge_shadow()  # the small learned judge beside the LLM judge: how often they agreed
     d["web_searches"] = websearch.usage()  # this turn's web searches per service (the live check prints them)
     d["llm_pages"] = agent.llm_pages()  # (the live check shows which store pages still needed an LLM read)
     d["server"] = server_state()  # the live check prints it: a restart (memory, health check) shows as a small uptime
