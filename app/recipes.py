@@ -34,6 +34,11 @@ RELEARN_AFTER = 2   # failures in a row before the store is learned again
 MAX_CANDIDATES = 14
 ENABLED = True      # (tests turn it off unless they check it)
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+_HAS_ARABIC_DIGIT = re.compile("[٠-٩٬٫]")
+
+
+def _latin(text: str) -> str:
+    return text.translate(_ARABIC_DIGITS) if _HAS_ARABIC_DIGIT.search(text) else text
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _BUY_WORDS = re.compile(r"add.to.(?:cart|bag|basket)|buy now|[أا]ضف|اشتر|out.of.stock|sold.out|unavailable|"
                         r"غير متوفر|نفذ|نفدت|خلصان|in.stock|متوفر|notify me", re.I)
@@ -58,7 +63,7 @@ that appears only when it is sold out. Prefer selectors that match 1 element. Re
 
 
 def _number(text: str) -> float | None:
-    m = _NUM.search((text or "").translate(_ARABIC_DIGITS))
+    m = _NUM.search(_latin(text or ""))
     if not m:
         return None
     try:

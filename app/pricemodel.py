@@ -66,7 +66,7 @@ def _text(node) -> str:
 
 
 def _value(text: str) -> float | None:
-    m = _JUST_PRICE.match(_SPLIT.sub(r"\1\2\3", text.translate(cards._ARABIC_NUMS)))
+    m = _JUST_PRICE.match(_SPLIT.sub(r"\1\2\3", cards.latin_digits(text)))
     return cards._num(m.group(1)) if m else None
 
 

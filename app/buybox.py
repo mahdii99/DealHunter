@@ -15,6 +15,8 @@ come lower down, each with its own link. So (no store-specific selectors):
 What is read here is checked like everything else: the number must be shown on the page opened just now.
 """
 import re
+import threading
+from collections import OrderedDict
 from html import unescape
 from urllib.parse import urlparse
 
@@ -103,11 +105,13 @@ def _inside(node, other) -> bool:
 def _hidden(node, box) -> bool:
     """Not shown on the page: inside an element hidden by its style, its hidden attribute or a "...-hidden" class
     (a used offer, another option's price kept for a script). Its price isn't the one the shopper sees."""
-    n = node
-    while n is not None and n.mem_id != box.mem_id:
-        style = (n.attributes.get("style") or "").replace(" ", "").lower()
-        if ("display:none" in style or "visibility:hidden" in style or "hidden" in n.attributes
-                or any(c.endswith("-hidden") for c in (n.attributes.get("class") or "").split())):
+    n, stop = node, box.mem_id
+    while n is not None and n.mem_id != stop:
+        attrs = n.attributes  # (a new dict each time it's asked for: once per element)
+        style = (attrs.get("style") or "").replace(" ", "").lower()
+        cls = attrs.get("class") or ""
+        if ("display:none" in style or "visibility:hidden" in style or "hidden" in attrs
+                or "-hidden" in cls and any(c.endswith("-hidden") for c in cls.split())):
             # (a bare "hidden" / "d-none" class is often undone at wider screens, "hidden md:block": not counted)
             return True
         n = n.parent
@@ -131,7 +135,7 @@ def _prices(box, h1) -> set[float] | None:
 
     def just_price(node) -> float | None:
         # (a price drawn in parts, "45 . 72", is one number)
-        m = _ONLY_PRICE.match(_SPLIT.sub(r"\1\2\3", cards._shown_text(node).translate(cards._ARABIC_NUMS)))
+        m = _ONLY_PRICE.match(_SPLIT.sub(r"\1\2\3", cards.latin_digits(cards._shown_text(node))))
         return cards._num(m.group(1)) if m else None
 
     def priced(node) -> bool:
@@ -166,7 +170,7 @@ def _prices(box, h1) -> set[float] | None:
         return None
     parts = [t.text_content or "" for t in box.traverse(include_text=True)
              if t.tag == "-text" and not _inside(t, h1) and not cards._old(t.parent, box) and not _hidden(t.parent, box)]
-    text = " ".join(" ".join(parts).split()).translate(cards._ARABIC_NUMS)
+    text = cards.latin_digits(" ".join(" ".join(parts).split()))
     # (unlike a card, either way of writing the price counts: a second number beside the currency is a second price)
     # ("جم" after a number is grams as often as pounds: "340 جم" is a weight)
     return ({n for m in cards._CURRENCY_FIRST.finditer(text) if not m.group(0).startswith("جم") and (n := cards._num(m.group(1)))}
@@ -185,7 +189,7 @@ def _attr_number(v: str) -> float | None:
 def _without_monthly(node, prices: set[float]) -> set[float]:
     """Prices that are an installment ("EGP 500 / month", "قسط يبدأ من 500") or a saving ("وفر 1,500") aren't the
     price. Only the words between this number and the numbers beside it count."""
-    text = cards._shown_text(node).translate(cards._ARABIC_NUMS)
+    text = cards.latin_digits(cards._shown_text(node))
     out = set()
     for v in prices:
         other = False
@@ -213,9 +217,29 @@ def _stock(node) -> bool | None:
     return None if sold_out == buy else buy
 
 
+_READ_KEPT: "OrderedDict[tuple[str, int, int], tuple | None]" = OrderedDict()  # (by the page's hash: no page kept)
+_READ_KEPT_MAX = 48
+_READ_LOCK = threading.Lock()
+
+
 def read(html: str, url: str) -> tuple[str, float, bool | None] | None:
     """(the product's name, its one current price, can it be bought: True / False / None not known), or None when the
-    page isn't clear this way."""
+    page isn't clear this way. The same page text gets the same answer: one search asks it of a page in several steps
+    (reading the page, then checking the offer), and each read of a big page cost the free server 0.1-0.7 s of CPU."""
+    key = (url, len(html), hash(html))
+    with _READ_LOCK:
+        if key in _READ_KEPT:
+            _READ_KEPT.move_to_end(key)
+            return _READ_KEPT[key]
+    got = _read(html, url)
+    with _READ_LOCK:
+        _READ_KEPT[key] = got
+        while len(_READ_KEPT) > _READ_KEPT_MAX:
+            _READ_KEPT.popitem(last=False)
+    return got
+
+
+def _read(html: str, url: str) -> tuple[str, float, bool | None] | None:
     if "<" not in html[:2000]:
         return None
     site = urlparse(url).netloc.lower().removeprefix("www.")
@@ -239,7 +263,7 @@ def read(html: str, url: str) -> tuple[str, float, bool | None] | None:
             return None
         if prices:
             # a number of the product's own name ("340 جم", "128GB") shown by a size picker isn't its price
-            named = {cards._num(x) for x in re.findall(cards._NUMBER, name.translate(cards._ARABIC_NUMS))}
+            named = {cards._num(x) for x in re.findall(cards._NUMBER, cards.latin_digits(name))}
             prices = _without_monthly(node, prices) - named
             if len(prices) != 1:
                 return None

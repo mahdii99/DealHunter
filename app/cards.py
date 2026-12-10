@@ -14,6 +14,7 @@ A page counts as a listing only when MIN_CARDS cards or more read this way: one 
 likely a banner than a product list. Whatever is read here is a candidate, like the LLM's reading: its price is
 checked on the product's own page before a shopper sees it.
 """
+import functools
 import re
 from html import unescape
 from urllib.parse import unquote, urljoin, urlparse
@@ -27,6 +28,14 @@ MIN_CARDS = 3          # priced cards that make a page a product list
 MAX_CARD_DEPTH = 25    # levels above a product link searched for its card
 MIN_PRICE = 5
 _ARABIC_NUMS = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+_HAS_ARABIC_NUM = re.compile("[٠-٩٬٫]")
+
+
+def latin_digits(text: str) -> str:
+    """Arabic digits written as 0-9. str.translate goes through every character in Python's slow per-character
+    path: on a whole store page (1-2 MB) and on thousands of small texts it was a big part of a page's CPU on the free
+    server; most texts have no Arabic digit at all, and a regex finds that out at C speed."""
+    return text.translate(_ARABIC_NUMS) if _HAS_ARABIC_NUM.search(text) else text
 _CURRENCY = r"(?:EGP|E\.?G\.?P|L\.?E\.?|ج\.?\s?م\.?|جنيه(?:\s?مصري)?|جم)"
 _PRICE_TEXT = re.compile(r"(?:" + _CURRENCY + r"\s*(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s*" + _CURRENCY
                          + r")(?![\w؀-ۿ])", re.I)
@@ -36,6 +45,7 @@ _CURRENCY_AFTER = re.compile(r"(?<![\d.,])(" + _NUMBER + r")\s*" + _CURRENCY + r
 _OLD_WORD = re.compile(r"old|was|before|regular|strike|crossed|compare|original|list|line-?through|del", re.I)
 
 
+@functools.lru_cache(maxsize=8192)  # (the same few class names, asked for every text of a page)
 def _is_old_class(classes: str) -> bool:
     """A class naming a crossed-out price: "old-price", "price--compare", "regular-price", "strike"... A word like
     "washing" in a category class ("product_cat-washing-machines") is not one."""
@@ -65,7 +75,7 @@ _BADGES = re.compile(r"^\s*\d+\s*/\s*\d+\b|(?:خصم|off|sale|save|وفر)?\s*-?
 
 
 def _num(text: str) -> float | None:
-    text = text.translate(_ARABIC_NUMS).strip()
+    text = latin_digits(text).strip()
     # the last mark before 1-2 digits is the decimal point ("1.299,00", "800,00", "1,299.50"); every other mark
     # groups thousands
     if m := re.fullmatch(r"([\d.,]*?)[.,](\d{1,2})", text):
@@ -110,7 +120,7 @@ def _prices(card) -> set[float]:
     if found:
         return found
     def number(node) -> float | None:
-        text = " ".join(node.text(deep=True, separator=" ").split()).translate(_ARABIC_NUMS)
+        text = latin_digits(" ".join(node.text(deep=True, separator=" ").split()))
         if (got := _text_prices(text)) and len(got) == 1:  # the number written with the currency
             return got.pop()
         nums = [n for x in re.findall(_NUMBER, text) if (n := _num(x))]
@@ -133,7 +143,7 @@ def _text_prices(text: str) -> set[float]:
     """Prices written with the currency. A card writes them one way ("EGP 2,792" or "2,792 ج.م"): read either
     way, "5 من 5 EGP 2,792" (a rating before the price) would also give 5, so the way that reads the most
     numbers next to a currency, each only once, wins; a tie reads both."""
-    text = text.translate(_ARABIC_NUMS)
+    text = latin_digits(text)
     first = {n for m in _CURRENCY_FIRST.finditer(text) if (n := _num(m.group(1)))}
     after = {n for m in _CURRENCY_AFTER.finditer(text) if (n := _num(m.group(1)))}
     if first and after and first != after:
@@ -160,16 +170,28 @@ def _old(node, card) -> bool:
 
 def _shown_text(card) -> str:
     parts = []
+    stop = card.mem_id
+    old_at: dict[int, bool] = {}  # each element's answer, once: its texts share it (and so do its children's)
+
+    def is_old(n) -> bool:
+        path = []
+        while n is not None and n.mem_id != stop:
+            if (known := old_at.get(n.mem_id)) is not None:
+                old = known
+                break
+            path.append(n)
+            if n.tag in ("del", "s", "strike") or _is_old_class(n.attributes.get("class") or ""):
+                old = True
+                break
+            n = n.parent
+        else:
+            old = False
+        for m in path:  # (the elements below the one that decided share its answer)
+            old_at[m.mem_id] = old
+        return old
     for node in card.traverse(include_text=True):
-        if node.tag == "-text":
-            n, old = node.parent, False
-            while n is not None and n.mem_id != card.mem_id:
-                if n.tag in ("del", "s", "strike") or _is_old_class(n.attributes.get("class") or ""):
-                    old = True
-                    break
-                n = n.parent
-            if not old:
-                parts.append(node.text_content or "")
+        if node.tag == "-text" and not is_old(node.parent):
+            parts.append(node.text_content or "")
     return " ".join(" ".join(parts).split())
 
 
@@ -252,7 +274,7 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
                           if any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", text) for w in words)), None)
         old = [v for node in card.css("*") if (node.tag in ("del", "s", "strike")
                                                or _is_old_class(node.attributes.get("class") or ""))
-               and (m := re.search(_NUMBER, node.text(deep=True).translate(_ARABIC_NUMS)))
+               and (m := re.search(_NUMBER, latin_digits(node.text(deep=True))))
                and (v := _num(m.group(0)))]
         price = prices.pop()
         out.append(Product(store=store, title=name[:200], price=price, url=url, image=_image(card, base_url),

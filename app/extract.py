@@ -483,6 +483,12 @@ _PRICE_BY_CURRENCY = re.compile(
     r"(?:(?:EGP|E\.?G\.?P|L\.?E\.?|ج\.?\s?م\.?|جنيه(?:\s?مصري)?)\s*(\d[\d,]*(?:\.\d{1,2})?)"
     r"|(\d[\d,]*(?:\.\d{1,2})?)\s*(?:EGP|E\.?G\.?P|L\.?E\.?|ج\.?\s?م\.?|جنيه))", re.I)
 _ARABIC_NUMS = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+_HAS_ARABIC_NUM = re.compile("[٠-٩٬٫]")
+
+
+def _latin(text: str) -> str:
+    """Arabic digits as 0-9; a text with none is left as it is (translate is slow on long texts)."""
+    return text.translate(_ARABIC_NUMS) if _HAS_ARABIC_NUM.search(text) else text
 _OLD_PRICE = re.compile(r"<(span|div|p|del)\b[^<>]*class=[\"'][^\"']*\b(?:old|was|before|regular|strike|crossed)"
                         r"[\w-]*[^\"']*[\"'][^<>]*>[^<]*</\1>", re.I)
 MAIN_WINDOW = 1200  # where a product page names its product: its own price is shown there, before related items
@@ -516,7 +522,7 @@ def main_product(html: str) -> tuple[str, float] | None:
     i = visible.find(title[:60])
     if i == -1:
         return None
-    window = visible[i + len(title[:60]):i + MAIN_WINDOW].translate(_ARABIC_NUMS)
+    window = _latin(visible[i + len(title[:60]):i + MAIN_WINDOW])
     prices = set()
     for m in _PRICE_BY_CURRENCY.finditer(window):
         try:
@@ -552,7 +558,7 @@ TEXT_WINDOW = 1200  # after a product's name in a text copy: its own price is th
 def text_prices_anywhere(text: str) -> bool:
     """A text copy writes at least one price with the currency ("EGP 1,299", "1,299 ج.م")."""
     from .cards import _CURRENCY_AFTER, _CURRENCY_FIRST
-    text = (text or "").translate(_ARABIC_NUMS)
+    text = _latin(text or "")
     return bool(_CURRENCY_FIRST.search(text) or _CURRENCY_AFTER.search(text))
 
 
@@ -671,7 +677,7 @@ def _read_after_name(text: str, start: int, name: str) -> tuple[tuple[str, float
     """The price written right after one mention of the product's name: (name, price, stock) or None, why not,
     and how many prices were there."""
     from .cards import _CURRENCY_AFTER, _CURRENCY_FIRST, _num
-    window = text[start:start + TEXT_WINDOW].translate(_ARABIC_NUMS)
+    window = _latin(text[start:start + TEXT_WINDOW])
     if m := _RELATED.search(window):
         window = window[:m.start()]
     if cut := _other_product_heading(window, name):
