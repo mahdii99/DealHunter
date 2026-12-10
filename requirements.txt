@@ -1,6 +1,33 @@
-fastapi>=0.110
-uvicorn[standard]>=0.29
-httpx>=0.27
-selectolax>=1.0
-psycopg[binary]>=3.2
-pillow>=10
+# Exact versions, so every deploy runs the same code (generated from requirements.in with:
+#   uv pip compile requirements.in --python-version 3.12 --python-platform x86_64-manylinux_2_28 --no-annotate)
+# Before this the ranges let each Render build pick whatever was newest: uvloop 0.24.0 and psycopg-binary 3.3.10
+# (both C code, released 2026-12-08) came in with the 12-09/10 deploys, and the server then crashed with a segfault
+# ("Exited with status 139") on 2026-12-10: they are the only C libraries that changed. To update, change requirements.in or re-run the command above, then run
+# the tests and watch Render's events for a day.
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+click==8.5.1
+fastapi==0.165.2
+h11==0.16.0
+httpcore==1.0.9
+httptools==0.9.0
+httpx==0.29.0
+idna==3.21
+opentelemetry-api==1.46.1
+pillow==13.0.0
+psycopg==3.3.9
+psycopg-binary==3.3.9
+pydantic==2.14.4
+pydantic-core==2.50.5
+python-dotenv==1.2.4
+pyyaml==6.0.4
+selectolax==1.0.2
+starlette==1.10.0
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+uvicorn==0.56.0
+uvloop==0.23.0
+watchfiles==1.3.0
+websockets==17.4

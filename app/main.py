@@ -45,6 +45,9 @@ from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
+# a crash inside C code (segfault: Render's "Exited with status 139") writes every thread's Python stack to the log
+# before the process dies, so the next one names the library and the line that called it
+faulthandler.enable(all_threads=True)
 
 DEMO = os.getenv("DEMO") == "1"
 if DEMO:  # offline demo: stores read saved sample pages instead of the internet

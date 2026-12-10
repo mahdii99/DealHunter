@@ -1,0 +1,10 @@
+# The packages the app needs; requirements.txt holds the exact versions deployed (see the note there).
+fastapi>=0.110
+uvicorn[standard]>=0.29
+httpx>=0.27
+selectolax>=1.0
+psycopg[binary]>=3.2,<3.3.10
+pillow>=10
+# uvloop 0.24.0 and psycopg-binary 3.3.10 came in right before the 2026-12-10 segfaults: kept out until a later
+# release has run without crashes
+uvloop<0.24
