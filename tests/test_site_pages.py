@@ -34,7 +34,8 @@ def test_about_and_contact_pages_and_sitemap():
     about = c.get("/about")
     assert about.status_code == 200 and "عن ScoutMM" in about.text and "Affiliate" in about.text
     contact = c.get("/contact")
-    assert contact.status_code == 200 and "/api/feedback" in contact.text and "mailto:" not in contact.text
+    assert contact.status_code == 200 and "/api/feedback" in contact.text and "mailto:mmdmahdii99@gmail.com" in contact.text
+    assert "Mohamed Mahdi" in about.text
     sm = c.get("/sitemap.xml").text
     assert "/about</loc>" in sm and "/contact</loc>" in sm
     assert 'href="/contact"' in c.get("/privacy").text and 'href="/contact"' in c.get("/terms").text
