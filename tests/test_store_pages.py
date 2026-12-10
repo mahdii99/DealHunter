@@ -14,6 +14,7 @@ def _allowed(monkeypatch):
     async def allowed(client, url):
         return True
     monkeypatch.setattr(agent.fetchers, "robots_allows", allowed)
+    monkeypatch.setattr(agent, "REFUSED_RETRY_WAIT", 0)
     yield
     fetchers._ROBOTS.clear()
 

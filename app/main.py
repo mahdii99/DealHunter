@@ -1352,8 +1352,12 @@ def clock_due(runs: dict, now: float | None = None) -> list[str]:
     """The jobs that are overdue, most important first (the price list feeds the deals and the pages)."""
     now = now or time.time()
     out = []
-    for job in ("prices", "deals", "pages", "watches"):
+    for job in ("prices", "stores", "deals", "pages", "watches"):
         if now - _JOB_STARTED.get(job, 0) < CLOCK_RUNNING_HOURS * 3600:
+            continue
+        if job == "stores":  # a store that refused its last price-list run ("come back later"), due to be asked again
+            if catalog.retry_due(now) and "prices" not in out:
+                out.append(job)
             continue
         at = runs.get(job)
         if job == "watches" and not at:
@@ -1387,6 +1391,19 @@ async def _clock_prices() -> None:
         agent.llm.background_end(token)
 
 
+async def _clock_stores() -> None:
+    """The stores that refused the last price-list run read again (Amazon refuses the server in waves, live
+    2026-12-10), so their offers don't age out of the price list until the next twice-a-day run."""
+    _started("stores")
+    try:
+        for d in catalog.retry_due():
+            report = await catalog.scrape([d])
+            log.info("clock: price list %s again: %d products", d, sum(r["products"] for r in report.values()))
+            await asyncio.to_thread(give_back_memory)
+    finally:
+        _JOB_STARTED.pop("stores", None)  # (its own wait is catalog.RETRY_HOURS, not CLOCK_RUNNING_HOURS)
+
+
 async def _clock_pages() -> None:
     _started("pages")
     token = agent.llm.background()
@@ -1410,7 +1427,7 @@ async def _clock_deals() -> None:
         await _refresh_deals()
 
 
-_CLOCK_JOBS = {"prices": _clock_prices, "deals": _clock_deals, "pages": _clock_pages, "watches": _clock_watches}
+_CLOCK_JOBS = {"prices": _clock_prices, "stores": _clock_stores, "deals": _clock_deals, "pages": _clock_pages, "watches": _clock_watches}
 
 
 async def _clock_round() -> str | None:

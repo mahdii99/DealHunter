@@ -263,6 +263,27 @@ class Blocked(Exception):
     """The store refused the page (robots.txt, a 403/503 or a robot check): skip this store for this run."""
 
 
+class Refused(Blocked):
+    """The store answered "come back later" (a 429/503 or a robot check) even after a pause: the server's clock asks
+    it again in a while (retry_due), not only at the next twice-a-day run."""
+
+
+# Amazon turns the server's address away in waves: the 18:37 and 20:12 UTC runs on 2026-12-10 got a 503 for all 25
+# categories (0.2 s each), while the morning run read 2,000+ products and its pages opened again 20 minutes later.
+# A refused page is asked again after these pauses (seconds); a store still refusing is left alone for this run and
+# read again by the server's clock after RETRY_HOURS[n] hours (1, 2, 4, then every 4 h until it opens).
+REFUSED_WAITS = (10.0, 30.0)
+RETRY_HOURS = (1, 2, 4)
+REFUSED: dict[str, dict] = {}  # store -> {"at": when it last refused a run, "tries": refused runs in a row}
+
+
+def retry_due(now: float | None = None) -> list[str]:
+    """The stores that refused their last run and are due to be read again."""
+    now = now or time.time()
+    return [d for d, s in REFUSED.items()
+            if now - s["at"] >= RETRY_HOURS[min(s["tries"], len(RETRY_HOURS)) - 1] * 3600]
+
+
 def read_listing(html: str, url: str) -> list[Product]:
     """Every product a category page lists, with the reader that finds the most of them."""
     store = trust.store_name(url)
@@ -298,13 +319,22 @@ async def _page(client: httpx.AsyncClient, url: str) -> list[Product]:
     await llm.shopper_first()  # a shopper's search running: it gets the server's small CPU first
     if not await fetchers.robots_allows(client, url):
         raise Blocked(f"robots.txt: {fetchers.robots_reason(url)}")
-    r = await client.get(url, headers=BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
-    if r.status_code in (401, 403, 429, 503):
-        raise Blocked(f"HTTP {r.status_code}")
-    r.raise_for_status()
-    products = await asyncio.to_thread(read_listing, r.text, str(r.url))  # CPU work: off the event loop
-    if not products and _robot_check(r.text):
-        raise Blocked("robot check page")
+    for wait in (*REFUSED_WAITS, None):
+        r = await client.get(url, headers=BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+        if r.status_code in (401, 403):
+            raise Blocked(f"HTTP {r.status_code}")
+        if r.status_code in (429, 503):
+            why = f"HTTP {r.status_code}"
+        else:
+            r.raise_for_status()
+            products = await asyncio.to_thread(read_listing, r.text, str(r.url))  # CPU work: off the event loop
+            if products or not _robot_check(r.text):
+                break
+            why = "robot check page"
+        if wait is None:
+            raise Refused(why)
+        log.info("catalog: %s answered %s: asked again in %.0f s", trust.domain(url), why, wait)
+        await asyncio.sleep(wait)
     if not products:  # say what the page was, so a changed or refused page can be told from an empty one
         m = re.search(r"<title[^<>]*>(.*?)</title>", r.text, re.S | re.I)
         raise NothingRead(f"no products read ({len(r.text)} chars, title: {' '.join((m.group(1) if m else '-').split())[:80]})")
@@ -321,8 +351,12 @@ async def scrape(stores: list[str] | None = None, categories: list[str] | None =
     client = client or httpx.AsyncClient()
 
     async def one_store(d: str):
+        refused, total = "", 0
         for cat, conf in CATEGORIES.items():
             if (categories and cat not in categories) or d not in conf["stores"]:
+                continue
+            if refused:  # the store said "come back later" even after pauses: none of its other pages this run
+                report[f"{d} {cat}"] = {"products": 0, "seconds": 0.0, "error": f"not asked ({refused} earlier)"}
                 continue
             t, got, errs, seen = time.monotonic(), 0, [], set()
             addrs = conf["stores"][d]  # one address, or a few pages of the same kind (a store without page numbers)
@@ -338,6 +372,9 @@ async def scrape(stores: list[str] | None = None, categories: list[str] | None =
                     url = addr.format(n=n)
                     try:
                         products = await _page(client, url)
+                    except Refused as e:
+                        err = blocked = refused = str(e)
+                        break
                     except Blocked as e:
                         err = blocked = str(e)
                         break
@@ -363,6 +400,14 @@ async def scrape(stores: list[str] | None = None, categories: list[str] | None =
             report[f"{d} {cat}"] = {"products": got, "seconds": round(time.monotonic() - t, 1),
                                     **({"error": err} if err else {})}
             log.info("catalog: %s %s: %d products%s", d, cat, got, f" ({err})" if err else "")
+            total += got
+        if refused:  # (part of the store read before it refused: its other sections in the next try, from 1 h)
+            tries = 1 if total else REFUSED.get(d, {}).get("tries", 0) + 1
+            REFUSED[d] = {"at": time.time(), "tries": tries}
+            log.info("catalog: %s refused this run (%d in a row): read again in %d h", d, tries,
+                     RETRY_HOURS[min(tries, len(RETRY_HOURS)) - 1])
+        elif total:
+            REFUSED.pop(d, None)
 
     try:
         await asyncio.gather(*(one_store(d) for d in (stores or STORES) if d in STORES))
