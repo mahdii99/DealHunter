@@ -1,14 +1,12 @@
 // The signed-in shopper (same account as on the site), what they follow and their unseen alerts.
-import 'dart:io' show Platform;
+import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:google_sign_in/google_sign_in.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
-
-/// iOS needs its own Google client id (Google Cloud -> Credentials -> iOS client). Android uses the site's web
-/// client id as the "server client id", so the token Google gives the app is accepted by /api/auth/google as is.
-const String iosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
 
 class Session extends ChangeNotifier {
   Session._();
@@ -18,8 +16,6 @@ class Session extends ChangeNotifier {
   int unseen = 0;
   bool signInOn = false; // the server has Google sign-in configured
   final Map<String, int> watched = {}; // product url -> watch id
-  String? _webClientId;
-  bool _googleReady = false;
 
   bool get signedIn => user != null;
 
@@ -27,8 +23,7 @@ class Session extends ChangeNotifier {
     await Api.instance.load();
     try {
       final cfg = await Api.instance.config();
-      _webClientId = cfg['google_client_id'] as String?;
-      signInOn = (_webClientId ?? '').isNotEmpty;
+      signInOn = ((cfg['google_client_id'] as String?) ?? '').isNotEmpty;
     } catch (_) {}
     await refresh();
   }
@@ -57,52 +52,65 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Google's own sign-in sheet, then the server makes the same session as the site's Google button.
+  bool waitingBrowser = false;
+  int _attempt = 0;
+
+  /// Google sign-in in the phone's browser on our site's own page (/app/login), like the site's Google button: the
+  /// app keeps a secret, the page only gets its SHA-256, and the app collects the session with the secret.
+  /// (Android's built-in Google sheet refused the app with a correct setup: "[16] Account reauth failed".)
   Future<String?> signIn() async {
     if (!signInOn) return 'تسجيل الدخول مش شغال دلوقتي.';
+    final attempt = ++_attempt;
+    final rnd = Random.secure();
+    final verifier = base64Url.encode(List.generate(48, (_) => rnd.nextInt(256))).replaceAll('=', '');
+    final challenge = base64Url.encode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
+    final page = Uri.parse('$apiBase/app/login').replace(queryParameters: {'challenge': challenge});
+    final opened = await launchUrl(page, mode: LaunchMode.inAppBrowserView);
+    if (!opened) return 'مقدرناش نفتح صفحة تسجيل الدخول.';
+    waitingBrowser = true;
+    notifyListeners();
     try {
-      if (!_googleReady) {
-        await GoogleSignIn.instance.initialize(
-          serverClientId: _webClientId,
-          clientId: !kIsWeb && Platform.isIOS && iosClientId.isNotEmpty ? iosClientId : null,
-        );
-        _googleReady = true;
-      }
-      final account = await GoogleSignIn.instance.authenticate();
-      final token = account.authentication.idToken;
-      if (token == null) return 'جوجل مرجّعش بيانات الدخول، جرّب تاني.';
-      final d = await Api.instance.signIn(token);
-      user = d['user'] as Map<String, dynamic>?;
-      unseen = (d['unseen'] as num?)?.toInt() ?? 0;
-      if (user != null && user!['market'] == null) {
-        // the site asks the region at sign-up; the app searches Egypt (the only live market) unless changed there
+      final until = DateTime.now().add(const Duration(minutes: 10));
+      while (DateTime.now().isBefore(until) && attempt == _attempt && waitingBrowser) {
+        await Future<void>.delayed(const Duration(seconds: 2));
+        Map<String, dynamic>? d;
         try {
-          await Api.instance.patch('/api/me', {'market': 'EG'});
-          user = {...user!, 'market': 'EG'};
+          d = await Api.instance.appToken(verifier);
+        } on ApiError catch (e) {
+          if (e.status != 0) return e.friendly;
+          continue; // no network for a moment: keep waiting
+        }
+        if (d == null) continue; // still on Google's page
+        user = d['user'] as Map<String, dynamic>?;
+        unseen = (d['unseen'] as num?)?.toInt() ?? 0;
+        if (user != null && user!['market'] == null) {
+          // the site asks the region at sign-up; the app searches Egypt (the only live market) unless changed there
+          try {
+            await Api.instance.patch('/api/me', {'market': 'EG'});
+            user = {...user!, 'market': 'EG'};
+          } catch (_) {}
+        }
+        try {
+          await closeInAppWebView();
         } catch (_) {}
+        await loadWatches();
+        return null;
       }
-      await loadWatches();
+      return attempt == _attempt && waitingBrowser ? 'خلص وقت تسجيل الدخول، جرّب تاني.' : null;
+    } finally {
+      if (attempt == _attempt) waitingBrowser = false;
       notifyListeners();
-      return null;
-    } on GoogleSignInException catch (e) {
-      // Android reports a setup problem (app not known to Google yet) as "canceled" too, so it's never silent
-      final why = '(${e.code.name}${(e.description ?? '').isNotEmpty ? ': ${e.description}' : ''})';
-      if (e.code == GoogleSignInExceptionCode.canceled) {
-        return 'تسجيل الدخول اتقفل من غير ما يكمل. لو مكنتش انت اللي قفلته، ابعتلنا الرسالة دي: $why';
-      }
-      return 'مقدرناش نسجّل دخولك بجوجل $why';
-    } on ApiError catch (e) {
-      return e.friendly;
-    } catch (e) {
-      return 'مقدرناش نسجّل دخولك بجوجل ($e)';
     }
+  }
+
+  void cancelSignIn() {
+    waitingBrowser = false;
+    _attempt++;
+    notifyListeners();
   }
 
   Future<void> signOut() async {
     await Api.instance.signOut();
-    try {
-      if (_googleReady) await GoogleSignIn.instance.signOut();
-    } catch (_) {}
     user = null;
     unseen = 0;
     watched.clear();

@@ -8,7 +8,7 @@ to the same server as the site (`app/main.py`), so there is no second backend:
 | Search chat: ask, recommend, compare, checked offers as they arrive, "search more stores" | `POST /api/chat/stream`, `POST /api/more/stream`, `GET /api/suggestions` |
 | Today's deals (our measured discounts vs the stores' claims, sections, search) | `GET /api/deals` |
 | Promo codes | `GET /api/coupons` |
-| Account: Google sign-in, price alerts, followed products, saved chats (shared with the site), delete account | `/api/auth/google`, `/api/me`, `/api/notifications`, `/api/watches`, `/api/chats` |
+| Account: Google sign-in (in the browser), price alerts, followed products, saved chats (shared with the site), delete account | `/app/login`, `/api/auth/app-token`, `/api/me`, `/api/notifications`, `/api/watches`, `/api/chats` |
 
 Store links go through `/go` (click counting + affiliate code) and pictures through `/img`, like on the site.
 
@@ -23,14 +23,12 @@ Locally: `flutter pub get`, `flutter test`, `flutter run`. The server address is
 
 ## Before publishing (needs the owner's accounts)
 
-1. **Google sign-in on Android:** Google Cloud console, same project as the site's sign-in -> Credentials ->
-   Create OAuth client ID -> Android, package `com.scoutmm.app`, SHA-1 of the upload key
-   (`keytool -list -v -keystore upload.jks`) and, once on Play, of Play's app signing key. The app sends the site's
-   web client id as `serverClientId`, so the server accepts its token as is.
+1. **Google sign-in** needs nothing per platform: the app opens `/app/login` in the phone's browser (the site's own
+   Google button) with the SHA-256 of a secret it keeps, then collects the session with `/api/auth/app-token`.
+   (Android's built-in Google sheet refused the app with a correct Android client: "[16] Account reauth failed".)
 2. **Google Play:** developer account (25 USD once). Upload `ScoutMM.aab` from the workflow, signed with the upload
    key (repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
    `ANDROID_KEY_PASSWORD`). Privacy policy: `/privacy` on the site.
-3. **App Store:** Apple developer account (99 USD a year). iOS Google client id -> build with
-   `--dart-define=GOOGLE_IOS_CLIENT_ID=...` and add its reversed id as a URL scheme plus `GIDClientID` in
-   `ios/Runner/Info.plist`. Signing can run on GitHub's free macOS runners with the Apple certificates as secrets.
+3. **App Store:** Apple developer account (99 USD a year). Signing can run on GitHub's free macOS runners with the
+   Apple certificates as secrets.
 4. `com.scoutmm.app` is the store id and can't change after publishing; the shown name (ScoutMM) can.
