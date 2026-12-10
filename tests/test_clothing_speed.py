@@ -267,3 +267,33 @@ def test_with_no_model_a_size_alone_is_not_searched_for(monkeypatch):
     wanted = kinds_in(english_words("بنطلون جينز رجالي مقاس XL"))
     assert not same_kind("Generic HP SR04XL Laptop Battery for HP Omen 15", wanted)
     assert same_kind("Men's Slim Fit Denim Jeans", wanted)
+
+
+def test_smaller_shops_that_timed_out_among_all_pages_get_a_second_try(monkeypatch):
+    """Live 2026-12-10: shoe shops "TimeoutError" in a search (every page at once on the free server) opened in 1-4 s
+    alone, and Amazon answered with its robot check: one store was left. A smaller shop's page that only timed out is
+    opened once more, side by side with the reader service, and its offers count."""
+    from app import websearch
+    from app.models import Product as P
+    tries: dict[str, int] = {}
+
+    async def fake_search(client, query, max_results=8, **kw):
+        return [{"url": f"https://shoes{i}.com/products/sneaker-{i}", "title": "", "snippet": ""} for i in range(3)]
+
+    async def fake_fetch(client, sem, url, **kw):
+        tries[url] = tries.get(url, 0) + 1
+        if tries[url] == 1 or url.endswith("-2"):
+            raise httpx.ReadTimeout("slow")
+        return [P("S", f"Sneaker {url[-1]}", 1000, url)], "<html></html>"
+
+    async def reader(client, urls, deadline=12):
+        return {}, {u: "reader couldn't open it" for u in urls}
+    monkeypatch.setattr(websearch, "search", fake_search)
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    monkeypatch.setattr(agent.fetchers, "read_pages", reader)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    monkeypatch.setattr(agent, "_blocked_sites", lambda: asyncio.sleep(0, set()))
+    monkeypatch.setattr(agent, "_remember_sites", lambda *a: None)
+    products, errors = asyncio.run(agent._web_find(["كوتشي"]))
+    assert sorted(p.title for p in products) == ["Sneaker 0", "Sneaker 1"]
+    assert "shoes0.com" not in errors and "shoes2.com" in errors
