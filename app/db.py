@@ -12,6 +12,8 @@ Where it's stored:
   - not set: a local SQLite file, data/prices.db (your own PC, the tests).
 """
 import asyncio
+import calendar
+import itertools
 import json
 import logging
 import os
@@ -1104,6 +1106,63 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
             "people": people, "chat_without_visit": no_visit, "click_sources": click_sources, "first_at": first_at,
             "llm": {"steps": llm_steps, "by_action": llm_by_action, "daily": llm_daily, "models": llm_models},
             "blocked_sites": _db.run("SELECT COUNT(*) FROM blocked_sites WHERE blocked = 1")[0][0]}
+
+
+def _month_starts(months: int, tz_minutes: int, now: float) -> list[float]:
+    """The UTC times the last `months` calendar months began at, in the viewer's time (oldest first), plus now."""
+    t = time.gmtime(now + tz_minutes * 60)
+    year, month, out = t.tm_year, t.tm_mon, []
+    for _ in range(months):
+        out.append(calendar.timegm((year, month, 1, 0, 0, 0, 0, 0, 0)) - tz_minutes * 60)
+        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+    return sorted(out) + [now]
+
+
+def traffic_report(months: int = 6, tz_minutes: int = 0, top: int = 8) -> dict:
+    """Traffic proof for affiliate applications (/admin): per calendar month, the people who used the site, their
+    visits, searches and store links opened, which stores got them, where visitors came from and how many were on a
+    phone. Counted from the same events as the rest of /admin (kept EVENTS_DAYS days), newest month first."""
+    now = time.time()
+    edges = _month_starts(months, tz_minutes, now)
+    acts = "('visit', 'turn', 'click', 'follow', 'save', 'share')"
+    out = []
+    for start, end in itertools.pairwise(edges):
+        if start < now - EVENTS_DAYS * 86400 - 31 * 86400:
+            continue
+        w, a = "at >= ? AND at < ?", (start, end)
+        people = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND {w}", a)[0][0]
+        if not people:
+            continue
+
+        def count(extra: str, w: str = w, a: tuple = a) -> int:
+            return _db.run(f"SELECT COUNT(*) FROM events WHERE {extra} AND {w}", a)[0][0]
+        visitors = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND {w}", a)[0][0]
+        mobile = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND action = 'mobile' AND {w}",
+                         a)[0][0]
+        stores = _rows(f"SELECT store, COUNT(*), COUNT(DISTINCT client) FROM events WHERE kind = 'click' AND {w} "
+                       "GROUP BY store ORDER BY 2 DESC LIMIT ?", a + (top,), "store n people")
+        sources = _rows(f"SELECT detail, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND {w} "
+                        "GROUP BY detail ORDER BY 2 DESC LIMIT ?", a + (top,), "source people")
+        local = time.gmtime(start + tz_minutes * 60)
+        out.append({"month": f"{local.tm_year}-{local.tm_mon:02d}", "start": start, "end": end,
+                    "days": max(1, round((end - start) / 86400)), "people": people, "visitors": visitors,
+                    "visits": count("kind = 'visit'"), "searches": count("kind = 'turn' AND action = 'search'"),
+                    "messages": count("kind = 'turn'"), "clicks": count("kind = 'click'"),
+                    "clickers": _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'click' AND {w}",
+                                        a)[0][0],
+                    "mobile_share": round(mobile / visitors * 100) if visitors else None,
+                    "stores": stores, "sources": sources})
+    last30 = now - 30 * 86400
+    recent = {"people": _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND at > ?",
+                                (last30,))[0][0],
+              "visits": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'visit' AND at > ?", (last30,))[0][0],
+              "searches": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'turn' AND action = 'search' AND at > ?",
+                                  (last30,))[0][0],
+              "clicks": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'click' AND at > ?", (last30,))[0][0],
+              "stores": _rows("SELECT store, COUNT(*) FROM events WHERE kind = 'click' AND at > ? GROUP BY store "
+                              "ORDER BY 2 DESC LIMIT ?", (last30, top), "store n")}
+    return {"now": now, "tz_minutes": tz_minutes, "months": out[::-1], "last30": recent,
+            "first_at": _db.run(f"SELECT MIN(at) FROM events WHERE kind IN {acts}")[0][0]}
 
 
 # ---------- store promo codes (app/coupons.py) ----------

@@ -131,6 +131,13 @@
       <section class="card wide"><h2>آخر نشاط</h2><p class="muted">كل زائر ليه كود قصير (من بصمة مشفرة للـ IP) عشان تعرف مين عمل إيه من غير ما نعرف هو مين.</p><div class="scroll" id="recent"></div></section>
       <section class="card"><h2>آخر الشكاوى والمقترحات</h2><div class="scroll" id="feedback"></div></section>
       <section class="card"><h2>آخر بلاغات «النتيجة دي غلط؟»</h2><div class="scroll" id="reports"></div></section>
+      <section class="card wide" id="trafficCard"><h2>تقرير الزيارات للأفلييت</h2>
+        <p class="muted">الأرقام اللي شبكات الأفلييت بتسأل عليها (زوار في الشهر، بحث، ضغطات على كل متجر)، كل شهر لوحده. انسخ الملخص بالإنجليزي وحطه في الطلب، أو نزّل الجدول CSV وابعته لو طلبوا إثبات.</p>
+        <div class="scroll" id="trafficMonths"></div>
+        <h2 style="margin-top:16px">ملخص آخر ٣٠ يوم (بالإنجليزي، للطلب)</h2>
+        <textarea id="trafficText" readonly dir="ltr" rows="7" style="width:100%;font:13px/1.5 ui-monospace,monospace;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text)"></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" id="trafficCopy">انسخ الملخص</button><button class="btn" type="button" id="trafficCsv">نزّل الجدول CSV</button><span class="muted" id="trafficAff"></span></div>
+      </section>
       <section class="card wide" id="couponsCard"><h2>أكواد الخصم (صفحة <a href="/coupons" target="_blank">/coupons</a>)</h2>
         <p class="muted">حط هنا بس كود جالك من شبكة التسويق (ArabClicks وBoostiny وDCM بيبعتوها في لوحتهم أو على الإيميل) أو كود المتجر نفسه كاتبه في موقعه.
           متنقلش أكواد من مواقع كوبونات تانية: مش بتاعتنا ومش عارفين إذا كانت شغالة. أكواد Admitad بتيجي لوحدها لو حطيت <code>ADMITAD_CLIENT_ID</code> و<code>ADMITAD_CLIENT_SECRET</code> و<code>ADMITAD_WEBSITE_ID</code> على Render.</p>
@@ -427,6 +434,7 @@ async function load() {
   $('#login').hidden = true; $('#dash').hidden = false;
   draw();
   loadCoupons();
+  loadTraffic();
 }
 
 $('#login').addEventListener('submit', async e => {
@@ -440,6 +448,49 @@ $('#login').addEventListener('submit', async e => {
 $('#days').addEventListener('change', load);
 $('#refresh').addEventListener('click', load);
 $('#logout').addEventListener('click', async () => { await fetch('/api/admin/logout', {method: 'POST'}).catch(() => {}); location.reload(); });
+let traffic = null;
+async function loadTraffic() {
+  const r = await fetch(`/api/admin/traffic?tz=${-new Date().getTimezoneOffset()}`).catch(() => null);
+  if (!r || !r.ok) return;
+  traffic = await r.json();
+  const top = m => m.stores.slice(0, 4).map(s => `${esc(s.store)} (${num(s.n)})`).join('، ') || '<span class="muted">—</span>';
+  $('#trafficMonths').innerHTML = table(traffic.months, [
+    ['الشهر', m => `<td dir="ltr">${m.month}${m.end >= traffic.now - 60 ? ' <span class="muted">(لحد النهارده)</span>' : ''}</td>`],
+    ['ناس', m => `<td class="n">${num(m.people)}</td>`],
+    ['زيارات', m => `<td class="n">${num(m.visits)}</td>`],
+    ['بحث', m => `<td class="n">${num(m.searches)}</td>`],
+    ['ضغطات على متاجر', m => `<td class="n">${num(m.clicks)}</td>`],
+    ['موبايل', m => `<td class="n">${m.mobile_share == null ? '—' : num(m.mobile_share) + '٪'}</td>`],
+    ['أكتر متاجر', m => `<td>${top(m)}</td>`]], 'لسه مفيش زيارات متسجلة.');
+  const l = traffic.last30, en = n => new Intl.NumberFormat('en-US').format(n || 0);
+  const site = traffic.site.replace(/^https?:\/\//, '');
+  $('#trafficText').value = [
+    `Website: ${traffic.site}`,
+    'Type: price comparison and shopping assistant for Egypt (Arabic). Shoppers describe what they need, we open the stores\' product pages, check price, size and stock, and link to the store. Also daily deals (/deals), product price pages with price history (/p, /prices) and promo codes (/coupons).',
+    'Traffic: organic and social (Facebook, LinkedIn, WhatsApp shares), search engines. No paid ads, no incentivized clicks, no coupon stuffing, no brand bidding.',
+    `Last 30 days (own server-side analytics): ${en(l.people)} unique users, ${en(l.visits)} visits, ${en(l.searches)} product searches, ${en(l.clicks)} clicks to stores.`,
+    l.stores.length ? 'Clicks by store: ' + l.stores.map(s => `${s.store} ${en(s.n)}`).join(', ') + '.' : '',
+    `Audience: Egypt, ${traffic.months[0] && traffic.months[0].mobile_share != null ? traffic.months[0].mobile_share + '% mobile' : 'mostly mobile'}. Pages: ${site}/about, ${site}/privacy (affiliate disclosure), ${site}/contact.`,
+  ].filter(Boolean).join('\n');
+  $('#trafficAff').textContent = traffic.affiliate.length
+    ? 'متاجر عليها كودنا: ' + traffic.affiliate.join('، ') + (traffic.affiliate_direct.length ? ' · بتتفتح مباشرة (من غير /go): ' + traffic.affiliate_direct.join('، ') : '')
+    : 'لسه مفيش كود أفلييت متحط (AFFILIATE_TAGS)، فالضغطات دي مش بتكسب حاجة.';
+}
+$('#trafficCopy').addEventListener('click', async () => {
+  const t = $('#trafficText'); t.select();
+  try { await navigator.clipboard.writeText(t.value); $('#trafficCopy').textContent = 'اتنسخ ✓'; } catch (e) { document.execCommand('copy'); }
+  setTimeout(() => { $('#trafficCopy').textContent = 'انسخ الملخص'; }, 2000);
+});
+$('#trafficCsv').addEventListener('click', () => {
+  if (!traffic) return;
+  const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = [['month', 'unique_users', 'visitors', 'visits', 'searches', 'chat_messages', 'store_clicks', 'users_who_clicked', 'mobile_percent', 'clicks_by_store', 'top_sources']]
+    .concat(traffic.months.map(m => [m.month, m.people, m.visitors, m.visits, m.searches, m.messages, m.clicks, m.clickers, m.mobile_share,
+      m.stores.map(s => `${s.store}:${s.n}`).join(' '), m.sources.map(s => `${s.source || 'direct'}:${s.people}`).join(' ')]));
+  const blob = new Blob([rows.map(r => r.map(q).join(',')).join('\n')], {type: 'text/csv'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'scoutmm-traffic.csv'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
 async function loadCoupons() {
   const r = await fetch('/api/admin/coupons').catch(() => null);
   if (!r || !r.ok) return;

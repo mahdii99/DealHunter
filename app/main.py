@@ -1143,6 +1143,31 @@ async def event(e: Event, request: Request):
     return {"ok": True}
 
 
+def _home_host() -> str:
+    """The site's own domain once it has one: SITE_URL (e.g. https://scoutmm.com). Empty while it's on onrender.com."""
+    host = (urlparse(os.getenv("SITE_URL", "")).hostname or "").lower()
+    return "" if not host or host.endswith(".onrender.com") else host
+
+
+# kept on the old address: the phone app and the scheduled jobs call the API there, Render's health check and the
+# keep-awake ping ask /health, and the app's sign-in page is opened by the app itself
+_STAY_ON_OLD_HOST = ("/api/", "/health", "/app/")
+
+
+@app.middleware("http")
+async def _to_own_domain(request: Request, call_next):
+    """Once the site has its own domain (SITE_URL), a visitor or a search engine on the old onrender.com address
+    is sent there for good (301), so links shared before the move keep working, Google moves the pages and
+    their ranking to the new address, and an affiliate network reviewing the site sees one address only."""
+    home = _home_host()
+    host = (request.url.hostname or "").lower()
+    if (home and host.endswith(".onrender.com") and request.method in ("GET", "HEAD")
+            and not request.url.path.startswith(_STAY_ON_OLD_HOST)):
+        query = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(f"https://{home}{request.url.path}{query}", status_code=301)
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def _job_heartbeat(request: Request, call_next):
     """Each scheduled job (a /api/cron/... call with the CRON_SECRET header) leaves a mark when it starts and when it
@@ -1238,6 +1263,23 @@ async def admin_stats(request: Request, days: int = Query(7, ge=1, le=db.EVENTS_
     except Exception:
         log.exception("admin: searches left failed")
     return JSONResponse(stats, headers=NO_INDEX)
+
+
+@app.get("/api/admin/traffic")
+async def admin_traffic(request: Request, months: int = Query(6, ge=1, le=7), tz: int = Query(0, ge=-840, le=840)):
+    """Traffic proof for affiliate applications: per month visitors, searches and store links opened (db.traffic_report),
+    and which stores have our code (AFFILIATE_TAGS) and which open straight (Amazon)."""
+    if not admin.is_admin(request.cookies.get(admin.COOKIE)):
+        raise HTTPException(401, "sign in")
+    try:
+        report = await asyncio.to_thread(db.traffic_report, months, tz)
+    except Exception:
+        log.exception("admin traffic report failed")
+        raise HTTPException(503, "database unavailable")
+    report["affiliate"] = sorted(affiliate.rules())
+    report["affiliate_direct"] = affiliate.direct_domains()
+    report["site"] = f"https://{_home_host()}" if _home_host() else _site(request)
+    return JSONResponse(report, headers=NO_INDEX)
 
 
 def _web_per_search(month_start: float) -> float | None:
@@ -1730,7 +1772,7 @@ def config():
             "markets": [{"code": m.code, "name_ar": m.country_ar, "name_en": m.country_en, "currency_ar": m.currency_ar,
                          "currency": m.currency, "enabled": m.code in live} for m in market.MARKETS.values()],
             "google_client_id": accounts.google_client_id(), "email_alerts": accounts.email_enabled(),
-            "affiliate": affiliate.rules(),
+            "affiliate": affiliate.rules(), "affiliate_direct": affiliate.direct_domains(),
             "regions": [{"code": c, "name": market.MARKETS[c].country_ar, "currency": market.MARKETS[c].currency_ar,
                          "live": c in live} for c in accounts.REGIONS]}
 
@@ -2606,7 +2648,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
             f'<span class="st">{e(sname)}{" · أرخص سعر" if i == 0 and len(offers) > 1 else ""}</span>'
             f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money(o["price"])} {was}</span>{label}'
             f'<span class="ok2">✓ السعر ده ظهر في صفحة المتجر <span data-ts="{o["checked_at"]:.0f}"></span></span></div>'
-            f'<div class="oa"><a class="go" href="/go?src=p&amp;u={quote(o["url"], safe="")}" target="_blank" '
+            f'<div class="oa"><a class="go" {_store_href(o["url"], "p")} target="_blank" '
             f'rel="noopener nofollow sponsored">افتح في {e(sname)}</a>'
             f'<button type="button" class="follow" data-url="{e(o["url"])}" data-title="{e(o["title"])}" '
             f'data-store="{e(o["store"])}" data-image="{e(o.get("image") or "")}" data-price="{o["price"]}">'
@@ -2692,6 +2734,38 @@ def _pic(url: str | None, alt: str = "", icon: str = "🛍️", ours: bool = Fal
 
 
 # picFail/picOk for _pic: in the head of every page, so they're there before any picture loads or fails
+def _aff_note() -> str:
+    """The commission disclosure under every page with store links, once any store link carries our code. Amazon
+    Associates asks for its own sentence wherever its links are, and that its price at checkout is the one that counts."""
+    rules = affiliate.rules()
+    if not rules:
+        return ""
+    note = ("بعض لينكات المتاجر فيها كود شراكة بتاعنا: لو اشتريت ممكن ناخد عمولة صغيرة من المتجر، والسعر عليك هو هو. "
+            "الأسعار والتوافر صحيحة وقت ما اتشيّكت (مكتوب جنب كل سعر)، والسعر اللي في صفحة المتجر وقت الشراء هو اللي بيتطبق.")
+    if any("amazon." in d for d in rules):
+        note += " بصفتنا مشتركين في برنامج أمازون للشركاء (Amazon Associates)، بنكسب من عمليات الشراء المؤهلة."
+    return f'<p class="aff">{note}</p>'
+
+
+def _store_href(url: str, src: str) -> str:
+    """A store link's attributes on our own pages: through /go (counted on our server, our code added there), or
+    straight to the store with our code for programs that forbid redirects (affiliate.direct_link: Amazon), counted
+    by CLICK_JS with a beacon instead."""
+    from html import escape
+    from urllib.parse import quote
+    direct = affiliate.direct_link(url)
+    if direct:
+        return f'href="{escape(direct)}" data-c="{src}" data-u="{escape(url)}"'
+    return f'href="/go?src={src}&amp;u={quote(url, safe="")}"'
+
+
+# counts a click on a direct store link (see _store_href): the same "click" the chat page sends, src as its request
+CLICK_JS = """<script>document.addEventListener('click',function(ev){var a=ev.target.closest&&ev.target.closest('a[data-c]');
+if(!a)return;try{var u=a.dataset.u,b=JSON.stringify({kind:'click',url:u,store:new URL(u).hostname.replace(/^www\\./,''),
+request:a.dataset.c});if(!navigator.sendBeacon||!navigator.sendBeacon('/api/event',new Blob([b],{type:'application/json'})))
+fetch('/api/event',{method:'POST',body:b,headers:{'Content-Type':'application/json'},keepalive:true})}catch(e){}},true)</script>"""
+
+
 PIC_JS = """<script>function picFail(i){var n=+(i.dataset.n||0),a=(i.dataset.alt||'').split(' ').filter(Boolean);
 i.dataset.n=n+1;if(n<a.length){if(n)setTimeout(function(){i.src=a[n]},2500);else i.src=a[0];return}
 var b=i.parentNode;if(b)i.insertAdjacentHTML('afterend','<span class="ph" aria-hidden="true">'+(i.dataset.ph||'🛍️')+'</span>');i.remove()}
@@ -2897,7 +2971,7 @@ def _deals_html(got: dict, site: str) -> str:
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
             f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" '
             f'data-u="{e(d["url"])}" data-k="{"ok" if sure else "store"}"{" data-new=1" if fresh else ""}>'
-            f'<a class="dl" href="/go?src=deals&amp;u={quote(d["url"], safe="")}" '
+            f'<a class="dl" {_store_href(d["url"], "deals")} '
             f'target="_blank" rel="noopener nofollow sponsored"><span class="pic">{img}'
             f'{badge}'
             f'{"<b class=nw>📉 نزل النهارده</b>" if fresh else ""}'
@@ -2994,7 +3068,7 @@ def _shell(page: str, site: str, head: str = "") -> str:
                    for k, t in (("deals", "🔥 العروض"), ("p", "📱 الأسعار"), ("prices", "📊 مؤشر الأسعار"),
                                 ("coupons", "🏷️ أكواد الخصم")))
     return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
-            .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
+            .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", _aff_note()).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
 
 DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">
@@ -3036,7 +3110,7 @@ h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12
 .go{text-align:center;background:var(--accent);color:var(--on);padding:8px;border-radius:10px;text-decoration:none;font-weight:600}.src{font-size:12px;color:var(--muted)}
 .empty{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}a{color:var(--accent)}[hidden]{display:none!important}
 .cta{display:inline-block;margin:16px 0 0;color:var(--accent);font-weight:600}
-.sf{display:flex;flex-wrap:wrap;gap:6px 18px;border-top:1px solid var(--border);margin-top:28px;padding-top:14px;font-size:13px}.sf a{color:var(--muted)}
+.sf .aff{flex-basis:100%;margin:0;color:var(--muted)}.sf{display:flex;flex-wrap:wrap;gap:6px 18px;border-top:1px solid var(--border);margin-top:28px;padding-top:14px;font-size:13px}.sf a{color:var(--muted)}
 .crumbs{font-size:13px;color:var(--muted);margin:0 0 10px}.crumbs a{color:var(--muted)}
 .offers{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .offer{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px;flex-wrap:wrap}
@@ -3092,7 +3166,7 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 <h1>{H1}</h1><p class="lead">{LEAD}</p>
 {BODY}
 <a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
-<footer class="sf"><a href="/about">عن ScoutMM</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a></footer>
+<footer class="sf"><a href="/about">عن ScoutMM</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
 </main><script>
 document.querySelectorAll('[data-ts]').forEach(function(el){var d=new Date(el.dataset.ts*1000);
 el.textContent='الساعة '+d.toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+' يوم '+d.toLocaleDateString('ar-EG',{weekday:'long'});});
