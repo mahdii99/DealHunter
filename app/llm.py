@@ -74,6 +74,22 @@ def live_searches() -> int:
     return _LIVE
 
 
+SHOPPER_FIRST_WAIT = 90  # seconds background work waits at most, before each piece of CPU work, for live searches
+
+
+async def shopper_first() -> None:
+    """Background work (cron jobs: price pages, deals, store prices, followed products, learning a store) waits here
+    while a shopper's search runs. The free server has a tenth of a CPU: a job parsing store pages at the same time
+    took most of it, and the shopper's search waited frozen (live 2026-12-10: 21-35 s of a 43-50 s search frozen by
+    the CPU quota with only 4-6 CPU-s used)."""
+    if not _BACKGROUND.get():
+        return
+    waited = 0.0
+    while _LIVE > 0 and waited < SHOPPER_FIRST_WAIT:
+        await asyncio.sleep(0.5)
+        waited += 0.5
+
+
 BUSY_TEXT = "الموديلات المجانية مشغولة دلوقتي"
 
 

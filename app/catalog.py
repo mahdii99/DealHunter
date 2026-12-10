@@ -295,6 +295,7 @@ def _robot_check(html: str) -> bool:
 
 
 async def _page(client: httpx.AsyncClient, url: str) -> list[Product]:
+    await llm.shopper_first()  # a shopper's search running: it gets the server's small CPU first
     if not await fetchers.robots_allows(client, url):
         raise Blocked(f"robots.txt: {fetchers.robots_reason(url)}")
     r = await client.get(url, headers=BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)

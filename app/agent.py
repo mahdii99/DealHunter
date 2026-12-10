@@ -1202,7 +1202,7 @@ def cpu_clock() -> dict:
     """The server's CPU so far: this process's own CPU seconds, and (Linux containers) the whole container's CPU use
     and the time its CPU quota froze it. Render's free plan gives a tenth of a CPU: a search whose steps wait for the
     CPU, not for stores or models, shows it as frozen time (the live check prints it per step)."""
-    out = {"wall": time.monotonic(), "cpu": time.process_time()}
+    out = {"wall": time.monotonic(), "cpu": time.process_time(), "other": (_OTHER_WORK.get("other") or [0.0])[0]}
     for path, use, frozen, scale in (("/sys/fs/cgroup/cpu.stat", "usage_usec", "throttled_usec", 1e6),
                                      ("/sys/fs/cgroup/cpu,cpuacct/cpu.stat", "", "throttled_time", 1e9),
                                      ("/sys/fs/cgroup/cpu/cpu.stat", "", "throttled_time", 1e9)):
@@ -1235,9 +1235,10 @@ def _timed(fn, args: tuple, kwargs: dict):
     """`fn` measured in the thread that runs it (its own CPU, not the wait for the CPU): counted in the request that
     asked for it, even when that request stopped waiting (its CPU was spent all the same)."""
     rec = _WORK.get()
-    if rec is None:
-        return lambda: fn(*args, **kwargs)
-    key = _work_key(fn, args)
+    if rec is None:  # work outside a shopper's request (cron jobs, the server's own clock): counted all together
+        rec, key = _OTHER_WORK, "other"
+    else:
+        key = _work_key(fn, args)
 
     def run():
         t = time.thread_time()
@@ -1250,10 +1251,12 @@ def _timed(fn, args: tuple, kwargs: dict):
     return run
 
 
+_OTHER_WORK: dict = {}  # worker-thread CPU of work outside shoppers' requests (cpu_clock()'s "other")
 _TO_THREAD = asyncio.to_thread
 
 
 async def _to_thread_timed(func, /, *args, **kwargs):
+    await llm.shopper_first()  # background work waits while a shopper's search runs (the CPU is theirs)
     return await _TO_THREAD(_timed(func, args, kwargs))
 
 
@@ -2019,6 +2022,7 @@ async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str
     `patient`: a background check (today's deals list), where nobody waits: the page gets PATIENT_PAGE_TIMEOUT, and a
     slow answer neither makes the site "slow" for shoppers' searches nor is skipped for it (live 2026-11-28: two
     slow Jumia pages in a row left 189 of its 194 deals unchecked for the rest of the run)."""
+    await llm.shopper_first()  # (background checks: after the shoppers' searches)
     host = _host(url)
     # a well-known store that answered us before is always asked itself: its slowness is mostly our own busy CPU
     # during a search, and the reader can't stand in for it (Jumia shows the reader a challenge page, live 2026-12-02)
