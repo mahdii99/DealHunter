@@ -19,6 +19,7 @@ import json
 import logging
 import re
 import os
+import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1890,6 +1891,7 @@ class HostSlow(Exception):
 # at all. Only to waste less time; every page is still opened (or skipped) under the same rules.
 HOST_SLOW_AFTER = 2         # timeouts in a row before a site's pages skip our own request
 HOST_SLOW_SECONDS = 1800    # ... for this long, then it's tried again
+REFUSED_RETRY_WAIT = 2.0  # seconds before a page refused with a "come back later" robot check is asked once more
 BOT_FIRST_SECONDS = 24 * 3600  # a site that refused the browser-like request but let our crawler name in: name first
 UNREADABLE_AFTER = 2        # searches in a row where neither we nor the reader service opened a site's pages
 UNREADABLE_SECONDS = 3 * 3600  # ... then its pages aren't picked for this long (their slots go to other stores)
@@ -2154,12 +2156,23 @@ async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: fl
     name first next time."""
     bot_first = host["bot_until"] > time.time()
     timeout = timeout or PAGE_TIMEOUT
+    t0 = time.monotonic()
     r = await client.get(url, headers=catalog.BOT_HEADERS if bot_first else HEADERS, follow_redirects=True,
                          timeout=timeout)
     if not bot_first and _refused(r):
         r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
         if r.status_code < 400:
             host["bot_until"] = time.time() + BOT_FIRST_SECONDS
+    # "come back later" (a 503/429 robot check, not a 403): Amazon turns the server's address away in waves, a page
+    # refused one second opens a few seconds later (live 2026-12-10 21:20-21:27 UTC: /dp/ pages 503 in one check, 200
+    # for our crawler name in the next). Once more under our crawler name after a short pause, when the page's time
+    # still has room for it; a second refusal stands (we never get past a robot check, only ask again later)
+    if r.status_code != 403 and _refused(r) and time.monotonic() - t0 + REFUSED_RETRY_WAIT + 4 < timeout:
+        host["refused"] = host.get("refused", 0) + 1
+        await asyncio.sleep(REFUSED_RETRY_WAIT * (0.75 + random.random() / 2))
+        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
+        if not _refused(r):
+            host["refused_then_opened"] = host.get("refused_then_opened", 0) + 1
     return r
 
 
