@@ -1141,7 +1141,10 @@ def _text(provider: str, r: httpx.Response) -> str:
         # the answer parts are the reply (live 2026-12-09: Gemma's "bad reply" was its thoughts read as the answer)
         parts = data["candidates"][0]["content"]["parts"]
         return "".join(p.get("text") or "" for p in parts if not p.get("thought")) or parts[-1]["text"]
-    return data["choices"][0]["message"]["content"]
+    content = data["choices"][0]["message"]["content"]
+    if isinstance(content, (dict, list)):  # Cloudflare's JSON mode hands the answer back already parsed
+        return json.dumps(content)
+    return content
 
 
 async def _attempts(client: httpx.AsyncClient) -> list[tuple]:
@@ -1210,7 +1213,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
     async with httpx.AsyncClient(timeout=max(timeout, GEMMA_BACKGROUND_TIMEOUT) if behind else timeout) as client:
         # a model whose free daily requests are used up (or, for background work, all but the shoppers' share) is
         # not asked: a 429 would only cost time, and background work must leave the rest of the day to shoppers
-        attempts = [a for a in await _attempts(client) if not over_budget(a[0], a[1], behind)]
+        every = await _attempts(client)
+        attempts = [a for a in every if not over_budget(a[0], a[1], behind)]
+        skipped = {a[1]: "daily limit" for a in every if a not in attempts}
         if not attempts:
             _failed(step, "every model", "daily budget used")
             problems.note("llm_budget", f"step {step}: every model is at its daily "
@@ -1222,8 +1227,10 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         need = need_tokens(prompt)
 
         def resting(a) -> bool:
-            return (_COOLDOWN.get(a[1], 0) > now or minute_short(a[1], need, now) > 0
-                    or _BAD.get((quota_day(a[1]), a[1], step), 0) >= BAD_REPLIES)
+            return _COOLDOWN.get(a[1], 0) > now or minute_short(a[1], need, now) > 0
+
+        def bad(a) -> bool:  # gave non-JSON answers to this step today: asked after the others, never left out
+            return _BAD.get((quota_day(a[1]), a[1], step), 0) >= BAD_REPLIES
 
         def tier(a) -> int:
             """Bulk work (reading pages, light steps): the fast providers' smaller models (the biggest daily
@@ -1243,7 +1250,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             if prefer == "strong":
                 return strong(a[1], a[0])
             return bool(prefer) and a[0] == prefer
-        attempts.sort(key=lambda a: (resting(a),
+        attempts.sort(key=lambda a: (resting(a), bad(a),
                                      not behind and _giant(a[1]),  # too slow for a shopper: only when all else fails
                                      tier(a) if bulk else 0,
                                      # bulk work leaves Groq's few free tokens a day (200K a model) to plans and judges
@@ -1262,6 +1269,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             ready = sorted((a for a in attempts if hard_wait(a[1], now) < (budget or TOTAL_BUDGET)),
                            key=lambda a: (hard_wait(a[1], now), a[1] in _SOFT))
             if not ready:
+                for a in attempts[:12]:
+                    _failed(step, a[1], f"skipped: resting {hard_wait(a[1], now):.0f}s")
                 _failed(step, "every model", "resting")
                 problems.note("llm_busy", f"step {step}: every model is resting")
                 raise LLMError(BUSY_TEXT, details="every model is resting")
@@ -1427,6 +1436,17 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         _rest(model)
             if running:
                 await asyncio.gather(*running, return_exceptions=True)  # let them stop before the client closes
+    # why the models that weren't asked were left out (the live check prints them with the failures): a busy
+    # answer must show whether quota was really gone or our own rests kept models out
+    now = time.time()
+    for a in every:
+        if a[1] in tries or a[1] in skipped:
+            continue
+        wait = _COOLDOWN.get(a[1], 0) - now
+        skipped[a[1]] = (f"resting {wait:.0f}s" + (" (soft)" if a[1] in _SOFT else "") if wait > 0
+                         else "minute tokens" if minute_short(a[1], need, now) else "not reached in time")
+    for model, why in list(skipped.items())[:12]:
+        _failed(step, model, "skipped: " + why)
     problems.note("llm_busy", f"step {step}: " + ", ".join(errors[-8:] or ["timeout"]))
     raise LLMError(BUSY_TEXT, details=", ".join(errors[-8:] or ["timeout"]))
 

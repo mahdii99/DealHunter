@@ -2854,3 +2854,28 @@ def test_plan_retries_an_overloaded_model_within_its_time(monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
     assert asyncio.run(llm.ask_json("plan", step="plan", budget=5)) == {"ok": 1}
     assert len(calls) == 2
+
+
+def test_cloudflare_json_mode_answer_already_parsed():
+    r = httpx.Response(200, json={"choices": [{"message": {"content": {"action": "search"}}}]})
+    assert llm._json(llm._text("cloudflare", r)) == {"action": "search"}
+
+
+def test_busy_answer_says_why_models_were_left_out(monkeypatch):
+    monkeypatch.setattr(llm, "_COOLDOWN", {"gemini-flash-lite-latest": time.time() + 50})
+    monkeypatch.setattr(llm, "_SOFT", set())
+    monkeypatch.setattr(llm, "PERSIST", False)
+    monkeypatch.setattr(llm, "_save_state", lambda: None)
+
+    async def fails(client, model, prompt, on_text=None):
+        return httpx.Response(401, text="no")
+
+    async def attempts(client):
+        return [("gemini", "gemini-flash-lite-latest", fails), ("nvidia", "meta/llama-3.3-70b-instruct", fails)]
+    monkeypatch.setattr(llm, "_attempts", attempts)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    llm.reset_usage()
+    with pytest.raises(llm.LLMError):
+        asyncio.run(llm.ask_json("plan", step="plan", budget=3))
+    fails_seen = llm.usage()["by_step"]["plan"]["fails"]
+    assert any(k.startswith("gemini-flash-lite-latest: skipped: resting") for k in fails_seen)
