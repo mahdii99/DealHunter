@@ -4159,6 +4159,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "suggested_products": _found_suggestions(plan, picks),
         "queries": searched if source == "web" else queries,
         "from_catalog": len(stocked),
+        # what the index and our price pages were asked for, and gave (the live check shows it)
+        "index": {"product": plan.get("product"), "need_based": plan.get("need_based"), "indexed": len(indexed),
+                  "price_pages": len(shelf_all or [])},
         "requirements": plan.get("requirements", []),
         "options": options,
         "max_price": maxp, "min_price": minp,
@@ -5259,6 +5262,7 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     rows = _db_safe(db.catalog_like, words, market.current().code, time.time() - catalog.FRESH_HOURS * 3600,
                     300, time.time() - catalog.FOUND_DAYS * 86400, sections, minp, maxp) or []
     kind_words = set(kind.split())
+    want_kinds = kinds_in(kind)
     want_part = wants_accessory(kind)
     out = []
     for r in rows:
@@ -5270,9 +5274,12 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
             continue
         their_kind = str(a.get("kind") or "").lower().split()
         theirs = set(their_kind)
-        if not theirs or not (kind_words <= theirs or theirs <= kind_words):
+        # the same kind in other words ("notebook", "business laptop", "laptop computer" are all laptops: a planner
+        # writing one and the index the other found 2 laptops of 16 under 20,000, live 2026-12-10)
+        alike = bool(want_kinds and not want_part and want_kinds == kinds_in(" ".join(their_kind)))
+        if not theirs or not (alike or kind_words <= theirs or theirs <= kind_words):
             continue
-        if their_kind[-1] != kind.split()[-1]:
+        if not alike and their_kind[-1] != kind.split()[-1]:
             # the last word names what the product is: a "laptop table" or a "phone holder" isn't a laptop or a
             # phone (live 2026-12-04: a 197 EGP folding laptop table was the first "laptop" under 20,000)
             continue
