@@ -3094,3 +3094,29 @@ def test_judge_sees_preferences_apart_from_requirements():
     assert 'Requirements: ["No Frost"]' in prompt and '["smaller capacity"]' in prompt
     assert "never dropped or made" in prompt and "ONLY if NO candidate meets every" in prompt
     assert "عايزها نو فروست" in agent.UNDERSTAND_PROMPT and '"preferences"' in agent.UNDERSTAND_PROMPT
+
+
+def test_background_cpu_work_waits_while_a_shopper_searches(monkeypatch):
+    """Cron jobs' CPU work (parsing pages in a worker thread) waits for a running shopper's search: the free server's
+    small CPU goes to the shopper first."""
+    import asyncio
+    from app import agent, llm
+    monkeypatch.setattr(llm, "SHOPPER_FIRST_WAIT", 5)
+    order = []
+
+    async def main():
+        async def job():
+            llm.background()
+            await asyncio.to_thread(order.append, "job")
+
+        async def shopper():
+            with llm.live():
+                await asyncio.sleep(0.8)
+                await asyncio.to_thread(order.append, "shopper")
+
+        s = asyncio.create_task(shopper())
+        await asyncio.sleep(0.1)
+        await asyncio.gather(job(), s)
+    asyncio.run(main())
+    assert order == ["shopper", "job"]
+    assert agent.cpu_clock()["other"] >= 0
