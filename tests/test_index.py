@@ -345,3 +345,19 @@ def test_a_budget_finds_the_cheap_ones_among_hundreds_of_dearer_newer_laptops():
     catalog.guess_unread("EG")
     got = agent._index_offers({"product": {"kind": "laptop"}}, maxp=20000)
     assert [p.price for p in got] == [9540]
+
+
+def test_a_store_turning_us_away_now_leaves_its_places_to_one_that_opens(monkeypatch):
+    """Live 2026-12-10: Amazon answered 503, yet 4 of the 5 study laptops picked were Amazon's (never checkable, so
+    never shown): 1 result. Jumia's renewed laptops fill those places instead."""
+    rows = [{"url": f"https://www.amazon.eg/dp/B0{i}", "store": "Amazon.eg", "price": 12000 + i,
+             "title": f"HP EliteBook 8{i}0 G6 Laptop Intel Core i5 8GB 256GB"} for i in range(3)]
+    rows += [{"url": f"https://www.jumia.com.eg/zbook-{i}.html", "store": "Jumia", "price": 15000 + i * 900,
+              "title": f"Renewed HP ZBook Firefly 1{i} G8 Laptop i5 8GB 256GB"} for i in range(6)]
+    db.save_catalog(rows, "EG", "laptops")
+    catalog.guess_unread("EG")
+    monkeypatch.setitem(agent._HOSTS, "amazon.eg", {"refusing_until": time.time() + 600})
+    got = agent._index_offers({"product": {"kind": "laptop"}}, maxp=20000)
+    assert {p.store for p in got} == {"Jumia"} and len(got) == 6
+    monkeypatch.setitem(agent._HOSTS, "amazon.eg", {"refusing_until": 0.0})
+    assert {p.store for p in agent._index_offers({"product": {"kind": "laptop"}}, maxp=20000)} == {"Jumia", "Amazon.eg"}

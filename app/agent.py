@@ -2173,7 +2173,26 @@ async def _get_page(client: httpx.AsyncClient, url: str, host: dict, timeout: fl
         r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=timeout)
         if not _refused(r):
             host["refused_then_opened"] = host.get("refused_then_opened", 0) + 1
+    # a store turning us away right now: its offers from our price list wait behind other stores' for a while (they
+    # couldn't be checked on their pages, so they'd never be shown: live 2026-12-10, 4 of 5 study laptops the judge
+    # picked were Amazon's while Amazon answered 503, and the answer had 1 laptop)
+    host["refusing_until"] = time.time() + REFUSING_SECONDS if _refused(r) else 0.0
     return r
+
+
+REFUSING_SECONDS = 20 * 60
+
+
+def refusing(url: str) -> bool:
+    """The store's pages turned us away at the last try, a few minutes ago at most."""
+    return _HOSTS.get(trust.domain(url), {}).get("refusing_until", 0.0) > time.time()
+
+
+def _reachable_first(offers: list[Product]) -> list[Product]:
+    """Offers of stores whose pages open for us now, then (only when those are few) the ones of stores turning us
+    away, which may open again by the time they're checked."""
+    ok = [p for p in offers if not refusing(p.url)]
+    return ok if len(ok) >= MIN_RESULTS else ok + [p for p in offers if refusing(p.url)]
 
 
 def _listed_products(html: str, url: str, words: str) -> list[Product]:
@@ -3794,7 +3813,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # the index's products with the attributes the shopper asked for: checked and shown in seconds, no LLM call
     indexed = await asyncio.to_thread(_index_offers, plan, minp, maxp)
     have = {p.url for p in stocked}
-    stocked = stocked + [p for p in indexed if p.url not in have]
+    stocked = _reachable_first(stocked + [p for p in indexed if p.url not in have])
+    indexed = _reachable_first(indexed)
     covered = {trust.domain(p.url) for p in stocked}
     judged: dict = {}
     quick = indexed or _shelf_firsts(stocked, raw, plan, minp, maxp)
@@ -5285,11 +5305,15 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
         out = fits
     elif fits:
         out = fits + [p for p in out if p not in fits]
-    # several stores and, for a need, several models: not the 12 cheapest colors of one phone in one store
+    # several stores and, for a need, several models: not the 12 cheapest colors of one phone in one store. A store
+    # whose pages turn us away now doesn't count: when one store is left, it fills the places
+    out = _reachable_first(out)
+    stores = {p.store for p in out if not refusing(p.url)}
+    cap = PER_STORE_FIRST // 2 if len(stores) > 1 else INDEX_MAX
     by_store: dict[str, int] = {}
     picked = []
     for p in _varied(out, plan, PER_MODEL_SHOWN):
-        if by_store.get(p.store, 0) < PER_STORE_FIRST // 2:
+        if by_store.get(p.store, 0) < cap:
             by_store[p.store] = by_store.get(p.store, 0) + 1
             picked.append(p)
     return picked[:INDEX_MAX]
