@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser, LexborNode as Node
 
@@ -34,6 +35,11 @@ RELEARN_AFTER = 2   # failures in a row before the store is learned again
 MAX_CANDIDATES = 14
 ENABLED = True      # (tests turn it off unless they check it)
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+_HAS_ARABIC_DIGIT = re.compile("[٠-٩٬٫]")
+
+
+def _latin(text: str) -> str:
+    return text.translate(_ARABIC_DIGITS) if _HAS_ARABIC_DIGIT.search(text) else text
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _BUY_WORDS = re.compile(r"add.to.(?:cart|bag|basket)|buy now|[أا]ضف|اشتر|out.of.stock|sold.out|unavailable|"
                         r"غير متوفر|نفذ|نفدت|خلصان|in.stock|متوفر|notify me", re.I)
@@ -58,7 +64,7 @@ that appears only when it is sold out. Prefer selectors that match 1 element. Re
 
 
 def _number(text: str) -> float | None:
-    m = _NUM.search((text or "").translate(_ARABIC_DIGITS))
+    m = _NUM.search(_latin(text or ""))
     if not m:
         return None
     try:
@@ -141,15 +147,28 @@ def apply(recipe: dict, html: str) -> tuple[float | None, bool | None]:
         return None, None
 
 
+RECIPE_KEEP_SECONDS = 60  # a store's recipe row read from the database once a minute, not for every page
+_KEPT: dict[str, tuple[float, dict | None]] = {}
+
+
 def _load(domain: str) -> dict | None:
+    """The store's recipe row (or None). Every page of a search asked the database again (several steps per page,
+    a network round trip each to the free Postgres): kept RECIPE_KEEP_SECONDS, and dropped when its counts change
+    (a use is counted on the kept row too, so the spot checks come at the same pace)."""
+    now = time.monotonic()
+    if (got := _KEPT.get(domain)) is not None and now - got[0] < RECIPE_KEEP_SECONDS:
+        return got[1]
     try:
         row = db.get_recipe(domain)
         if row:
             row["recipe"] = json.loads(row["recipe"])
-        return row
     except Exception as e:  # the database is down: the LLM reads the page
         log.warning("recipe: database: %s", e)
         return None
+    if len(_KEPT) > 500:
+        _KEPT.clear()
+    _KEPT[domain] = (now, row)
+    return row
 
 
 def read(url: str, html: str) -> tuple[float, bool | None] | None:
@@ -176,6 +195,10 @@ def read(url: str, html: str) -> tuple[float, bool | None] | None:
 
 
 def _safe(fn, *args):
+    if fn is db.recipe_result and args[1] is None and (got := _KEPT.get(args[0])) and got[1]:
+        got[1]["uses"] += 1  # (the kept row counts the use too)
+    elif fn in (db.recipe_result, db.save_recipe):
+        _KEPT.pop(args[0], None)  # its counts or its recipe changed: read again next time
     try:
         return fn(*args)
     except Exception as e:

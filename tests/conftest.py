@@ -51,6 +51,7 @@ def _no_result_page_check(monkeypatch):
     agent._READ_CACHE.clear()  # a page read in one test is never answered from another test's read
     from app import recipes
     monkeypatch.setattr(recipes, "ENABLED", False)  # tests that check it turn it on
+    recipes._KEPT.clear()  # (a recipe row kept from another test's database)
     from app import judgemodel, optionlearn
     monkeypatch.setattr(optionlearn, "ENABLED", False)
     monkeypatch.setattr(judgemodel, "ENABLED", False)

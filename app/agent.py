@@ -4507,7 +4507,7 @@ def _price_moved(html: str, before: float, now: float) -> bool:
     cheapest size), and the price we had may be the right one."""
     if not before / 2 <= now <= before * 2:
         return False
-    seen = extract_mod._visible_numbers(html.translate(_ARABIC_DIGITS))
+    seen = _shown_numbers(html)
     return now in seen and before not in seen
 
 
@@ -4921,8 +4921,27 @@ def shows(shown: set[float], price: float) -> bool:
     return price in shown or int(price) in shown
 
 
-def _shown_numbers(page: str) -> set[float]:
-    return extract_mod._visible_numbers(page.translate(_ARABIC_DIGITS))
+_SHOWN_KEPT: "OrderedDict[tuple[int, int], frozenset[float]]" = OrderedDict()  # (by the page's hash: no page kept)
+_SHOWN_KEPT_MAX = 48
+_SHOWN_LOCK = threading.Lock()
+
+
+def _shown_numbers(page: str) -> frozenset[float]:
+    """The numbers a shopper sees on the page. One store page is asked this by several steps of the same search (the
+    first results' check, the web round, the final check, the price-moved test...) and each took 0.1-0.25 s of
+    the free server's CPU for an Amazon page: worked out once per page text (the last few kept)."""
+    key = (len(page), hash(page))
+    with _SHOWN_LOCK:
+        got = _SHOWN_KEPT.get(key)
+        if got is not None:
+            _SHOWN_KEPT.move_to_end(key)
+            return got
+    got = frozenset(extract_mod._visible_numbers(cards_mod.latin_digits(page)))
+    with _SHOWN_LOCK:
+        _SHOWN_KEPT[key] = got
+        while len(_SHOWN_KEPT) > _SHOWN_KEPT_MAX:
+            _SHOWN_KEPT.popitem(last=False)
+    return got
 
 
 async def checked_only(picks: list[Product], options: str = "", patient: bool = False,
