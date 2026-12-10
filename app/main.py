@@ -831,6 +831,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     d["web_searches"] = websearch.usage()  # this turn's web searches per service (the live check prints them)
     d["llm_pages"] = agent.llm_pages()  # (the live check shows which store pages still needed an LLM read)
     d["server"] = server_state()  # the live check prints it: a restart (memory, health check) shows as a small uptime
+    d["timeline"] = agent.timeline()  # when each step ended and the CPU used by then (the live check prints it)
     if user:
         await asyncio.to_thread(_personalize, d, user)
     if d.get("action") == "search":
@@ -947,10 +948,14 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         hits, words = [], ""
         if not turn.shown:  # a new request: the planner checks the product against the web in the same call
             words = agent.plain_request([next(m["text"] for m in messages if m["role"] == "user")])
+            th = time.monotonic()
             hits = await agent.shopper_hits(words)
+            agent.TIMES["hits"] = round(time.monotonic() - th, 1)
         try:
+            tp = time.monotonic()
             plan = await agent.plan_turn(messages, turn.request, [r.model_dump() for r in turn.shown], (lo, hi),
                                          hits=hits, hits_for=words)
+            agent.TIMES["plan"] = round(time.monotonic() - tp, 1)  # (with plan_market, its second call, if any)
             if plan_key and not DEMO:
                 await _db(db.save_search, plan_key, market.current().code, plan)
         except agent.llm.LLMError as e:

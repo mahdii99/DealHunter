@@ -85,6 +85,10 @@ def report(text: str, got: dict) -> str:
              "  failed models: " + ("; ".join(f"{k}: " + ", ".join(f"{m} x{n}" for m, n in v["fails"].items())
                                           for k, v in (used.get("by_step") or {}).items() if v.get("fails")) or "-"),
              "  time per step: " + ", ".join(f"{k} {v}" for k, v in (d.get("timings") or {}).items()),
+             "  timeline (ended at s | cpu s; box = whole container, frozen = waited for the CPU quota): " + (", ".join(
+                 f"{k} {v.get('wall')}|{v.get('cpu')}" + (f"|box {v['box_cpu']}" if "box_cpu" in v else "")
+                 + (f"|frozen {v['frozen']}" if "frozen" in v else "")
+                 for k, v in sorted((d.get("timeline") or {}).items(), key=lambda kv: kv[1].get("wall", 0))) or "-"),
              "  server: " + (", ".join(f"{k} {v}" for k, v in (d.get("server") or {}).items()) or "-"),
              "  web searches: " + (", ".join(f"{k} {v}" for k, v in (d.get("web_searches") or {}).items()) or "-"),
              f"  store errors: {d.get('store_errors') or '-'}",
