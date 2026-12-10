@@ -1203,6 +1203,12 @@ def cpu_clock() -> dict:
     and the time its CPU quota froze it. Render's free plan gives a tenth of a CPU: a search whose steps wait for the
     CPU, not for stores or models, shows it as frozen time (the live check prints it per step)."""
     out = {"wall": time.monotonic(), "cpu": time.process_time(), "other": (_OTHER_WORK.get("other") or [0.0])[0]}
+    try:  # the event loop's own thread (network, TLS, JSON, everything not sent to a worker thread)
+        with open(f"/proc/self/task/{_LOOP_TID}/stat") as f:
+            ticks = f.read().rsplit(")", 1)[1].split()
+        out["loop"] = (int(ticks[11]) + int(ticks[12])) / _TICKS
+    except (OSError, IndexError, ValueError):
+        pass
     for path, use, frozen, scale in (("/sys/fs/cgroup/cpu.stat", "usage_usec", "throttled_usec", 1e6),
                                      ("/sys/fs/cgroup/cpu,cpuacct/cpu.stat", "", "throttled_time", 1e9),
                                      ("/sys/fs/cgroup/cpu/cpu.stat", "", "throttled_time", 1e9)):
@@ -1219,6 +1225,11 @@ def cpu_clock() -> dict:
     return out
 
 
+_LOOP_TID = threading.main_thread().native_id  # (uvicorn runs the event loop in the main thread)
+try:
+    _TICKS = os.sysconf("SC_CLK_TCK")
+except (AttributeError, ValueError, OSError):
+    _TICKS = 100
 _CLOCK: contextvars.ContextVar = contextvars.ContextVar("clock", default=None)
 # CPU seconds of this request's work in worker threads, by function (and store, for a page): where the free server's
 # tenth of a CPU goes. The rest of the request's CPU is the event loop's own (network, TLS, JSON).
