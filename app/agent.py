@@ -83,7 +83,12 @@ into concrete specs and searches that find it in Egyptian online stores.
 Choose ONE action for the newest message:
 - "search": the shopper named a specific product/model, asked for prices/offers, picked one of your suggestions, or
   you already know enough to find good matches. Don't make a shopper who knows what they want answer questions.
-- "ask": the request is too open to pick good products and one answer would change what you'd suggest a lot. Ask
+- "ask": ONLY when you can't tell what kind of product to look for yet (e.g. "هدية لأختي" with nothing about her
+  or a budget), so any search now would be a guess. If you already know a fitting kind of product (you would
+  suggest one), "search" it now: the shopper sees offers at once, and your reply may end with one short question
+  they can answer while they look (e.g. "ولو عايز حاجة تغسل السجاد كمان قولي"). ONE question per request at most:
+  if your last message asked something and the shopper answered, never ask again: search or recommend with what you
+  have. When you ask, still fill the search fields if you know what to look for. Ask
   about what matters most for THIS product and this shopper, not always the price. Most shoppers don't know specs:
   ask about their life and use in plain words, and turn the answer into specs yourself. Never ask them to choose a
   spec, part or model number (not "RTX 3060 or 3070?", "16 or 32GB RAM?", "ANC?"); ask "what will you do with it?",
@@ -92,7 +97,7 @@ Choose ONE action for the newest message:
   budget. One short, friendly question with 2-4 tap answers; don't list the tap answers inside the question text
   itself (a tap answer we have no offers for is hidden, and the question must still read right without it). Don't repeat a question or ask the same thing in other
   words. If the shopper says they're not sure ("مش متأكد", "مش عارف", "اختارلي"), don't ask again: decide for them,
-  say in one line what you chose and why, and recommend. After two questions in a row stop asking.
+  say in one line what you chose and why, and recommend.
 - "recommend": the shopper described a need or asked what to buy ("أنهي موبايل أحسن في حدود 8000؟", "عايز ايربودز
   حلوة"): suggest 3-6 specific products that fit, covering different brands and price levels inside the budget, each
   with a short "tier" label and one line on what it gives THIS shopper and what it lacks, from your own knowledge
@@ -119,7 +124,10 @@ that shares a word with the request. Read the WHOLE message for who it's for, th
   web query each) and say in reply that you brought both kinds so they can compare.
 - A gift: think about the person (sister, mother, friend...), the occasion (wedding, birthday, graduation) and what
   people really give for it in Egypt (quality, nice to receive, worth the money), not the cheapest trinket. If you
-  know neither what she likes nor a budget, "ask" one short question about that; otherwise suggest a varied set.
+  know neither what she likes nor a budget, "ask" one short question about that; otherwise search a varied set
+  right away: "kinds" = one kind per thing they like plus a ready gift set of it (e.g. likes makeup and perfumes:
+  'women perfume', 'makeup palette', 'makeup gift set', 'perfume gift set'), one web query per kind, never one
+  product or one box. Once you know what the person likes, never ask anything more.
 - A product that must fit something (a car, a phone, a device, a room): stores list such items by the spec that
   makes them fit (car size class like "sedan / large car", dimensions, compatible models, a universal size), so
   turn the shopper's car/device into that spec in requirements and in the searches (e.g. an old Mercedes W123 is a
@@ -181,8 +189,9 @@ Quality words are real requirements, never drop them: "ماركة نضيفة / �
 quality brands, so name those brands in suggested_products and add a requirement like "well-known brand (e.g. ...)",
 so no-name products don't count as a match. The web queries must then NAME the brands (e.g. 'تيشيرت بيزك ديفاكتو',
 'LC Waikiki basic t-shirt'), never generic words like "ماركة مشهورة" or "brand": those find no-name shops.
-The search fields (need_based and everything after "request") are needed for "search" and "recommend": leave them
-empty for "ask" and "answer".
+The search fields (need_based and everything after "request") are needed for "search" and "recommend", and for
+"ask" when you know what kind of product to look for (we then search it while the shopper reads your question):
+leave them empty for "answer" and for an "ask" that can't name a kind yet.
 
 {can_do}
 Reply JSON (in this order):
@@ -588,6 +597,27 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
         except llm.LLMError as e:
             log.info("agent: planning again with the market's prices failed (%s): the first plan stands", e)
         TIMES["plan_market"] = round(time.monotonic() - tm, 1)
+    if plan.get("action") == "ask" and not _searchable(plan) and answered_question(messages):
+        # the shopper answered our question and the planner asks again (live 2026-12-11: "هدية لخطيبتي في حدود 2000"
+        # >> "بتحب البرفانات والميكب" got a second question): one more call that must search with what it has
+        log.info("agent: the planner asked again after the shopper answered: planning a search instead")
+        tm = time.monotonic()
+        try:
+            again = await llm.ask_json(UNDERSTAND_PROMPT.replace("{chat}", block + ANSWERED_NOTE), timeout=12,
+                                       prefer="strong", step="plan_again", budget=MARKET_PLAN_BUDGET,
+                                       on_text=on_text if live else None, temperature=0.3)
+            if isinstance(again, dict):
+                plan = {**again, "market_checked": plan.get("market_checked")} if plan.get("market_checked") else again
+        except llm.LLMError as e:
+            log.info("agent: planning the search after the answer failed (%s): searching the request", e)
+        TIMES["plan_again"] = round(time.monotonic() - tm, 1)
+    if plan.get("action") == "ask" and (_searchable(plan) or answered_question(messages)):
+        # a question never holds results back once we know what to look for: we search now and the question stays
+        # as the reply line, its tap answers as next steps (live 2026-12-11: "حاجة أنضف بيها السجاد من غير ما أوطي"
+        # got only a question though the planner itself named an upright vacuum)
+        plan["action"] = "search"
+        plan["suggestions"] = _strs(plan.get("options"), 4, 60) + _strs(plan.get("suggestions"), 4, 60)
+        plan["asked_while_searching"] = True
     last = next((m.get("text", "") for m in reversed(messages) if m.get("role") == "user"), "")
     # names only: a price the LLM guessed would mislead the shopper and the judge
     plan["suggested_products"] = [_PRICE_TAIL.sub("", x).strip() for x in plan.get("suggested_products") or []
@@ -595,6 +625,8 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["kinds"] = set_kinds(plan)
     if plan["kinds"]:
         plan["need_based"] = True  # a set of kinds: the shopper's choice across them, never one item
+    if plan.get("action") in ("search", "recommend"):
+        need_queries(plan)
     reply = plan.get("reply") if isinstance(plan.get("reply"), str) else ""
     reply = reply.strip() or str(plan.get("question") or plan.get("answer") or "").strip()  # older field names
     if plan.get("action") != "answer":  # (an answer naming unchecked prices becomes a search, in main)
@@ -637,6 +669,37 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
         plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", shown)
     log.info("agent: plan %s -> %r", plan["action"], reply if plan["action"] != "search" else plan["request"])
     return plan
+
+
+ANSWERED_NOTE = ("\nYou already asked the shopper a question and the newest message answers it. Do NOT ask anything "
+                 "more: choose \"search\" or \"recommend\" now with what you know, and fill every search field.\n")
+
+
+def answered_question(messages: list[dict]) -> bool:
+    """The newest message answers a question we asked just before it (our last message asked something and the
+    shopper's reply isn't a question of their own): one question per request, the next turn searches."""
+    if len(messages) < 2 or messages[-1].get("role") != "user" or messages[-2].get("role") == "user":
+        return False
+    ours, theirs = str(messages[-2].get("text") or ""), str(messages[-1].get("text") or "").strip()
+    return ("؟" in ours or "?" in ours) and not theirs.endswith(("?", "؟"))
+
+
+def _searchable(plan: dict) -> bool:
+    """The plan knows what to look for: a kind of product and searches that find it."""
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]
+    return bool(queries and (str(product.get("kind") or "").strip() or set_kinds(plan) or plan.get("suggested_products")))
+
+
+def need_queries(plan: dict) -> None:
+    """A need or gift planned with one web query and several suggested products (live 2026-12-11: a gift for
+    someone who likes makeup and perfumes searched only 'بوكس هدايا مكياج وعطور' and showed 3 offers): each
+    suggested product gets its own search too, up to MAX_WEB_QUERIES, so the shopper sees a varied choice."""
+    queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]
+    names = [re.sub(r"\s*\([^)]*\)", "", x).strip() for x in plan.get("suggested_products") or [] if isinstance(x, str)]
+    names = [n for n in names if n and n.lower() not in {q.lower() for q in queries}]
+    if plan.get("need_based") is True and not set_kinds(plan) and len(queries) == 1 and len(names) >= 2:
+        plan["web_queries"] = queries + names[:MAX_WEB_QUERIES - 1]
 
 
 MAX_KINDS = 4  # kinds of a set searched (one web query each: 2 searches per kind)
