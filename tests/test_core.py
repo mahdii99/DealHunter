@@ -2905,3 +2905,63 @@ def test_a_model_freed_during_the_call_is_asked_before_slow_ones(monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
     assert asyncio.run(llm.ask_json("plan", step="plan", prefer="strong", timeout=2, budget=5)) == {"ok": 1}
     assert "gemini-flash-lite-latest" in asked and asked.index("gemini-flash-lite-latest") <= 2
+
+
+def test_size_greyed_out_on_page_needs_no_llm(monkeypatch):
+    """A page that greys out the shopper's size in its own menu is dropped without an LLM read: the read's instructions
+    give "available: false" for exactly that."""
+    import asyncio
+    from app import agent, llm
+
+    async def never(*a, **k):
+        raise AssertionError("no LLM call for a greyed-out size")
+    monkeypatch.setattr(llm, "ask_json", never)
+    html = ('<html><body><h1>Vinitto Men Sneakers</h1><span class="a-price">EGP 490</span><select>'
+            '<option class="dropdownAvailable">42</option><option class="dropdownUnavailable">43</option>'
+            '<option>44</option></select>' + "<p>x</p>" * 300 + "</body></html>")
+    got = asyncio.run(agent._read_main_price("https://www.amazon.eg/dp/B0X", html, "Vinitto Men Sneakers", wanted="مقاس 43"))
+    assert got is not None and got.option_ok is False and got.price == 0
+
+
+def test_greyed_choice_matches_only_the_one_size():
+    from app import agent
+    assert agent._choice_off("مقاس 43", "42 | EU 43 (unavailable) | 44")
+    assert not agent._choice_off("مقاس 42", "42 | 43 (unavailable)")
+    assert not agent._choice_off("مقاس 45", "42 | 43 (unavailable)")  # not listed: the LLM reads the page
+    assert not agent._choice_off("مقاس 43", "43 | 43 (unavailable)")  # two menus disagree: the LLM reads it
+    assert agent._choice_off("مقاس XL", "L | X-Large (unavailable) | XXL")
+
+
+def test_same_page_text_read_once(monkeypatch):
+    """The same page text read twice (two rounds of a search, the next shopper's same request) costs one LLM call."""
+    import asyncio
+    from app import agent, llm
+    calls = []
+
+    async def answer(prompt, **k):
+        calls.append(k.get("step"))
+        return {"same_product": True, "currency": "EGP", "price": 490, "choice_needed": False, "in_stock": True,
+                "option": {"offered": True, "available": None, "price": None}}
+    monkeypatch.setattr(llm, "ask_json", answer)
+    html = ('<html><body><h1>Vinitto Men Sneakers</h1><p>EGP 490</p><select><option>42</option><option>43</option>'
+            '</select>' + "<p>x</p>" * 300 + "</body></html>")
+    for _ in range(2):
+        got = asyncio.run(agent._read_main_price("https://shop.example/p/1", html, "Vinitto Men Sneakers",
+                                                 wanted="مقاس 43", reuse=True))
+        assert got is not None and got.price == 490 and got.option_ok is None
+    assert calls == ["read_price"]
+    changed = html.replace("EGP 490", "EGP 520")
+    asyncio.run(agent._read_main_price("https://shop.example/p/1", changed, "Vinitto Men Sneakers", wanted="مقاس 43",
+                                       reuse=True))
+    assert len(calls) == 2  # the page changed: read again
+    asyncio.run(agent._read_main_price("https://shop.example/p/1", html, "Vinitto Men Sneakers", wanted="مقاس 43"))
+    assert len(calls) == 3  # a followed price's check always reads anew (an alert needs two separate reads)
+
+
+def test_page_reads_keep_half_of_a_models_day(monkeypatch):
+    """Page reads stop at BULK_SHARE of a model's daily requests: the rest is for planning and judging."""
+    from app import llm
+    monkeypatch.setattr(llm, "real_use", lambda p, m: (300, 500))
+    monkeypatch.setattr(llm, "daily_tokens", lambda p, m: None)
+    assert llm.over_budget("gemini", "gemini-flash-lite-latest", False, bulk=True)
+    assert not llm.over_budget("gemini", "gemini-flash-lite-latest", False)

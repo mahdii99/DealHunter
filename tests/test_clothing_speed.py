@@ -210,7 +210,7 @@ def test_llm_reads_start_while_the_next_pages_are_still_checked(monkeypatch):
         _time.sleep(0.2)
         return False
 
-    async def read(url, page, title, spread=0, wanted=""):
+    async def read(url, page, title, spread=0, wanted="", reuse=False):
         await asyncio.sleep(0.5)
         return P("Amazon.eg", title, 1000, url, in_stock=True)
     monkeypatch.setattr(agent, "_fetch_page", fake_fetch)

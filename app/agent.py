@@ -14,6 +14,7 @@ from collections import OrderedDict
 import copy
 from dataclasses import fields
 import contextvars
+import hashlib
 import json
 import logging
 import re
@@ -1343,6 +1344,53 @@ def _mark_choices(html: str) -> tuple[str, str]:
     return marked, ("CHOICES ON THE PAGE: " + " | ".join(seen))[:1500] if seen else ""
 
 
+def _choice_off(wanted: str, choices: str) -> bool:
+    """The page's own choices (the list after "CHOICES ON THE PAGE: ", from _mark_choices) grey out the shopper's option: exactly one
+    choice is named with every word of it ("43", "XL") and the page marks that one unavailable. The LLM is told to
+    answer "available: false" for exactly that, so no LLM call is needed for it."""
+    if not choices:
+        return False
+    items = [x.strip() for x in choices.split(" | ") if x.strip()]
+    labels = [(x.removesuffix(" (unavailable)"), not x.endswith(" (unavailable)"), None) for x in items]
+    return (hit := _option_hit(wanted, labels)) is not None and not hit[1]
+
+
+# The LLM's answer to a main-price read, by the exact text it was sent: the same page text read again (a second round
+# of the same search, the next shopper's same request) gets the same answer with no new call. Only identical text
+# hits, so a page whose price or stock changed since is read again.
+READ_CACHE_SECONDS = 3600
+_READ_CACHE: "OrderedDict[str, tuple[float, dict]]" = OrderedDict()
+READ_CACHE_MAX = 500
+
+
+def _cached_read(prompt: str) -> dict | None:
+    key = hashlib.sha1(prompt.encode("utf-8", "ignore")).hexdigest()
+    got = _READ_CACHE.get(key)
+    if got is None or time.time() - got[0] > READ_CACHE_SECONDS:
+        return None
+    return copy.deepcopy(got[1])
+
+
+def _keep_read(prompt: str, data: dict) -> None:
+    key = hashlib.sha1(prompt.encode("utf-8", "ignore")).hexdigest()
+    _READ_CACHE[key] = (time.time(), copy.deepcopy(data))
+    _READ_CACHE.move_to_end(key)
+    while len(_READ_CACHE) > READ_CACHE_MAX:
+        _READ_CACHE.popitem(last=False)
+
+
+def _read_outcome(data: dict, wanted: str) -> str:
+    """What a main-price read answered, for the live check (which pages the size check reads, and what for)."""
+    if data.get("same_product") is not True:
+        return "not this product"
+    price = "price" if isinstance(data.get("price"), (int, float)) and not isinstance(data.get("price"), bool) else "no price"
+    if not wanted:
+        return price
+    opt = data.get("option") if isinstance(data.get("option"), dict) else {}
+    word = {True: "yes", False: "no", None: "?"}
+    return f"{price}, offered {word.get(opt.get('offered'), '?')}, available {word.get(opt.get('available'), '?')}"
+
+
 def _main_price_text(url: str, html: str, title: str, wanted: str) -> tuple[str, list]:
     """The top of the page as text for a main-price read, and the store's own stock data per option."""
     words = [w for w in re.split(r"\W+", title) if len(w) > 2]
@@ -1353,13 +1401,16 @@ def _main_price_text(url: str, html: str, title: str, wanted: str) -> tuple[str,
     return text, extract_mod.variant_stock(html)
 
 
-async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wanted: str = "") -> Product | None:
+async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wanted: str = "",
+                           reuse: bool = False) -> Product | None:
     """A product page whose own product data doesn't settle the price (e.g. Amazon): the LLM reads only the main
     product's price. None when it isn't the followed product, the price depends on a choice (size, color) the page leaves
     open, or the page doesn't show that number: a price from a related item lower down must never become an alert.
     `wanted`: the option the shopper wants (e.g. "مقاس 46"). The page is read for it too: `option_ok` is False when
     the page doesn't offer it or marks it unavailable (price 0 then: never shown), True when it says it's in stock,
-    None when the page doesn't say; the price is that option's price when the page writes one."""
+    None when the page doesn't say; the price is that option's price when the page writes one.
+    `reuse`: (a search's result check) the same page text read within the hour gives that read's answer, no new
+    call. Never for followed prices: an alert needs two separate reads that agree."""
     text, variants = await asyncio.to_thread(_main_price_text, url, html, title, wanted)  # CPU work: off the loop
     if variants and all(not ok for _, ok, _ in variants):  # every option sold out: the product is
         return Product(store=trust.store_name(url), title=title or url, price=0.0, url=url, trusted=trust.is_known(url),
@@ -1381,6 +1432,10 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
     if variants and wanted and (got := _by_variant(url, html, title, wanted, variants)):
         _count_read(False)
         return got
+    if wanted and "<" in html[:2000] and _choice_off(wanted, text.rpartition("\nCHOICES ON THE PAGE: ")[2]):
+        _count_read(False)  # the page greys out the shopper's size/color: not offered now
+        return Product(store=trust.store_name(url), title=title or url, price=0.0, url=url, trusted=trust.is_known(url),
+                       in_stock=None, option=wanted, option_ok=False)
     model_said = None
     if not wanted and (got := await asyncio.to_thread(_by_model, url, html, title)):
         if not _model_spot_check():
@@ -1392,10 +1447,20 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
             f"{label}: {'in stock' if ok else 'OUT OF STOCK'}" + (f" ({price:g})" if price else "")
             for label, ok, price in variants)[:1500]
     why = "" if "<" in html[:2000] or wanted else read_why(html, title)
-    _count_read(True, f"{trust.domain(url)} check" + ("" if "<" in html[:2000] else " (text copy)")
-                + (" (option)" if wanted else "") + (f": {why}" if why else ""))
-    data = await llm.ask_json(FOLLOWED_PAGE_PROMPT.format(title=title or url, wanted=wanted or "none", text=text),
-                              prefer="bulk", spread=spread, step="read_price")
+    label = (f"{trust.domain(url)} check" + ("" if "<" in html[:2000] else " (text copy)")
+             + (" (option)" if wanted else "") + (f": {why}" if why else ""))
+    prompt = FOLLOWED_PAGE_PROMPT.format(title=title or url, wanted=wanted or "none", text=text)
+    if reuse and (data := _cached_read(prompt)) is not None:
+        _count_read(False, f"{label} -> read before: {_read_outcome(data, wanted)}")
+    else:
+        try:
+            data = await llm.ask_json(prompt, prefer="bulk", spread=spread, step="read_price")
+        except Exception:
+            _count_read(True, f"{label} -> no answer")
+            raise
+        _count_read(True, f"{label} -> {_read_outcome(data, wanted)}")
+        if reuse:
+            _keep_read(prompt, data)
     if data.get("same_product") is not True:
         return None
     stock = data.get("in_stock")
@@ -4180,7 +4245,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         n_reads[0] += 1
         i = n_reads[0]
         async with llm_sem:  # each read starts on another model, so per-minute limits hold
-            take(p, await _read_main_price(p.url, page, p.title, spread=i, wanted=options))
+            take(p, await _read_main_price(p.url, page, p.title, spread=i, wanted=options, reuse=True))
     # a size/color to check means every page is read (not only those without product data): more reads, more time
     cap, llm_deadline = (VERIFY_LLM_MAX + 8, VERIFY_LLM_DEADLINE + 8) if options else (VERIFY_LLM_MAX, VERIFY_LLM_DEADLINE)
     if patient:  # every page that needs it is read, with time to spare
