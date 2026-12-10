@@ -3878,6 +3878,11 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         for task in (first, fast, noon_task, shelf_ranked):
             _drop(task)
         raise
+    if pre and pre.get("alternatives") and not pre["picks"] and all(p.alternative for p in picks):
+        # no store has what was asked, on our price list or the web: the price list's closest offers the first judge
+        # named (the web's own alternatives, if any, with them)
+        have = {_vid(p) for p in picks}
+        picks = picks + [p for p in pre["alternatives"] if _vid(p) not in have]
     if first and not pre:
         _drop(first)  # (its judge failed: nothing more will come from it)
     shown_first = early["shown"] if early else []
@@ -4382,9 +4387,13 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
         if info.get("failed"):
             _hand(handoff, None)
             return None
-        # close alternatives are only offered when no store at all has the product: not before the web is searched
-        picks = [p for p in {id(p): p for p in picks}.values() if not p.alternative]
-        _hand(handoff, {"pool": pool, "picks": picks})
+        # close alternatives are only offered when no store at all has the product: not before the web is searched.
+        # They're kept for the answer (these offers aren't judged again): when the web has no match either, they are
+        # the shopper's choices (live 2026-12-10: renewed laptops under 20,000 dropped here, answer 0 results)
+        picks = list({id(p): p for p in picks}.values())
+        held = [p for p in picks if p.alternative]
+        picks = [p for p in picks if not p.alternative]
+        _hand(handoff, {"pool": pool, "picks": picks, "alternatives": held})
 
         def show(done: list[Product]) -> None:  # each offer as soon as its own page confirmed it
             if _preview(done, plan, raw, options, FIRST_NOTE) and judged is not None:
