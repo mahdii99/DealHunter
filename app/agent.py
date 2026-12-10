@@ -1220,6 +1220,55 @@ def cpu_clock() -> dict:
 
 
 _CLOCK: contextvars.ContextVar = contextvars.ContextVar("clock", default=None)
+# CPU seconds of this request's work in worker threads, by function (and store, for a page): where the free server's
+# tenth of a CPU goes. The rest of the request's CPU is the event loop's own (network, TLS, JSON).
+_WORK: contextvars.ContextVar = contextvars.ContextVar("work", default=None)
+
+
+def _work_key(fn, args) -> str:
+    name = getattr(fn, "__qualname__", None) or getattr(fn, "__name__", None) or type(fn).__name__
+    url = next((a for a in args[:2] if isinstance(a, str) and a.startswith("http")), "")
+    return f"{name} {trust.domain(url)}" if url else name
+
+
+def _timed(fn, args: tuple, kwargs: dict):
+    """`fn` measured in the thread that runs it (its own CPU, not the wait for the CPU): counted in the request that
+    asked for it, even when that request stopped waiting (its CPU was spent all the same)."""
+    rec = _WORK.get()
+    if rec is None:
+        return lambda: fn(*args, **kwargs)
+    key = _work_key(fn, args)
+
+    def run():
+        t = time.thread_time()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            got = rec.setdefault(key, [0.0, 0])
+            got[0] += time.thread_time() - t
+            got[1] += 1
+    return run
+
+
+_TO_THREAD = asyncio.to_thread
+
+
+async def _to_thread_timed(func, /, *args, **kwargs):
+    return await _TO_THREAD(_timed(func, args, kwargs))
+
+
+asyncio.to_thread = _to_thread_timed  # every module's asyncio.to_thread (they all run a request's CPU work)
+
+
+def work_cpu(top: int = 12) -> dict:
+    """This request's worker-thread CPU by function: {name: [cpu s, calls]}, the biggest first."""
+    rec = _WORK.get() or {}
+    items = sorted(((k, [round(v[0], 2), v[1]]) for k, v in list(rec.items())), key=lambda kv: -kv[1][0])
+    out = dict(items[:top])
+    if len(items) > top:
+        out["(others)"] = [round(sum(v[0] for _, v in items[top:]), 2), sum(v[1] for _, v in items[top:])]
+    out["(all threads)"] = [round(sum(v[0] for _, v in items), 2), sum(v[1] for _, v in items)]
+    return out
 _MARKS: contextvars.ContextVar = contextvars.ContextVar("marks", default=None)
 
 
@@ -1248,6 +1297,7 @@ def new_search() -> None:
     _TIMES.set({})
     _CLOCK.set(cpu_clock())
     _MARKS.set({})
+    _WORK.set({})
     _LLM_PAGES.set([])
     _PAGE_READS.set([0, 0])
     _VERIFY_ROUNDS.set([])
@@ -1759,11 +1809,12 @@ _SIDE_WORK = ThreadPoolExecutor(max_workers=2, thread_name_prefix="side")
 
 def _in_thread(fn, *args) -> None:
     """Work nobody waits for that blocks (the database), off the event loop; nothing when there's no loop."""
+    run = _timed(fn, args, {})
     try:
-        asyncio.get_running_loop().run_in_executor(None, fn, *args)
+        asyncio.get_running_loop().run_in_executor(None, run)
     except RuntimeError:
         if threading.current_thread() is not threading.main_thread():  # page reading in a worker thread
-            _SIDE_WORK.submit(fn, *args)
+            _SIDE_WORK.submit(run)
 
 
 def _later(coro) -> None:
