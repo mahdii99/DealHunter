@@ -499,7 +499,7 @@
 <footer>
   <div class="bar">
     <span dir="ltr">© <span id="year"></span> ScoutMM</span>
-    <nav data-t-aria="links"><span data-t="footerNote"></span><span data-t="affNote" id="affNote" hidden></span><a href="/deals" data-t="dealsLink"></a><a href="/prices" data-t="pricesLink"></a><a href="/coupons" data-t="couponsLink"></a><a href="/about" data-t="about"></a><a href="/contact" data-t="contact"></a><a href="/privacy" data-t="privacy"></a><a href="/terms" data-t="terms"></a><button class="link" type="button" data-act="feedback" data-t="feedback"></button></nav>
+    <nav data-t-aria="links"><span data-t="footerNote"></span><span data-t="affNote" id="affNote" hidden></span><span data-t="affAmazon" id="affAmazon" hidden></span><a href="/deals" data-t="dealsLink"></a><a href="/prices" data-t="pricesLink"></a><a href="/coupons" data-t="couponsLink"></a><a href="/about" data-t="about"></a><a href="/contact" data-t="contact"></a><a href="/privacy" data-t="privacy"></a><a href="/terms" data-t="terms"></a><button class="link" type="button" data-act="feedback" data-t="feedback"></button></nav>
   </div>
 </footer>
 
@@ -600,7 +600,7 @@ const T = {
     sugs: ['لابتوب للمذاكرة تحت ٢٠ ألف', 'هدية لأمي في حدود ٥٠٠', 'مكنسة روبوت كويسة', 'سماعة بلوتوث للجيم'],
     askLabel: 'اكتب طلبك', placeholder: 'اكتب طلبك أو عدّل على اللي فات...', send: 'ابعت',
     disclaimer: 'الأسعار بتتجاب لحظيًا من المتاجر، اتأكد من السعر النهائي في صفحة المتجر.',
-    links: 'روابط', footerNote: 'الموقع مجاني ومش تبع أي متجر.', affNote: 'بعض لينكات المتاجر فيها كود شراكة بتاعنا: لو اشتريت ممكن ناخد عمولة صغيرة من المتجر، والسعر عليك هو هو.',
+    links: 'روابط', footerNote: 'الموقع مجاني ومش تبع أي متجر.', affNote: 'بعض لينكات المتاجر فيها كود شراكة بتاعنا: لو اشتريت ممكن ناخد عمولة صغيرة من المتجر، والسعر عليك هو هو.', affAmazon: 'بصفتنا مشتركين في برنامج أمازون للشركاء (Amazon Associates)، بنكسب من عمليات الشراء المؤهلة.',
     fit: 'الأنسب', cheap: 'الأرخص', trust: 'الأعلى ثقة', deals: 'عليها خصم', sortLabel: 'ترتيب النتايج', noDeals: 'مفيش نتايج عليها خصم في الطلب ده.',
     open: 'افتح في المتجر', save: 'احفظ', savedOne: 'اتحفظ', share: 'شارك', copied: 'اتنسخ الرابط', report: 'النتيجة دي غلط؟',
     thanks: 'شكرًا، هنراجعها ونصلحها.', understanding: 'بفهم طلبك...', steering: 'بضيف كلامك للطلب...',
@@ -636,7 +636,7 @@ const T = {
     sugs: ['Laptop for studying under 20k', 'A gift for mom around 500', 'A good robot vacuum', 'Bluetooth earbuds for the gym'],
     askLabel: 'Type your request', placeholder: 'Type a request or refine the last one...', send: 'Send',
     disclaimer: 'Prices are fetched live from stores. Check the final price on the store’s page.',
-    links: 'Links', footerNote: 'Free to use, not owned by any store.', affNote: 'Some store links carry our affiliate code: we may earn a small commission if you buy, at no extra cost to you.',
+    links: 'Links', footerNote: 'Free to use, not owned by any store.', affNote: 'Some store links carry our affiliate code: we may earn a small commission if you buy, at no extra cost to you.', affAmazon: 'As an Amazon Associate we earn from qualifying purchases.',
     fit: 'Best fit', cheap: 'Cheapest', trust: 'Most trusted', deals: 'On sale', sortLabel: 'Sort results', noDeals: 'No discounted results for this request.',
     open: 'Open in store', save: 'Save', savedOne: 'Saved', share: 'Share', copied: 'Link copied', report: 'Wrong result?',
     thanks: 'Thanks, we’ll review and fix it.', understanding: 'Understanding your request...', steering: 'Adding this to your request...',
@@ -685,7 +685,21 @@ let affiliate = {};  // AFFILIATE_TAGS rules (app/affiliate.py): only to say whe
 // every store link goes through our /go: the click is counted on our server and the store's affiliate code is added
 // there (app/main.go), so the page never builds a network's tracking link itself
 const goUrl = (u, extra = {}) => '/go?' + new URLSearchParams({u, ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== null && v !== undefined && v !== ''))});
-const link = u => /^https?:\/\//i.test(u || '') ? esc(goUrl(u)) : '#';  // only web addresses become links (never javascript:)
+// stores whose program forbids a redirect of ours (Amazon Associates): linked straight with our code, the click is
+// counted with a beacon (app/affiliate.py direct_link does the same for the server's pages and emails)
+let affDirect = [];
+function directUrl(u) {
+  try {
+    const x = new URL(u), h = x.hostname.toLowerCase().replace(/^www\./, '');
+    const m = Object.keys(affiliate).filter(d => h === d || h.endsWith('.' + d));
+    if (!m.length) return null;
+    const d = m.reduce((a, b) => b.length > a.length ? b : a);  // the most specific domain wins, as on the server
+    if (!affDirect.includes(d) || !affiliate[d].params) return null;
+    for (const [k, v] of Object.entries(affiliate[d].params)) x.searchParams.set(k, v);
+    return x.href;
+  } catch (e) { return null; }
+}
+const link = u => /^https?:\/\//i.test(u || '') ? esc(directUrl(u) || goUrl(u)) : '#';  // only web addresses become links (never javascript:)
 function beacon(data) {  // usage counting for the site owner (no cookies, nothing personal): never slows the page
   try {
     const body = new Blob([JSON.stringify(data)], {type: 'application/json'});
@@ -1351,6 +1365,8 @@ document.addEventListener('click', e => {
   };
   if (el.tagName === 'A') {  // the store link: /go counts it (with where it was in the list), then opens the store
     const rank = [...w.parentNode.querySelectorAll('.wrap')].indexOf(w);
+    const direct = directUrl(p.url);
+    if (direct) { el.href = direct; about('click'); return; }  // a store that forbids our redirect: counted here
     el.href = goUrl(p.url, {rank: rank >= 0 ? rank : null, q: (d.request || d.query || '').slice(0, 300)});
     return;
   }
@@ -1533,7 +1549,9 @@ function drawGoogle() {  // Google's own button: dark in dark mode, only its rou
   try { cfg = await api('/api/config'); } catch (e) { return; }
   if (cfg.markets) { markets = cfg.markets; marketCode = cfg.market; drawRegion(); }
   if (cfg.affiliate) affiliate = cfg.affiliate;
-  $('#affNote').hidden = !Object.keys(affiliate).length;  // the commission is disclosed whenever links carry our code
+  if (cfg.affiliate_direct) affDirect = cfg.affiliate_direct;
+  $('#affNote').hidden = !Object.keys(affiliate).length;
+  $('#affAmazon').hidden = !Object.keys(affiliate).some(d => d.includes('amazon.'));  // Amazon Associates' own sentence  // the commission is disclosed whenever links carry our code
   if (!cfg.google_client_id) return;  // sign-in is off on this server
   signedIn(await api('/api/me').catch(() => ({user: null})));
   const s = document.createElement('script');

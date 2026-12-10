@@ -58,3 +58,37 @@ def link(url: str) -> str:
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query.update(rule["params"])
     return urlunsplit(parts._replace(query=urlencode(query)))
+
+
+# Amazon Associates forbids sending its links through a redirect of ours ("you may not cloak ... including through a
+# redirect link", Operating Policies) and wants the tag in the link itself. So for these stores the page links straight
+# to the store with our code on it, and counts the click with a beacon instead of /go. A network's tracking link
+# (a {url} template) is a redirect by design, so only query-code rules can be direct.
+DIRECT_DEFAULT = "amazon.eg,amazon.sa,amazon.ae"
+
+
+def _direct_list() -> list[str]:
+    raw = os.getenv("AFFILIATE_DIRECT", DIRECT_DEFAULT)
+    return [d.strip().lower().removeprefix("www.") for d in raw.split(",") if d.strip()]
+
+
+def direct_domains(table: dict[str, dict] | None = None) -> list[str]:
+    """The rule domains whose links must be opened straight from the page (no /go redirect)."""
+    table = rules() if table is None else table
+    want = _direct_list()
+    return sorted(d for d, r in table.items()
+                  if "params" in r and any(d == w or d.endswith("." + w) for w in want))
+
+
+def direct_link(url: str) -> str | None:
+    """The store link with our code, when its store must be linked straight (else None: link through /go)."""
+    try:
+        host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return None
+    table = rules()
+    direct = direct_domains(table)
+    match = [d for d in table if host == d or host.endswith("." + d)]
+    if not match or max(match, key=len) not in direct:
+        return None
+    return link(url)
