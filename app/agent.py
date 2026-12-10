@@ -5214,7 +5214,7 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     from . import pages  # (pages imports this module)
     sections = tuple(c for c, rx in pages._KIND_RE.items() if rx.search(kind))
     rows = _db_safe(db.catalog_like, words, market.current().code, time.time() - catalog.FRESH_HOURS * 3600,
-                    300, time.time() - catalog.FOUND_DAYS * 86400, sections) or []
+                    300, time.time() - catalog.FOUND_DAYS * 86400, sections, minp, maxp) or []
     kind_words = set(kind.split())
     want_part = wants_accessory(kind)
     out = []
@@ -5659,7 +5659,7 @@ def _shelf_offers(raw: str, request: str, exact: bool = True) -> list[Product]:
     words = sorted({a for g in groups for a in g}, key=lambda w: (not any(c.isdigit() for c in w), -len(w)))
     now = time.time()
     rows = _db_safe(db.catalog_like, words[:8], market.current().code, now - catalog.FRESH_HOURS * 3600, 300,
-                    now - catalog.FOUND_DAYS * 86400) or []
+                    now - catalog.FOUND_DAYS * 86400, (), lo, hi) or []
     need = max(1, -(-len(groups) * 6 // 10))  # most of the words (60%, rounded up)
     kinds = kinds_in(english_words(request))
     scored = []

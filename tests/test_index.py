@@ -330,3 +330,18 @@ def test_with_every_model_busy_a_study_laptop_under_a_budget_still_finds_laptops
     assert [p.price for p in agent._index_offers(plan, maxp=20000)] == [17999]
     assert [p.price for p in agent._shelf_offers(raw, "لابتوب للمذاكرة")] == [17999]
     assert agent.describes("للمذاكرة") and not agent.describes("للأطفال") and not agent.describes("للالعاب")
+
+
+def test_a_budget_finds_the_cheap_ones_among_hundreds_of_dearer_newer_laptops():
+    """Live 2026-12-10: the newest 300 laptops (the stores read last) were all dear; Jumia's renewed laptops under
+    20,000, read first, never reached the budget check."""
+    cheap = [{"url": "https://www.jumia.com.eg/elitebook.html", "store": "Jumia", "price": 9540,
+              "title": "Renewed HP EliteBook 840 G3 Laptop - Intel Core i5-6300U - 8GB RAM - 256GB SSD"}]
+    db.save_catalog(cheap, "EG", "laptops")
+    time.sleep(0.01)
+    db.save_catalog([{"url": f"https://www.compumarts.com/p/{i}", "store": "CompuMarts", "price": 50000 + i,
+                      "title": f"ASUS TUF Gaming F{i} Laptop Core i7 16GB RAM 1TB SSD"} for i in range(320)],
+                    "EG", "laptops")
+    catalog.guess_unread("EG")
+    got = agent._index_offers({"product": {"kind": "laptop"}}, maxp=20000)
+    assert [p.price for p in got] == [9540]
