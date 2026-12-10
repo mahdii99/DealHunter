@@ -3153,13 +3153,14 @@ def _mark_unsure_size(p: Product) -> Product:
     return p
 
 
-def _heard_first(picks: list[Product], raw: str) -> tuple[list[Product], list[str]]:
+def _heard_first(picks: list[Product], raw: str, fits=None) -> tuple[list[Product], list[str]]:
     """With no model to translate them, the Arabic names in the request we don't know ("ديور سوفاج", "بلو دي شانيل")
     are heard in the titles (query.heard_name): when some offers say a name, the others go. A word no title says
-    ("كويسة") changes nothing. Returns (offers, the Latin names heard)."""
+    ("كويسة") changes nothing. `fits(p)`: only offers that are what was asked count as saying it (a name "heard"
+    only in offers the word checks reject would leave nothing). Returns (offers, the Latin names heard)."""
     heard = []
     for name in unknown_names(raw):
-        hits = [(p, n) for p in picks if (n := heard_name(p.title, name))]
+        hits = [(p, n) for p in picks if (fits is None or fits(p)) and (n := heard_name(p.title, name))]
         if hits:
             picks = [p for p, _ in hits]
             heard.append(max({n for _, n in hits}, key=[n for _, n in hits].count))
@@ -5899,7 +5900,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
                                                   _store_search([eng]) if eng else _nothing())
     have = {p.url for p in shelf}
     fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
-    pool, _ = _heard_first(_without_cheap_parts(shelf + fitting[:OUTAGE_MAX]), request)
+    pool, _ = _heard_first(_without_cheap_parts(shelf + fitting[:OUTAGE_MAX]), request,
+                           lambda p: _why_not(p, eng) in (None, "size?"))
     why = {p.url: _why_not(p, eng) for p in pool}
     picks = [p for p in pool if why[p.url] is None]
     if len(picks) < NEAR_SIZE_UNDER:
