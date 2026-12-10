@@ -420,3 +420,26 @@ def test_old_loose_price_alerts_are_removed_once(monkeypatch):
 def test_noon_probe_needs_the_cron_secret(monkeypatch):
     monkeypatch.setenv("CRON_SECRET", "s3cret")
     assert TestClient(main.app).post("/api/cron/noon-probe").status_code == 403
+
+
+def test_the_phone_app_signs_in_through_the_browser_with_a_secret_only_it_holds(monkeypatch):
+    _google(monkeypatch)
+    main._APP_LOGINS.clear()
+    verifier = "v" * 50
+    challenge = main._app_challenge(verifier)
+    c = TestClient(main.app)
+    page = c.get(f"/app/login?challenge={challenge}")
+    assert page.status_code == 200 and challenge in page.text and "test-client.apps" in page.text
+    assert c.get("/app/login?challenge=short").status_code == 422
+    # the app asks before the shopper finished on Google's page: still waiting, no session
+    app = TestClient(main.app)
+    r = app.post("/api/auth/app-token", json={"verifier": verifier})
+    assert r.status_code == 202 and accounts.COOKIE not in r.cookies
+    assert c.post("/api/auth/app-login", json={"credential": "x" * 30, "challenge": challenge}).json() == {"ok": True}
+    # someone who only saw the challenge (it is in the page's address) can't take the session
+    assert app.post("/api/auth/app-token", json={"verifier": challenge}).status_code == 202
+    r = app.post("/api/auth/app-token", json={"verifier": verifier})
+    assert r.status_code == 200 and r.json()["user"]["email"] == "mona@gmail.com"
+    assert app.get("/api/me").json()["user"]["email"] == "mona@gmail.com"
+    # once only
+    assert TestClient(main.app).post("/api/auth/app-token", json={"verifier": verifier}).status_code == 202

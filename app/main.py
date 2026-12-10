@@ -3,6 +3,7 @@ import faulthandler
 from concurrent.futures import ThreadPoolExecutor
 import calendar
 import copy
+import base64
 import hashlib
 import hmac
 import io
@@ -1729,6 +1730,115 @@ async def google_login(body: GoogleLogin, request: Request, response: Response):
                         httponly=True, samesite="lax", secure=_secure(request))
     log.info("sign-in: %s (new: %s)", user["id"][:8], user["market"] is None)
     return {"user": user, "unseen": await asyncio.to_thread(accounts.unseen_count, user["id"])}
+
+
+# ---------- phone app sign-in: Google's page in the phone's browser, like the site ----------
+# Android's built-in Google sign-in refused the app ("[16] Account reauth failed") with a correct setup, so the app
+# opens /app/login in the browser with the SHA-256 of a secret only it knows (PKCE style). The page signs in with the
+# site's own Google button and ties the account to that hash; the app then asks /api/auth/app-token with the secret
+# and gets the same session cookie as the site. Nothing secret travels in a link another app could catch.
+APP_LOGIN_SECONDS = 600
+_APP_LOGINS: dict[str, dict] = {}  # challenge -> {"at": time, "user": user id or None}
+CHALLENGE = r"^[A-Za-z0-9_-]{43}$"
+
+
+def _app_challenge(verifier: str) -> str:
+    return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+
+
+def _app_logins_tidy(now: float) -> None:
+    for k in [k for k, v in _APP_LOGINS.items() if now - v["at"] > APP_LOGIN_SECONDS]:
+        _APP_LOGINS.pop(k, None)
+
+
+class AppLogin(BaseModel):
+    credential: str = Field(min_length=20, max_length=4096)
+    challenge: str = Field(pattern=CHALLENGE)
+
+
+class AppToken(BaseModel):
+    verifier: str = Field(min_length=43, max_length=128, pattern=r"^[A-Za-z0-9_.~-]+$")
+
+
+@app.get("/app/login")
+def app_login_page(challenge: str = Query(..., pattern=CHALLENGE)):
+    if not accounts.enabled():
+        raise HTTPException(404, "sign-in is off (no GOOGLE_CLIENT_ID)")
+    page = (APP_LOGIN_PAGE.replace("{CLIENT}", json.dumps(accounts.google_client_id()))
+            .replace("{CHALLENGE}", json.dumps(challenge)))
+    return Response(page, media_type="text/html; charset=utf-8", headers=NO_INDEX)
+
+
+@app.post("/api/auth/app-login")
+async def app_login(body: AppLogin):
+    """The /app/login page's Google answer: the account waits for the app that holds the challenge's secret."""
+    if not accounts.enabled():
+        raise HTTPException(404, "sign-in is off (no GOOGLE_CLIENT_ID)")
+    try:
+        info = await accounts.verify_google(body.credential)
+    except accounts.AuthError as e:
+        log.warning("app sign-in refused: %s", e)
+        raise HTTPException(401, "sign-in failed")
+    user = await asyncio.to_thread(accounts.upsert_user, info)
+    now = time.time()
+    _app_logins_tidy(now)
+    if len(_APP_LOGINS) >= 2000:
+        raise HTTPException(429, "too many sign-ins now")
+    _APP_LOGINS[body.challenge] = {"at": now, "user": user["id"]}
+    return {"ok": True}
+
+
+@app.post("/api/auth/app-token")
+def app_token(body: AppToken, request: Request, response: Response):
+    """The app asks with its secret: 202 while the shopper is still on Google's page, then the session (once)."""
+    now = time.time()
+    _app_logins_tidy(now)
+    got = _APP_LOGINS.get(_app_challenge(body.verifier))
+    if not got:
+        response.status_code = 202
+        return {"pending": True}
+    _APP_LOGINS.pop(_app_challenge(body.verifier), None)
+    user = accounts.get_user(got["user"])
+    if not user:
+        raise HTTPException(401, "sign-in failed")
+    response.set_cookie(accounts.COOKIE, accounts.make_session(user["id"]), max_age=accounts.SESSION_DAYS * 86400,
+                        httponly=True, samesite="lax", secure=_secure(request))
+    log.info("app sign-in: %s", user["id"][:8])
+    return {"user": user, "unseen": accounts.unseen_count(user["id"])}
+
+
+APP_LOGIN_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="google" content="notranslate">
+<title>سجّل دخولك في ScoutMM</title>
+<style>body{font-family:system-ui,sans-serif;background:#F4F7F6;color:#13221F;margin:0;display:flex;min-height:100vh;
+align-items:center;justify-content:center;text-align:center}main{max-width:360px;padding:24px}h1{font-size:22px}
+p{color:#56665F;line-height:1.6}#g{display:flex;justify-content:center;margin:24px 0}.ok{color:#0F766E;font-weight:700}
+a.back{display:inline-block;margin-top:12px;background:#0F766E;color:#fff;padding:12px 22px;border-radius:24px;
+text-decoration:none;font-weight:700}@media(prefers-color-scheme:dark){body{background:#0C1312;color:#E6EEEC}p{color:#9DAEA9}
+.ok{color:#2DD4BF}}</style>
+<main><img src="/logo-120.png" width="64" height="64" alt=""><h1>سجّل دخولك في ScoutMM</h1>
+<p id="msg">بنفس حساب جوجل بتاعك. بعد ما تسجّل، ارجع للأبلكيشن وهتلاقي نفسك مسجّل.</p><div id="g"></div></main>
+<script src="https://accounts.google.com/gsi/client" async onload="start()"></script>
+<script>
+const CLIENT = {CLIENT}, CHALLENGE = {CHALLENGE};
+function start() {
+  google.accounts.id.initialize({client_id: CLIENT, callback: done, ux_mode: 'popup', auto_select: false});
+  google.accounts.id.renderButton(document.getElementById('g'), {type: 'standard', shape: 'pill', size: 'large',
+    text: 'signin_with', locale: 'ar'});
+}
+async function done(r) {
+  const msg = document.getElementById('msg');
+  msg.textContent = 'لحظة...';
+  try {
+    const res = await fetch('/api/auth/app-login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({credential: r.credential, challenge: CHALLENGE})});
+    if (!res.ok) throw new Error(res.status);
+    document.getElementById('g').innerHTML = '<a class="back" href="scoutmm://login">ارجع للأبلكيشن</a>';
+    msg.innerHTML = '<span class="ok">✓ اتسجّل دخولك.</span> ارجع للأبلكيشن.';
+    location.href = 'scoutmm://login';
+  } catch (e) { msg.textContent = 'مقدرناش نسجّل دخولك، جرّب تاني.'; }
+}
+</script></html>"""
 
 
 @app.post("/api/auth/logout")

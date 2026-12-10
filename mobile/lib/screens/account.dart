@@ -64,6 +64,12 @@ class _AccountScreenState extends State<AccountScreen> {
           label: const Text('سجّل الدخول بجوجل'),
           style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
         ),
+        if (_s.waitingBrowser) ...[
+          const SizedBox(height: 12),
+          Text('كمّل تسجيل الدخول في الصفحة اللي اتفتحت، وبعدين ارجع هنا.',
+              textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
+          TextButton(onPressed: _s.cancelSignIn, child: const Text('إلغاء')),
+        ],
         const SizedBox(height: 16),
         TextButton(onPressed: () => openLink(context, '$apiBase/privacy'), child: const Text('سياسة الخصوصية')),
       ]),
