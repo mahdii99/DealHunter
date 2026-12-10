@@ -47,3 +47,30 @@ def test_contact_form_message_reaches_feedback_box(monkeypatch):
     r = TestClient(main.app).post("/api/feedback", json={"kind": "question", "message": "عايز أعمل شراكة",
                                                           "contact": "a@b.c", "lang": "ar"})
     assert r.status_code == 200 and saved and saved[0][0] == "question"
+
+
+def test_privacy_states_training_data_and_how_long(tmp_path, monkeypatch):
+    html = TestClient(main.app).get("/privacy").text
+    assert "تدريب" in html and "12 شهر" in html and "6 شهور" in html and "Training" in html
+    # the page's numbers are the code's numbers
+    assert main.db.TRAINING_DAYS == 365 and main.db.SEARCHES_DAYS == 180
+
+
+def test_old_training_examples_and_saved_searches_are_deleted(tmp_path, monkeypatch):
+    import time
+    from app import db
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    try:
+        old, now = time.time() - 400 * 86400, time.time()
+        db.save_judge_examples([("old", "r", "{}", "{}", 1, 1, "m", old)])
+        db.save_search("EG:old request", "EG", {"text": "x"})
+        db._db.run("UPDATE searches SET saved_at = ?", (old,))
+        monkeypatch.setattr(db, "_training_pruned", [0.0])
+        monkeypatch.setattr(db, "_searches_pruned", [0.0])
+        db.save_judge_examples([("new", "r", "{}", "{}", 1, 1, "m", now)])
+        db.save_search("EG:new request", "EG", {"text": "y"})
+        assert [r["key"] for r in db.judge_examples()] == ["new"]
+        assert [k for (k,) in db._db.run("SELECT key FROM searches")] == ["EG:new request"]
+    finally:
+        db.close()
