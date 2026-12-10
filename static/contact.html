@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ar" dir="rtl" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>تواصل معانا - ScoutMM</title>
+<link rel="icon" href="/logo.svg?v=2" type="image/svg+xml">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#6b7280; --accent:#0f766e; --border:#e5e7eb; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#181b22; --text:#e8eaef; --muted:#9aa1ad; --accent:#2dd4bf; --border:#2a2f3a; } }
+  body { margin:0; font-family:system-ui,"Segoe UI",Tahoma,sans-serif; background:var(--bg); color:var(--text); line-height:1.7; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 60px; }
+  h1 { font-size:26px; margin:0 0 4px; } h2 { font-size:18px; margin:28px 0 6px; }
+  a { color:var(--accent); } .muted { color:var(--muted); font-size:14px; }
+  section[lang=en] { direction:ltr; text-align:left; border-top:1px solid var(--border); margin-top:40px; padding-top:12px; }
+
+  form { display:grid; gap:12px; background:var(--card); border:1px solid var(--border); border-radius:14px; padding:16px; margin-top:16px; }
+  label { display:grid; gap:4px; font-weight:600; font-size:15px; }
+  select, textarea, input { font:inherit; font-weight:400; color:var(--text); background:var(--bg); border:1px solid var(--border); border-radius:10px; padding:10px; }
+  textarea { min-height:140px; resize:vertical; }
+  button { font:inherit; font-weight:600; background:var(--accent); color:#fff; border:0; border-radius:10px; padding:12px; cursor:pointer; }
+  button[disabled] { opacity:.6; }
+  .msg { border-radius:10px; padding:10px 12px; background:var(--bg); }
+  .msg.ok { color:var(--accent); } .msg.err { color:#b91c1c; }
+</style>
+<meta name="description" content="ابعت لـ ScoutMM سؤال أو اقتراح أو شكوى أو بلاغ عن سعر غلط.">
+<link rel="canonical" href="/contact">
+</head>
+<body>
+<main>
+  <p><a href="/">← ScoutMM</a></p>
+  <h1>تواصل معانا</h1>
+  <p>عندك سؤال، اقتراح، شكوى، لقيت سعر غلط، أو عايز تتكلم معانا في شراكة (متجر أو شبكة أفلييت)؟ اكتبلنا هنا وهنقرا رسالتك. لو عايز رد اكتب إيميلك أو رقمك.</p>
+  <p class="muted" lang="en" dir="ltr" style="text-align:left">Questions, suggestions, a wrong price, or a partnership (store or affiliate network)? Write to us below and leave an email if you want a reply.</p>
+
+  <form id="cf" novalidate>
+    <label>نوع الرسالة
+      <select id="kind">
+        <option value="question">سؤال أو شراكة</option>
+        <option value="suggestion">اقتراح</option>
+        <option value="complaint">شكوى</option>
+        <option value="result">سعر أو نتيجة غلط</option>
+      </select></label>
+    <label>رسالتك
+      <textarea id="message" required minlength="3" maxlength="2000"></textarea></label>
+    <label>إيميلك أو رقمك (لو عايز رد)
+      <input id="contact" maxlength="200" autocomplete="email" dir="auto"></label>
+    <button id="send" type="submit">ابعت</button>
+    <div class="msg" id="msg" role="status" hidden></div>
+  </form>
+  <p class="muted">رسالتك بتتحفظ عندنا عشان نقراها ونرد، وبنتعامل معاها حسب <a href="/privacy">سياسة الخصوصية</a>.</p>
+  <p class="muted"><a href="/prices">مؤشر الأسعار</a> · <a href="/deals">العروض</a> · <a href="/about">عن الموقع</a> · <a href="/contact">تواصل معانا</a> · <a href="/privacy">الخصوصية</a> · <a href="/terms">شروط الاستخدام</a></p>
+</main>
+<script>
+document.getElementById('cf').addEventListener('submit', async function (e) {
+  e.preventDefault();
+  var msg = document.getElementById('msg'), send = document.getElementById('send');
+  var text = document.getElementById('message').value.trim();
+  function show(t, ok) { msg.textContent = t; msg.className = 'msg ' + (ok ? 'ok' : 'err'); msg.hidden = false; }
+  if (text.length < 3) return show('اكتب رسالتك الأول.', false);
+  send.disabled = true;
+  try {
+    var r = await fetch('/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: document.getElementById('kind').value, message: text,
+                             contact: document.getElementById('contact').value.trim(), lang: 'ar' }) });
+    if (r.status === 429) return show('بعت رسايل كتير النهارده، جرب بكرة.', false);
+    if (!r.ok) throw new Error(r.status);
+    show('وصلتنا رسالتك، شكرًا! هنرد عليك لو سبت وسيلة تواصل.', true);
+    document.getElementById('message').value = '';
+  } catch (err) { show('حصلت مشكلة ومبعتتش. جرب تاني بعد شوية.', false); }
+  finally { send.disabled = false; }
+});
+</script>
+</body>
+</html>
