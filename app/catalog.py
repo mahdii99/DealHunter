@@ -491,6 +491,13 @@ _LINE_END = {"intel", "amd", "core", "ryzen", "celeron", "pentium", "snapdragon"
              "4g", "5g", "lte", "fhd", "uhd", "hd", "led", "oled", "qled", "android", "for", "and", "&", "+", "by",
              "inch", "inches", "black", "white", "silver", "grey", "gray", "blue", "green", "gold", "red", "-"}
 _SPEC_TOKEN = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|inch|in|\"|hz|mah|mp|w|kg|l|ft|cm|mm|g)$|\d+(?:\.\d+)?\"$", re.I)
+# a laptops page's title that says no kind but gives a laptop's processor and memory or disk ("RENEWED Pre-owned hp
+# EliteBook 630 G9 – Core i5-12th Gen -8GB RAM - 256GB SSD": most renewed laptops under 20,000, live 2026-12-10)
+_LAPTOP_SPECS = re.compile(r"\b(?:core\s*i[3579]|i[3579]-?\d{3,5}|ryzen\s*[3579]|celeron|pentium|ultra\s*[579]|"
+                           r"snapdragon\s*x|apple\s*m[1-5]|xeon)\b.*\b\d{1,3}\s*gb\b|\b\d{1,3}\s*gb\b.*\b(?:core\s*i[3579]|"
+                           r"ryzen\s*[3579]|celeron|pentium|ultra\s*[579])\b", re.I)
+_NOT_LAPTOP = re.compile(r"\b(?:desktop|all[\s-]*in[\s-]*one|aio|mini\s*pc|tower|monitor|motherboard|server|"
+                         r"workstation\s*tower|barebone)\b", re.I)
 _STORAGE = re.compile(r"\b(\d{2,4})\s*(gb|tb)\b(?!\s*(?:of\s*)?(?:ram|ddr|lpddr|memory))", re.I)
 
 
@@ -505,7 +512,8 @@ def guess_attrs(title: str, category: str) -> dict | None:
     named = kinds_in(title)
     # the section's kind named in the title (a monitor or a bag on a laptops page isn't a laptop); phones' titles
     # rarely say "phone", so a phones page's titles that name no other kind but give the storage count too
-    if key not in named and not (category in ("phones", "tablets") and not named and _STORAGE.search(title)):
+    if key not in named and not (category in ("phones", "tablets") and not named and _STORAGE.search(title)) \
+            and not (category == "laptops" and not named and _LAPTOP_SPECS.search(title) and not _NOT_LAPTOP.search(title)):
         return None
     if is_accessory(title):
         return None

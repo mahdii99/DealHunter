@@ -384,3 +384,12 @@ def test_the_planners_other_word_for_the_kind_finds_the_same_products():
     for kind in ("notebook", "business laptop", "laptop computer", "refurbished laptop"):
         assert [p.price for p in agent._index_offers({"product": {"kind": kind}}, maxp=20000)] == [18487], kind
     assert agent._index_offers({"product": {"kind": "laptop bag"}}, maxp=20000) == []
+
+
+def test_renewed_laptops_whose_titles_name_no_kind_are_still_laptops():
+    g = catalog.guess_attrs
+    a = g("RENEWED Pre-owned hp EliteBook 630 G9 – Core i5-12th Gen -8GB RAM - 256GB SSD - 13.3 inch", "laptops")
+    assert (a["brand"], a["line"], a["kind"]) == ("HP", "EliteBook 630 G9", "laptop")
+    assert g("Dell OptiPlex 7010 Desktop Core i5 8GB", "laptops") is None  # a desktop on a computers page
+    assert g("Lenovo ThinkCentre M70q Tiny Mini PC Core i5 8GB", "laptops") is None
+    assert g("HP EliteBook 840 G3", "laptops") is None  # no kind, no specs: not sure
