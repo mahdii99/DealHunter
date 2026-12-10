@@ -186,6 +186,10 @@ class Api {
   // --- accounts (Google sign-in makes the same session cookie as on the site) ---
   Future<Map<String, dynamic>> config() => get('/api/config');
   Future<Map<String, dynamic>> me() => get('/api/me');
+  /// Google's account sheet on Android: its ID token makes the same session as the site's Google button.
+  Future<Map<String, dynamic>> googleSignIn(String idToken) async =>
+      (await post('/api/auth/google', {'credential': idToken})) as Map<String, dynamic>;
+
   /// The session once the shopper signed in on /app/login in the browser, or null while they're still there.
   Future<Map<String, dynamic>?> appToken(String verifier) async {
     final d = await post('/api/auth/app-token', {'verifier': verifier});

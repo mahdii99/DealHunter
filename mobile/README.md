@@ -23,7 +23,9 @@ Locally: `flutter pub get`, `flutter test`, `flutter run`. The server address is
 
 ## Before publishing (needs the owner's accounts)
 
-1. **Google sign-in** needs nothing per platform: the app opens `/app/login` in the phone's browser (the site's own
+1. **Google sign-in:** on Android, Google's own account sheet first (Android OAuth client: package
+   `com.scoutmm.app` + SHA-1 of the upload key, same project as the web client). If Google refuses it for any
+   reason but the shopper closing it, and always on iPhone, the app opens `/app/login` in the phone's browser (the site's own
    Google button) with the SHA-256 of a secret it keeps, then collects the session with `/api/auth/app-token`.
    (Android's built-in Google sheet refused the app with a correct Android client: "[16] Account reauth failed".)
 2. **Google Play:** developer account (25 USD once). Upload `ScoutMM.aab` from the workflow, signed with the upload
