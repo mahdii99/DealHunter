@@ -1052,6 +1052,8 @@ def unknown_names(text: str) -> list[str]:
         if after_number:  # "20 الف", "100 ملي": an amount's word, not a name
             continue
         if (re.fullmatch(r"[؀-ۿ]{3,}", w) and w not in AR_WORDS and w not in STOPWORDS
+                and w not in _FOLLOW_WORDS  # "مقاس", "لون", "ضمان": no product's name (live 2026-12-10: "مقاس"
+                # was "heard" as "mix" in two women's sneakers, and every other men's shoe was dropped)
                 and len(_ar_skeleton(w)) >= 2 and (w[2:] not in AR_WORDS if w.startswith("ال") else True)):
             out.append(w)
     return out

@@ -98,3 +98,12 @@ def test_an_around_budget_with_few_offers_in_its_band_reaches_cheaper_ones():
     assert agent._around_floor({"budget_kind": "around"}, many, 1050, 1575) == 1050  # enough in the band
     assert agent._around_floor({"budget_kind": "under"}, offers, 1050, 1575) == 1050  # only "around"
     assert agent._around_floor(plan, offers[:1], 1050, 1575) == 1050  # nothing cheaper found
+
+
+def test_a_size_word_is_no_name_to_hear_in_titles():
+    # live 2026-12-10: "مقاس" was "heard" as "mix" in two women's sneakers, the men's shoes went, 0 results
+    assert "مقاس" not in agent.unknown_names("جزمة رياضي رجالي مقاس 43")
+    shoes = [Product(store="s", title=t, price=900, url=str(i)) for i, t in enumerate(
+        ["Starter Women Mix Chunky Sole Sneakers", "Adidas Mens Runfalcon Running Shoes"])]
+    kept, _ = agent._heard_first(shoes, "جزمة ميكس رجالي", lambda p: agent._why_not(p, "shoes men") is None)
+    assert [p.title for p in kept] == [p.title for p in shoes]  # "heard" only in a rejected offer: nobody dropped
