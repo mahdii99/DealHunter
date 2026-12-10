@@ -122,6 +122,28 @@ MAX_TEXT_CHARS = 600_000  # a reader copy longer than this is cut: memory and re
 JINA_SHARE = 0.5  # part of the time Jina (free) has alone before the monthly-quota readers (READERS) are asked too
 
 
+def _refused(name: str, r: httpx.Response) -> None:
+    """A page reader with a monthly quota answered no: 401/402/403 = its free credits are used up or the key is refused
+    (live 2026-12-10: Firecrawl's 1,000 credits ran out while our own count, from the 1st of the month, saw room: its
+    cycle renews on the 10th), so it isn't asked again until websearch.QUOTA_REST passes (and it's saved, so a restart
+    doesn't ask it again either); 429/5xx = busy for a minute. The page goes to the next reader."""
+    from . import websearch
+    if r.status_code in (401, 402, 403):
+        websearch._REST[name] = time.time() + websearch.QUOTA_REST
+        websearch._mark_out(name, websearch._REST[name])
+        log.warning("%s reader: free credits used up or key refused (%s): skipped for %d h", name, r.status_code,
+                    websearch.QUOTA_REST // 3600)
+    elif r.status_code == 429 or r.status_code >= 500:
+        websearch._REST[name] = time.time() + websearch.BUSY_REST
+
+
+def _reader_off(name: str) -> bool:
+    from . import websearch
+    websearch.load_out()
+    now = time.time()
+    return websearch._QUOTA_OUT.get(name, 0) > now or websearch._REST.get(name, 0) > now
+
+
 async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
     key = os.getenv("TAVILY_API_KEY")
     if not key or not urls:
@@ -134,6 +156,7 @@ async def _tavily_extract(client: httpx.AsyncClient, urls: list[str]) -> dict[st
                           json={"urls": urls, "extract_depth": "basic", "format": "markdown"})
     if r.status_code != 200:
         log.warning("tavily extract %s: %s", r.status_code, r.text[:150])
+        _refused("tavily", r)
         return {}
     return {x["url"]: (x.get("raw_content") or "")[:MAX_TEXT_CHARS] for x in r.json().get("results", [])}
 
@@ -149,6 +172,7 @@ async def _exa_contents(client: httpx.AsyncClient, urls: list[str]) -> dict[str,
                           json={"urls": urls, "text": {"maxCharacters": MAX_TEXT_CHARS}, "livecrawl": "always"})
     if r.status_code != 200:
         log.warning("exa contents %s: %s", r.status_code, r.text[:150])
+        _refused("exa", r)
         return {}
     return {x["url"]: (x.get("text") or "")[:MAX_TEXT_CHARS] for x in r.json().get("results", []) if x.get("url")}
 
@@ -160,12 +184,15 @@ async def _firecrawl_scrape(client: httpx.AsyncClient, urls: list[str]) -> dict[
     from . import websearch
 
     async def one(u):
+        if _reader_off("firecrawl"):  # (another page of this batch was just refused)
+            return u, ""
         websearch._count("firecrawl", "firecrawl_scrape", 1)  # 1 credit a page
         r = await client.post("https://api.firecrawl.dev/v2/scrape", timeout=15,
                               headers={"Authorization": f"Bearer {key}"},
                               json={"url": u, "formats": ["markdown"], "maxAge": 0})  # fresh, not a stored copy
         if r.status_code != 200:
             log.warning("firecrawl scrape %s: %s", r.status_code, r.text[:150])
+            _refused("firecrawl", r)
             return u, ""
         return u, ((r.json().get("data") or {}).get("markdown") or "")[:MAX_TEXT_CHARS]
     got = await asyncio.gather(*(one(u) for u in urls), return_exceptions=True)
@@ -181,11 +208,14 @@ async def _scrapingant(client: httpx.AsyncClient, urls: list[str]) -> dict[str, 
     from . import websearch
 
     async def one(u):
+        if _reader_off("scrapingant"):
+            return u, ""
         websearch._count("scrapingant", "scrapingant_read", 1)
         r = await client.get("https://api.scrapingant.com/v2/markdown", timeout=15,
                              params={"url": u, "browser": "false"}, headers={"x-api-key": key})
         if r.status_code != 200:
             log.warning("scrapingant %s: %s", r.status_code, r.text[:150])
+            _refused("scrapingant", r)
             return u, ""
         return u, (r.json().get("markdown") or "")[:MAX_TEXT_CHARS]
     got = await asyncio.gather(*(one(u) for u in urls), return_exceptions=True)
@@ -202,7 +232,7 @@ def _readers_by_room() -> list[str]:
     from . import websearch
     room = []
     for name in READERS:
-        if not os.getenv(websearch.KEYS[name]) or not websearch.within_allowance(name):
+        if not os.getenv(websearch.KEYS[name]) or not websearch.within_allowance(name) or _reader_off(name):
             continue
         allow = websearch.daily_allowance(name)
         used = websearch._MONTH.get((websearch._today(), name), 0)

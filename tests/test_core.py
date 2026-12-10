@@ -2965,3 +2965,34 @@ def test_page_reads_keep_half_of_a_models_day(monkeypatch):
     monkeypatch.setattr(llm, "daily_tokens", lambda p, m: None)
     assert llm.over_budget("gemini", "gemini-flash-lite-latest", False, bulk=True)
     assert not llm.over_budget("gemini", "gemini-flash-lite-latest", False)
+
+
+def test_a_page_reader_out_of_credits_is_skipped_until_it_renews(monkeypatch):
+    """Firecrawl answered 402 (its free credits used up, live 2026-12-10): it isn't asked again for the next pages;
+    they go to the other readers."""
+    import asyncio
+    import httpx
+    from app import fetchers, websearch
+    monkeypatch.setenv("FIRECRAWL_API_KEY", "k")
+    monkeypatch.setenv("SCRAPINGANT_API_KEY", "k")
+    monkeypatch.setattr(websearch, "PERSIST", False)
+    monkeypatch.setattr(websearch, "_QUOTA_OUT", {})
+    monkeypatch.setattr(websearch, "_REST", {})
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.host)
+        if "firecrawl" in request.url.host:
+            return httpx.Response(402, json={"error": "Insufficient credits"})
+        return httpx.Response(200, json={"markdown": "Runner Pro sneakers EGP 1,290 " + "x" * 600})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            a = await fetchers._firecrawl_scrape(client, ["https://s.example/1", "https://s.example/2"])
+            names = fetchers._readers_by_room()
+            b = await fetchers._metered_read(client, ["https://s.example/3"])
+        return a, names, b
+    a, names, b = asyncio.run(go())
+    assert a == {} and "firecrawl" not in names and "scrapingant" in names
+    assert list(b) == ["https://s.example/3"]
+    assert asked.count("api.firecrawl.dev") <= 2
