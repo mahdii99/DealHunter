@@ -454,10 +454,21 @@ def recent_requests(market: str, days: int = 14, limit: int = 80) -> list[str]:
             if k.startswith(prefix) and k != cache_key(TRENDING_KEY, market)][:limit]
 
 
+# How long saved requests are kept (the privacy page states these, keep them in step):
+SEARCHES_DAYS = 180   # saved answers / search cache: every live use is hours to days old, older rows are only kept text
+TRAINING_DAYS = 365   # lessons for the learned readers/judge (judge_examples: the shopper's words + offers judged)
+_searches_pruned = [0.0]
+_training_pruned = [0.0]
+
+
 def save_search(key: str, market: str, payload: dict) -> None:
+    now = time.time()
     _db.run("INSERT INTO searches (key, market, saved_at, payload) VALUES (?, ?, ?, ?) ON CONFLICT (key) "
             "DO UPDATE SET market = excluded.market, saved_at = excluded.saved_at, payload = excluded.payload",
-            (key, market, time.time(), json.dumps(payload, ensure_ascii=False)))
+            (key, market, now, json.dumps(payload, ensure_ascii=False)))
+    if now - _searches_pruned[0] > 3600:  # about once an hour
+        _searches_pruned[0] = now
+        _db.run("DELETE FROM searches WHERE saved_at < ?", (now - SEARCHES_DAYS * 86400,))
 
 
 def drop_old_searches(prefix: str, older_than: float) -> None:
@@ -775,6 +786,11 @@ def save_judge_examples(rows: list[tuple]) -> None:
                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO UPDATE SET candidate = excluded.candidate, "
                  "context = excluded.context, fit = excluded.fit, sure = excluded.sure, model = excluded.model, "
                  "at = excluded.at", rows)
+    now = time.time()
+    if now - _training_pruned[0] > 3600:
+        _training_pruned[0] = now
+        _db.run("DELETE FROM judge_examples WHERE at < ?", (now - TRAINING_DAYS * 86400,))
+        _db.run("DELETE FROM price_examples WHERE at < ?", (now - TRAINING_DAYS * 86400,))
 
 
 def judge_examples(since: float = 0) -> list[dict]:
