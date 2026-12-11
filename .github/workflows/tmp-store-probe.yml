@@ -35,5 +35,6 @@ jobs:
               j = h.find('href="/p/')
               if j > 0:
                   print("CARD", re.sub(r"\s+", " ", h[max(0, j - 1500):j + 2500]))
+      - run: cd out && tar czf - cat.html search.html prod.html shop2.html | base64 -w0 > b64.txt && echo "B64START$(cat b64.txt)B64END"
       - uses: actions/upload-artifact@v4
         with: {name: pages, path: out}
