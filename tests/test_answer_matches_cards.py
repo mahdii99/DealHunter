@@ -103,3 +103,12 @@ def test_a_docking_station_is_no_laptop_page():
     from app.query import is_accessory
     assert is_accessory("Baseus 17-in-1 USB C Docking Station for laptop")
     assert not is_accessory("Lenovo IdeaPad 1 Laptop Celeron N4020 4GB 256GB")
+
+
+def test_bands_follow_price_ratio_so_a_student_budget_gets_its_own_pages():
+    # live 2026-12-11: 348 laptops, the cheapest fifth by count ran 13,450-39,999 and its pages were 33,000+
+    cheap = [_group(f"cheap-{i}", 13000 + i * 1000) for i in range(8)]
+    rest = [_group(f"mid-{i}", 40000 + i * 300, stores=2) for i in range(300)]
+    dear = [_group(f"dear-{i}", 150000 + i * 5000, stores=2) for i in range(40)]
+    picked = pages.spread(rest + dear + cheap, 30)
+    assert sum(g["slug"].startswith("cheap") for g in picked) >= 3
