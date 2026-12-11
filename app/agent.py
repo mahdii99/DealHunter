@@ -2415,6 +2415,28 @@ async def _store_search(queries: list[str], minp=None, maxp=None) -> tuple[list[
     return out, errors
 
 
+SHOP_TRUST_PREFIX = "__shoptrust__:"  # `searches` rows: a shop's real-shop signals read from its home page
+SHOP_TRUST_DAYS = 7
+
+
+async def _shop_trust(client: httpx.AsyncClient, url: str) -> tuple[int, list[str]] | None:
+    """A shop's trust (trust.page_signals) when its offers came as data with no page to read the signals from: its
+    home page read once a week. None when it can't be read now."""
+    home = f"{urlparse(url).scheme}://{urlparse(url).netloc}/"
+    key = SHOP_TRUST_PREFIX + trust.domain(url)
+    if (kept := await asyncio.to_thread(_db_safe, db.cached_search, key, SHOP_TRUST_DAYS * 86400)) is not None:
+        return int(kept["score"]), list(kept["signals"])
+    try:
+        r = await client.get(home, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
+        if r.status_code != 200 or _is_robot_check(r.text):
+            return None
+        score, signals = await asyncio.to_thread(trust.page_signals, r.text, str(r.url), True)
+    except Exception:
+        return None
+    await asyncio.to_thread(_db_safe, db.save_search, key, market.current().code, {"score": score, "signals": signals})
+    return score, signals
+
+
 async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                     famous: list[str] | None = None, want: str = "",
                     named: list[str] | None = None) -> tuple[list[Product], dict[str, str]]:
@@ -2477,7 +2499,27 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         # every page at once (HOST_PARALLEL per site): with a few at a time, pages queued behind a site that never
         # answers hit the deadline before they were even asked for (live 2026-11-27: Jumia, B.TECH... "TimeoutError")
         sem = asyncio.Semaphore(MAX_PAGES)
-        pages = await _within(PAGES_DEADLINE, [_fetch_page(client, sem, u) for u in urls],
+
+        async def open_one(u: str):
+            # a Shopify collection page (most small Egyptian shops): its product list as data first, a few KB with
+            # each product's stock, instead of a ~400 KB page parsed on the free server's small CPU (live 2026-12-10:
+            # shoe shops' pages timed out among all the others, their offers lost)
+            if (data_url := shopify.collection_data_url(u)) and await fetchers.robots_allows(client, data_url):
+                try:
+                    r = await client.get(data_url, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
+                    got = shopify.parse_collection(r.text, u, trust.store_name(u), name_option=False) \
+                        if r.status_code == 200 else []
+                except httpx.HTTPError:
+                    got = []
+                score = (100, ["متجر مشهور"]) if trust.is_known(u) else await _shop_trust(client, u) if got else None
+                if got and score is not None:
+                    shopify.remember(u)
+                    for p in got:
+                        p.trusted = trust.is_known(u)
+                        p.trust_score, p.trust_signals = score
+                    return got[:MAX_PER_PAGE], ""
+            return await _fetch_page(client, sem, u)
+        pages = await _within(PAGES_DEADLINE, [open_one(u) for u in urls],
                               more=(KNOWN_PAGES_EXTRA, [trust.is_known(u) for u in urls]))
 
         products, seen, unread, failed = [], set(), [], []

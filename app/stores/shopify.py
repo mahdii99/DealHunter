@@ -2,6 +2,7 @@
 search address, /search/suggest.json?q=..., with their products as data: name, brand, price, picture and whether
 it's for sale. Read with no LLM call. The price is still checked on the product's own page before it's shown."""
 import json
+import re
 from urllib.parse import urljoin, urlparse
 
 from ..models import Product
@@ -40,7 +41,18 @@ def parse_suggest(text: str, url: str, store: str) -> list[Product]:
     return out
 
 
-def parse_collection(text: str, url: str, store: str) -> list[Product]:
+_COLLECTION = re.compile(r"^(/(?:[a-z]{2}(?:-[a-z]{2})?/)?collections/[^/?#]+)/?$", re.I)
+
+
+def collection_data_url(url: str) -> str | None:
+    """A Shopify collection page (/collections/<name>) -> its public product list as data (products.json): each
+    product with its options and their stock, a few KB instead of a ~400 KB page. None for any other address."""
+    parts = urlparse(url)
+    m = _COLLECTION.match(parts.path or "")
+    return f"{parts.scheme}://{parts.netloc}{m.group(1)}/products.json?limit=50" if m else None
+
+
+def parse_collection(text: str, url: str, store: str, name_option: bool = True) -> list[Product]:
     """A Shopify collection's public product list, /collections/<name>/products.json: each product with its options
     (variants), their prices and the store's own "before" price (compare_at_price). The option the product page
     opens on is the first one for sale, so that's the one listed (its price is the one the page shows first, and the
@@ -69,7 +81,9 @@ def parse_collection(text: str, url: str, store: str) -> list[Product]:
         if brand and brand.lower() not in title.lower() and brand.lower() not in base.lower():
             title = f"{brand} {title}"
         option = " ".join(str(sale.get("title") or "").split())
-        if option and option.lower() != "default title" and option.lower() not in title.lower():
+        # (a search for one size: the first size for sale isn't the one asked for, so the title doesn't name it; the
+        # shopper's size is checked on the product's own data before it's shown)
+        if name_option and option and option.lower() != "default title" and option.lower() not in title.lower():
             title = f"{title} - {option}"
         old = parse_price(str(sale.get("compare_at_price") or ""))
         link = urljoin(base, f"/products/{it['handle']}")
