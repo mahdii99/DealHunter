@@ -3202,10 +3202,14 @@ def test_well_known_store_that_refuses_us_leaves_the_web_search_for_a_day(monkey
     from app import db
     from app.models import Product
     copy = [Product("2B", "LG TV", 9000, "https://2b.com.eg/ar/lg-tv")]  # read from the search service's copy
-    for _ in range(2):
+    for i in range(2):
+        if i:  # in between: a search with a 2B copy and no answer of its own
+            agent._remember_sites(["https://2b.com.eg/ar/x"], copy, {"2b.com.eg": "reader too slow"}, ours=set())
         agent._remember_sites(["https://2b.com.eg/ar/lg-tv", "https://www.noon.com/egypt-en/x", "https://btech.com/p"],
                               copy, {"2b.com.eg": "403 / reader too slow", "noon.com": "RobotsDisallowed / x",
                                      "btech.com": "TimeoutError"}, ours={"rayashop.com"})
+    # a search whose only 2B offer came from a copy and where its page wasn't asked for: no clean slate
+    agent._remember_sites(["https://2b.com.eg/ar/lg-tv"], copy, {"2b.com.eg": "reader too slow"}, ours=set())
     assert asyncio.run(agent._blocked_sites()) == {"2b.com.eg", "noon.com"}  # (slow B.TECH is not)
     later = time.time() + agent.KNOWN_BLOCK_HOURS * 3600 + 60
     monkeypatch.setattr(agent.time, "time", lambda: later)

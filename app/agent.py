@@ -2803,7 +2803,9 @@ def _remember_sites(urls: list[str], products: list[Product], errors: dict[str, 
             known = trust.is_known("https://" + d)
             if known and ours is not None and d not in ours and why and _refuses_us(why):
                 db.site_failed(d, why)
-            elif d in worked:
+            elif d in worked and (not known or ours is None or d in ours):
+                # (a well-known store's offers read from the search service's copy don't clear it: only its own page
+                # opening for us does. Else 2B, refusing every page, was cleared by every search that had a copy)
                 db.site_opened(d)
             elif why and why.startswith("prices in ") and not known:
                 # (a well-known brand or store has sections for many countries: samsung.com/in is not samsung.com/eg)
