@@ -3194,3 +3194,40 @@ def test_store_funnel_counts_each_stage_per_store():
     assert list(f) == ["btech.com", "2b.com.eg"]  # the store with a shown offer first
     assert f["2b.com.eg"] == {"found": 2}
     assert f["btech.com"] == {"found": 1, "offers": 1, "shown": 1}
+
+
+def test_well_known_store_that_refuses_us_leaves_the_web_search_for_a_day(monkeypatch):
+    """2B answers 403 to every page and noon's robots.txt disallows us: their offers (from the search service's
+    copies) can never be confirmed on their page, so they're never shown, yet they took most well-known hits."""
+    from app import db
+    from app.models import Product
+    copy = [Product("2B", "LG TV", 9000, "https://2b.com.eg/ar/lg-tv")]  # read from the search service's copy
+    for _ in range(2):
+        agent._remember_sites(["https://2b.com.eg/ar/lg-tv", "https://www.noon.com/egypt-en/x", "https://btech.com/p"],
+                              copy, {"2b.com.eg": "403 / reader too slow", "noon.com": "RobotsDisallowed / x",
+                                     "btech.com": "TimeoutError"}, ours={"rayashop.com"})
+    assert asyncio.run(agent._blocked_sites()) == {"2b.com.eg", "noon.com"}  # (slow B.TECH is not)
+    later = time.time() + agent.KNOWN_BLOCK_HOURS * 3600 + 60
+    monkeypatch.setattr(agent.time, "time", lambda: later)
+    assert asyncio.run(agent._blocked_sites()) == set()  # tried again a day later
+    monkeypatch.undo()
+    # a page of it opened for us: it's back at once
+    agent._remember_sites(["https://2b.com.eg/ar/lg-tv"], copy, {}, ours={"2b.com.eg"})
+    assert asyncio.run(agent._blocked_sites()) == set()
+
+
+def test_refused_means_how_the_site_answered_us():
+    assert agent._refuses_us("403 / reader too slow") and agent._refuses_us("RobotsDisallowed / robots.txt disallows")
+    assert not agent._refuses_us("TimeoutError / 403") and not agent._refuses_us("404") and not agent._refuses_us("")
+
+
+def test_web_search_places_go_to_stores_we_dont_read_ourselves(monkeypatch):
+    from app.models import Product
+    monkeypatch.setattr(agent, "STORE_SEARCHES", {"EG": ["https://www.amazon.eg/s?k={q}", "https://btech.com/en/s?q={q}"]})
+    famous = ["amazon.eg", "noon.com", "jumia.com.eg", "btech.com", "rayashop.com", "select.com.eg"]
+    stocked = [Product("Jumia", f"t{i}", 10, f"https://www.jumia.com.eg/p{i}") for i in range(3)] + [
+        Product("Amazon", "t", 10, "https://www.amazon.eg/dp/1")]
+    left = agent._without_own(famous, stocked, agent.direct_domains(["LG 50 inch tv"]))
+    assert left == ["noon.com", "rayashop.com", "select.com.eg"]  # Jumia (3 offers), Amazon + B.TECH (own search)
+    assert agent._without_own(famous, [], agent.direct_domains(["تلفزيون"])) == famous  # no English: nothing read
+    assert agent._without_own(["amazon.eg"], [], {"amazon.eg"}) == ["amazon.eg"]  # never an empty group
