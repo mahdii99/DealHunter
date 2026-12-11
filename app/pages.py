@@ -37,7 +37,7 @@ PER_STORE = 2
 BATCH = 25               # pages opened together (agent.checked_only's batch, as in deals.build)
 OUTLIER = 0.5            # an offer under half the product's middle price is something else (a part, a case...)
 BANDS = 5                # each section's products split by price into this many bands, cheapest to dearest ...
-PER_BAND = 2             # ... and this many of each band always get a page: every budget finds products of the kind
+PER_BAND = 3             # ... and this many of each band always get a page: every budget finds products of the kind
 CATEGORY_ORDER = ["phones", "tvs", "washers", "fridges", "laptops", "acs", "tablets", "headphones", "smartwatches"]
 
 
@@ -195,7 +195,12 @@ def spread(ranked: list[dict], limit: int) -> list[dict]:
         if section not in KINDS:  # (the sections a budget search reads: agent.budget_shelf)
             continue
         prices = sorted(_low(g) for g in items)
-        edges = [prices[len(prices) * i // BANDS] for i in range(1, BANDS)]
+        # bands by price ratio, not by count: by count the cheapest fifth of 348 laptops ran 13,450-39,999 (live
+        # 2026-12-11) and its two pages were 33,000-40,000, so "تحت 20 ألف" found none. (A few odd ends, a 800 feature
+        # phone, don't stretch the bands: from the 2nd to the 98th percentile.)
+        lo = max(prices[len(prices) * 2 // 100], 1.0)
+        hi = max(prices[min(len(prices) - 1, len(prices) * 98 // 100)], lo)
+        edges = [lo * (hi / lo) ** (i / BANDS) for i in range(1, BANDS)]
         EDGES[section] = [round(prices[0])] + [round(e) for e in edges] + [len(items)]
         bands: dict[int, list[dict]] = {}
         for g in items:  # (rank order: the most stores first in each band)
