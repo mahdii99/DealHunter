@@ -53,6 +53,20 @@ GIVE_UP_AFTER = 12          # pages of a store opened without one price confirme
 PER_CATEGORY = None         # no cap on a category's deals (mahdy 2026-11-28: shoppers want them all)
 PER_STORE = 400
 
+# "Real deals" (mahdy 2026-12-11: most deals online feel fake; a section of only the ones we are 100% sure of, seen
+# with our own eyes on the same store page at a higher price before the drop). Not the store's crossed-out "before"
+# price at all: our own readings of that page. The price before the drop is the LOWEST we saw in the 30 days before
+# it (a store that raises a price for a week and "discounts" it back is not a deal), seen SURE_SEEN times or more over
+# SURE_DAYS days or more (one misread or a one-day spike is no proof), and today's price, checked on the page itself,
+# is SURE_DROP% or more under it. Shoes and cosmetics come first in the section (mahdy: what he cares about most).
+SURE_DROP = 5               # % under the lowest price we saw before the drop
+SURE_DAYS = 7               # our readings of the higher price cover this many days before the drop
+SURE_SEEN = 3               # readings of the page before the drop (one a day at most: db.record_prices)
+SURE_RECENT_DAYS = 7        # the drop is this recent (older: today's price is its usual one now)
+SURE_LEVEL = 1.02           # readings this close to today's price are the drop already
+SURE_MAX = 70               # % : a bigger "drop" is a misread, not a deal
+BEAUTY = {"perfumes", "makeup", "skincare", "haircare", "hair_tools", "deodorants", "beauty"}
+
 
 def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
     """Price list products seen in the last day, with how their price moved, best deals first. `seen` gets the address
@@ -113,6 +127,9 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
 
 def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
     """One price list product as a deal candidate (with how its price moved), or None."""
+    held = sure({"price": r["price"], "hist": [[p["seen_at"], p["price"]] for p in points]}, now)
+    if held:  # a drop of the last few days we saw ourselves (the 20-hour rule below sees only today's)
+        return {**r, "kind": "drop", "was": held["was"], "pct": held["pct"], "sure": True}
     before = [p["price"] for p in points if now - HISTORY_DAYS * 86400 <= p["seen_at"] < now - 20 * 3600]
     low = min(before) if before else None
     drop = round((low - r["price"]) / low * 100) if low and low > r["price"] else 0
@@ -196,6 +213,10 @@ async def build() -> dict:
     # went to fashion and beauty and not one phone was checked (live 2026-11-28 night: 0 phones, 86 fashion)
     listed: set[str] = set()
     every = shopper_order(await asyncio.to_thread(candidates, None, listed))  # the database: off the event loop
+    # the drops we saw ourselves are checked first, shoes and cosmetics first among them: the real deals section must
+    # not lose them to the CHECK cap
+    every = ([d for d in every if d.get("sure") and focus(d)] + [d for d in every if d.get("sure") and not focus(d)]
+             + [d for d in every if not d.get("sure")])
     found = every[:CHECK]
     # no picture given: the product page opened for the check gives its own (a list page's can be broken or old)
     picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
@@ -430,6 +451,45 @@ def proven(d: dict) -> bool:
         return True
     seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
     return bool(seen) and max(seen) >= (d.get("was") or 0) * 0.9
+
+
+def sure(d: dict, now: float | None = None) -> dict | None:
+    """{"was", "pct", "since", "dropped", "seen"} when this deal is one we are sure of (see SURE_DROP): `was` is the
+    lowest price we read on this same page in the 30 days before the drop, `since` our first reading of it, `dropped`
+    when we first read today's price, `seen` how many readings back it. None otherwise."""
+    price = float(d.get("price") or 0)
+    pts = sorted((float(p[0]), float(p[1])) for p in d.get("hist") or []
+                 if isinstance(p, (list, tuple)) and len(p) == 2 and p[0] and p[1])
+    if not price or not pts:
+        return None
+    now = now or time.time()
+    i = len(pts)
+    while i and pts[i - 1][1] <= price * SURE_LEVEL:  # the readings already at today's price: the drop
+        i -= 1
+    dropped = pts[i][0] if i < len(pts) else now
+    if now - dropped > SURE_RECENT_DAYS * 86400:
+        return None
+    before = pts[:i]  # the 30 days of history (and the price that held when they began)
+    if len(before) < SURE_SEEN or dropped - before[0][0] < SURE_DAYS * 86400:
+        return None
+    was = min(p for _, p in before)
+    pct = round((was - price) / was * 100)
+    if not SURE_DROP <= pct <= SURE_MAX:
+        return None
+    return {"was": was, "pct": pct, "since": pts[0][0], "dropped": dropped, "seen": i}
+
+
+def focus(d: dict) -> bool:
+    """Shoes and cosmetics: first in the real deals section (mahdy 2026-12-11)."""
+    return (d.get("category") or "") in BEAUTY or "shoes" in query.kinds_in(d.get("title") or "")
+
+
+def sure_first(rows: list[dict]) -> list[dict]:
+    """The page's order with the deals we are sure of first (shoes and cosmetics first among them), the rest after
+    in their own order."""
+    held = [d for d in rows if sure(d)]
+    ids = {id(d) for d in held}
+    return [d for d in held if focus(d)] + [d for d in held if not focus(d)] + [d for d in rows if id(d) not in ids]
 
 
 def _believable(d: dict) -> bool:

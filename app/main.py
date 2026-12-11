@@ -2419,7 +2419,7 @@ async def deals_api():
     _deals_later(got)
     # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
     # (deals.proven) and the section's Arabic name come with each deal
-    return {**got, "deals": [{**d, "proven": deals.proven(d), "category_name": deals.category_name(d.get("category") or ""),
+    return {**got, "deals": [{**d, "proven": deals.proven(d), "sure": deals.sure(d), "category_name": deals.category_name(d.get("category") or ""),
                               "store_name": _store_name(d)} for d in got.get("deals") or []]}
 
 
@@ -2947,6 +2947,7 @@ def _dropped_today(d: dict, now: float | None = None) -> bool:
     return bool(changed) and now - changed[-1][0] <= 26 * 3600 and changed[-1][1] > d["price"] + 1
 
 
+MIN_SURE_SHOWN = 4  # real deals the page opens on (fewer: it opens on the measured tab, the real ones still first)
 MIN_PROVEN_SHOWN = 12  # fewer deals we measured ourselves than this: the page opens on all of them (one or two cards
                        # alone look like a broken page to a shopper)
 
@@ -2955,15 +2956,24 @@ def _deals_html(got: dict, site: str) -> str:
     from html import escape as e
     from urllib.parse import quote
     cards, stores, cats = [], {}, {}
-    rows = got.get("deals") or []
-    n_store = 0
+    now = time.time()
+    # the deals we are sure of first (shoes and cosmetics first among them): the page's promise
+    rows = deals.sure_first(got.get("deals") or [])
+    n_store = n_sure = 0
     for i, (d, f) in enumerate(zip(rows, deals.facets(rows))):
         dom = coupons.domain_of(d["url"])
         stores[dom] = coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]
         cats[d["category"]] = deals.category_name(d["category"])
+        held = deals.sure(d, now)
+        if held:  # what we saw ourselves on this page, never the store's crossed-out number
+            n_sure += 1
+            d = {**d, "was": held["was"], "pct": held["pct"], "was_from": "seen"}
         ours = d.get("was_from") == "ours"  # the store shows no "before" price: ours isn't crossed out as if it were
-        sure = deals.proven(d)  # we measured it: only then the big "-N%", the crossed-out price and "you save X"
-        why = (f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)" if ours else
+        sure = bool(held) or deals.proven(d)  # we measured it: only then the big "-N%", the crossed-out price and "you save X"
+        days = round((held["dropped"] - held["since"]) / 86400) if held else 0
+        why = (f"💯 عرض حقيقي: شفناه بنفسنا بـ {_money(d['was'])} أو أكتر في نفس الصفحة {days} يوم قبل ما ينزل"
+               if held else
+               f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)" if ours else
                "أرخص سعر ليه في 30 يوم" if d["kind"] == "drop" else
                "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else
                "المتجر كاتب سعره قبل الخصم وشفناه بيطلبه" if sure else
@@ -2974,7 +2984,7 @@ def _deals_html(got: dict, site: str) -> str:
         checked = (f'<span class="chk" data-ago="{d["checked_at"]:.0f}"></span>' if d.get("checked_at") else "")
         img = _pic(d.get("image"), "", _CATEGORY_ICON.get(d["category"], "🛍️"), ours=bool(d.get("pic")))
         q = deals.search_text(d, f, cats[d["category"]])
-        good = bool(d.get("real") or d["kind"] == "drop")
+        good = bool(held or d.get("real") or d["kind"] == "drop")
         # the store's own "before" price we never saw: shown crossed out but faded and labelled as the store's word,
         # so it never reads as a discount we vouch for (mahdy 2026-12-09)
         strike = ("" if ours or d["was"] <= d["price"] else f"<s>{_money(d['was'])}</s>" if sure else
@@ -2987,7 +2997,8 @@ def _deals_html(got: dict, site: str) -> str:
                 f'📈 تاريخ السعر</button>')
         # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
         words = " ".join(d["title"].split()[:5])
-        was_said = (f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
+        was_said = (f'كان {_money(d["was"])} أو أكتر في نفس المتجر {days} يوم قبل ما ينزل (-{d["pct"]}%) ' if held else
+                    f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
                     f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
         msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
                f'{site}/deals?q={quote(words)}')
@@ -2997,11 +3008,12 @@ def _deals_html(got: dict, site: str) -> str:
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
             f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" '
-            f'data-u="{e(d["url"])}" data-k="{"ok" if sure else "store"}"{" data-new=1" if fresh else ""}>'
+            f'data-u="{e(d["url"])}" data-k="{"ok" if sure else "store"}"{" data-sure=1" if held else ""}'
+            f'{" data-new=1" if fresh else ""}>'
             f'<a class="dl" {_store_href(d["url"], "deals")} '
             f'target="_blank" rel="noopener nofollow sponsored"><span class="pic">{img}'
             f'{badge}'
-            f'{"<b class=nw>📉 نزل النهارده</b>" if fresh else ""}'
+            f'{"<b class=nw>📉 نزل النهارده</b>" if fresh else "<b class=nw>💯 عرض حقيقي</b>" if held else ""}'
             f'<span class="ok">✓ السعر متأكد منه</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
             f'<span class="p">{_money(d["price"])}</span>{strike}'
@@ -3022,13 +3034,15 @@ def _deals_html(got: dict, site: str) -> str:
         # what kind of discount: the ones we measured ourselves first (the page's promise), the stores' own claims
         # on their own tab (reviewer 2026-12-06: 97% of the cards were the stores' numbers, shown like ours)
         n_ok = len(cards) - n_store
-        kdef = "ok" if n_ok >= MIN_PROVEN_SHOWN and n_store else "all"
+        kdef = ("sure" if n_sure >= MIN_SURE_SHOWN else "ok" if n_ok >= MIN_PROVEN_SHOWN and n_store else "all")
         kinds = ('<div class="chips kinds" data-f="kind" role="group" aria-label="نوع الخصم">'
+                 + (f'<button type="button" data-v="sure" aria-pressed="{str(kdef == "sure").lower()}">💯 عروض حقيقية '
+                    f'<span>({n_sure})</span></button>' if n_sure else "") +
                  f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">✅ نزول قسناه بنفسنا '
                  f'<span>({n_ok})</span></button>'
                  f'<button type="button" data-v="store" aria-pressed="false">🏷️ خصومات المتاجر <span>({n_store})</span></button>'
                  f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">الكل</button></div>'
-                 if n_ok and n_store else "")
+                 if (n_ok and n_store) or n_sure else "")
         tools = (f'<div class="tools" id="dealsUI" data-kdef="{kdef}"><label class="search"><span aria-hidden="true">🔍</span>'
                  '<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
                  'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' + kinds +
@@ -3052,7 +3066,8 @@ def _deals_html(got: dict, site: str) -> str:
             .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
                                "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
             .replace("{H1}", "أحسن العروض النهارده")
-            .replace("{LEAD}", "منتجات نزل سعرها فعلاً عن أقل سعر شفناه في آخر 30 يوم، ومعاها تاب لخصومات المتاجر "
+            .replace("{LEAD}", "💯 العروض الحقيقية الأول: شفنا بعنينا في نفس صفحة المتجر إن سعرها كان أغلى أسبوع أو أكتر "
+                              "قبل ما ينزل. بعدها منتجات نزل سعرها عن أقل سعر شفناه في آخر 30 يوم، وتاب لخصومات المتاجر "
                               "(الخصم ده رقم المتجر نفسه، مش قياسنا).")
             .replace("{BODY}", stamp + tools + body))
 
@@ -3230,7 +3245,7 @@ var bare=w.replace(/^(وال|بال|لل|ال|و)/,'');return bare.length>1&&bar
 function ok(c,skip){var d=c.dataset;
 if(st.store&&d.store!==st.store)return false;if(st.cat&&d.cat!==st.cat)return false;
 if(skip!=='brand'&&st.brand&&d.brand!==st.brand)return false;if(st.fresh&&!d.new)return false;
-if(skip!=='kind'&&st.kind!=='all'&&d.k!==st.kind)return false;
+if(skip!=='kind'&&st.kind!=='all'&&(st.kind==='sure'?!d.sure:d.k!==st.kind))return false;
 return words().every(function(w){return hasWord(c,w);});}
 function brands(){
 var n={},names={};cards.forEach(function(c){if(!ok(c,'brand'))return;var k=c.dataset.brand;if(!k)return;n[k]=(n[k]||0)+1;names[k]=c.dataset.bn;});
@@ -3248,7 +3263,7 @@ var k=0;cards.slice().sort(by).forEach(function(c){grid.appendChild(c);if(!c.hid
 more.hidden=shown<=limit;more.textContent='اعرض '+Math.min(PAGE,shown-limit).toLocaleString('ar-EG')+' كمان (باقي '+(shown-limit).toLocaleString('ar-EG')+')';
 sub.innerHTML=st.cat?brands():'';
 var any=Object.keys(st).some(function(k){return k==='kind'?st.kind!==kdef:st[k];});
-if(kr){var kn={ok:0,store:0};cards.forEach(function(c){if(ok(c,'kind'))kn[c.dataset.k]++;});
+if(kr){var kn={ok:0,store:0,sure:0};cards.forEach(function(c){if(ok(c,'kind')){kn[c.dataset.k]++;if(c.dataset.sure)kn.sure++;}});
 kr.querySelectorAll('button span').forEach(function(x){var v=x.parentNode.dataset.v;x.textContent='('+kn[v].toLocaleString('ar-EG')+')';});}
 countEl.textContent=shown.toLocaleString('ar-EG')+' عرض';
 resets.forEach(function(r){r.hidden=!any;});nb.setAttribute('aria-pressed',st.fresh?'true':'false');none.hidden=shown>0;grid.hidden=shown===0;
@@ -3262,7 +3277,7 @@ var t;qi.addEventListener('input',function(){clearTimeout(t);t=setTimeout(functi
 resets.forEach(function(r){r.addEventListener('click',function(){Object.keys(st).forEach(function(k){st[k]='';});st.kind=kdef;qi.value=sortI.value=storeI.value='';render();});});
 try{var u=new URLSearchParams(location.search);Object.keys(st).forEach(function(k){if(u.get(k))st[k]=u.get(k).slice(0,80);});
 if(u.get('q')&&!u.get('kind'))st.kind='all';}catch(e){}
-if(['ok','store','all'].indexOf(st.kind)<0)st.kind=kdef;
+if(['sure','ok','store','all'].indexOf(st.kind)<0)st.kind=kdef;
 qi.value=st.q;sortI.value=st.sort;storeI.value=st.store;render();
 var dlg=document.getElementById('hs'),hb=document.getElementById('hsb');
 function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م';}
