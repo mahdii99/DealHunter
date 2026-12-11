@@ -327,9 +327,13 @@ async def _search(q: str, plan: dict | None = None, budget_text: str | None = No
     mk = market.current().code
     key = db.cache_key(q, mk)
     if not DEMO and (hit := await _db(db.cached_search, key, CACHE_TTL)):
-        log.info("served from cache (prices checked again on the store pages)")
-        log.info("=" * 70 + "\n")
-        return {**await agent.recheck(hit), "cached": True}
+        again = await agent.recheck(hit)
+        if not agent.recheck_lost(hit, again) or not agent.llm.available():
+            log.info("served from cache (prices checked again on the store pages)")
+            log.info("=" * 70 + "\n")
+            return {**again, "cached": True}
+        log.info("saved answer lost %d of its %d offers on their pages: searching again",
+                 len(hit.get("results") or []) - len(again.get("results") or []), len(hit.get("results") or []))
     same = (key, budget_text or "", bool(agent.NO_LLM.get()))
     if not DEMO and (running := _FLIGHTS.get(same)) is not None and (shared := await _join(running)) is not None:
         log.info("=" * 70 + "\n")

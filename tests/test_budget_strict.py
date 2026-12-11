@@ -127,3 +127,56 @@ def test_a_resolution_is_not_a_budget():
     assert budget_in("شاشة 4K 15k")[:2] == (10500, 15750)
     assert budget_in("موبايل 5k جنيه")[:2] == (3500, 5250)
     assert budget_in("تحت 4k")[:2] == (None, 4000)
+
+
+def test_saved_answer_that_lost_its_offers_is_searched_again(monkeypatch):
+    """Live 2026-12-11: running shoes in 43, 2 offers saved; checked again while Amazon turned the server away, 0
+    offers and no words were shown. A thin recheck searches again; sold-out drops don't count."""
+    two = {"results": [P(1679, "Activ running shoes").to_dict(), P(2064, "Activ FOO running").to_dict()],
+           "sold_out_dropped": 0}
+    assert agent.recheck_lost(two, {"results": [], "sold_out_dropped": 0})
+    assert not agent.recheck_lost(two, {"results": [], "sold_out_dropped": 2})  # sold out: the answer stands
+    assert not agent.recheck_lost(two, {"results": two["results"], "sold_out_dropped": 0})
+    six = {"results": [P(100 + i, f"Shoe {i}").to_dict() for i in range(6)], "sold_out_dropped": 0}
+    assert not agent.recheck_lost(six, {"results": six["results"][:4], "sold_out_dropped": 0})  # still enough
+    assert agent.recheck_lost(six, {"results": six["results"][:3], "sold_out_dropped": 0})
+
+    async def unchecked(picks, options="", patient=False, quick=False, use_llm=True, **kw):
+        return [], [p.title for p in picks], 0
+    monkeypatch.setattr(agent, "checked_only", unchecked)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    out = asyncio.run(agent.recheck({**two, "summary": "أرخص سعر اتأكدنا منه: 1,679", "query": "جزمة جري مقاس 43"}))
+    assert out["results"] == [] and out["summary"].strip()
+
+
+def test_offer_whose_page_did_not_confirm_the_size_is_not_the_best_deal():
+    sure, unsure = P(399, "Now Shoes sneakers 43"), P(684, "Grinta sneakers 43EU")
+    sure.option, sure.option_ok = "مقاس 43", True
+    unsure.option, unsure.option_ok, unsure.best_deal = "مقاس 43", None, True
+    agent._ordered([sure, unsure], "مقاس 43")
+    assert not unsure.best_deal
+    alone = P(684, "Grinta sneakers 43EU")
+    alone.option, alone.best_deal = "مقاس 43", True  # nothing confirmed: the judge's pick stands
+    agent._ordered([alone], "مقاس 43")
+    assert alone.best_deal
+
+
+def test_thin_recheck_runs_a_new_search(monkeypatch):
+    from app import llm, main
+    saved = {"results": [P(1679, "Activ running shoes").to_dict()], "summary": "s"}
+
+    def cached(*a, **k):
+        return saved
+
+    async def thin(hit):
+        return {**hit, "results": [], "sold_out_dropped": 0}
+
+    async def fresh(q, mk, key, plan, budget_text):
+        return {"results": [P(1, "new").to_dict()] * 4, "cached": False}
+    monkeypatch.setattr(main, "DEMO", False)
+    monkeypatch.setattr(db, "cached_search", cached)
+    monkeypatch.setattr(agent, "recheck", thin)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(main, "_search_now", fresh)
+    out = asyncio.run(main._search("جزمة جري مقاس 43"))
+    assert out["cached"] is False and len(out["results"]) == 4
