@@ -297,3 +297,31 @@ def test_smaller_shops_that_timed_out_among_all_pages_get_a_second_try(monkeypat
     products, errors = asyncio.run(agent._web_find(["كوتشي"]))
     assert sorted(p.title for p in products) == ["Sneaker 0", "Sneaker 1"]
     assert "shoes0.com" not in errors and "shoes2.com" in errors
+
+
+def _amazon_like_page() -> str:
+    cats = "".join(f'<option value="search-alias={i}">Category {i} long name</option>' for i in range(60))
+    sizes = "".join(f'<option value="{i},B0X{i}" class="{"dropdownAvailable" if s in ("41 EU", "43 EU", "43") else "dropdownUnavailable"}">{s}</option>'
+                    for i, s in enumerate(["24 EU", "25 EU", "40 EU", "41 EU", "42 EU", "43", "43 EU", "44 EU"]))
+    return (f'<html><head><title>PUMA Day Active Sneaker</title></head><body><select>{cats}</select>'
+            f'<h1 id="title">PUMA Unisex Day Active Sneaker</h1><span class="a-offscreen">EGP 2,000.00</span>'
+            f'<select name="dropdown_selected_size_name">{sizes}</select><div id="availability">In Stock</div></body></html>')
+
+
+def test_a_size_menu_after_a_long_category_menu_still_settles_the_size(monkeypatch):
+    """Live 2026-12-11: Amazon shoe pages list 30 search categories before the size menu; the choices kept for the
+    size check were cut before "43 EU" (marked available), so 4 of 6 cards said "check size 43". Every choice is kept
+    for the check (a greyed-out size needs no LLM read), and the size goes first in the LLM's copy."""
+    seen = []
+
+    async def fake(prompt, **kw):
+        seen.append(prompt.split("CHOICES ON THE PAGE: ")[1][:120])
+        return {"same_product": True, "price": 2000, "currency": "EGP", "in_stock": True,
+                "option": {"offered": True, "available": True}}
+    monkeypatch.setattr(agent.llm, "ask_json", fake)
+    agent.new_search()
+    url, title = "https://www.amazon.eg/dp/B0CM1JRJJH", "PUMA Unisex Day Active Sneaker"
+    ok = asyncio.run(agent._read_main_price(url, _amazon_like_page(), title, wanted="مقاس 43"))
+    assert ok.price == 2000 and ok.option_ok is True and "43 EU" in seen[0]
+    off = asyncio.run(agent._read_main_price(url, _amazon_like_page(), title, wanted="مقاس 42"))
+    assert off.option_ok is False and len(seen) == 1
