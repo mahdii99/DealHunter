@@ -2379,6 +2379,48 @@ BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https:/
 BUDGET_FILTERS = {"amazon.": "&rh=p_36%3A{lo}-{hi}"}
 
 
+# stores the owner wants in every search of some kinds of product (mahdy 2026-12-11: El Boghdady for electrical
+# appliances): their own search page is read for each such request, and each of their offers that fits is kept in
+# the answer (never cut to make room for others). Shown in price order like every other offer, and checked on its own
+# page first like every other offer. {q}: a few words of the request (these stores' search wants every word to match)
+PREFERRED_STORES = {"EG": [{"search": "https://elboghdadystore.com/shop?q={q}", "for": "appliances"}]}
+_KINDS_FOR = {"appliances": re.compile(
+    r"refrigerator|fridge|freezer|washing machine|washer|dryer|dishwasher|air ?condition|\bac\b|\btv\b|television|"
+    r"screen|cooker|stove|oven|microwave|heater|vacuum|\bfan\b|blender|mixer|food processor|air ?fryer|fryer|kettle|"
+    r"\biron\b|toaster|coffee (?:machine|maker)|water (?:dispenser|cooler)|cooler|hood|dough|grill|"
+    r"ثلاج|تلاج|فريزر|غسال|تكي?يف|شاش|تلي?فزيون|بوتا?جاز|فرن|ميكرو|سخان|مكنس|مروح|خلاط|عجان|كب[ةه]|فراير|قلاي|"
+    r"كاتل|غلاي|مكوا|توستر|كوفي|مبرد|كولدير|شفاط|دفاي|هاند بليندر|محضر", re.I)}
+
+
+def preferred_domains() -> set[str]:
+    return {trust.domain(s["search"]) for s in PREFERRED_STORES.get(market.current().code, [])}
+
+
+def is_preferred(url: str) -> bool:
+    d = trust.domain(url or "")
+    return any(trust._match(d, p) for p in preferred_domains())
+
+
+def _preferred_queries(plan: dict, raw: str) -> list[str]:
+    """Short searches for a preferred store's own search (it wants every word to match: "ثلاجة شارب" finds them,
+    "ثلاجة شارب 16 قدم نوفروست" finds nothing): the first Arabic words of the request, and the planner's English
+    brand + kind (the store's search knows "Sharp refrigerator")."""
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    words = [w for w in re.findall(r"[\u0600-\u06FF]+", plan.get("request") or raw)
+             if len(w) >= 3 and w not in _SEARCH_NOISE and w not in FILLER][:2]
+    eng = " ".join(str(want.get(k) or "").strip() for k in ("brand", "kind") if want.get(k)).strip()
+    return list(dict.fromkeys(q for q in (" ".join(words), eng) if q))[:2]
+
+
+def preferred_searches(plan: dict, raw: str) -> list[str]:
+    """The preferred stores' search pages for this request ([] when it isn't a kind they're preferred for)."""
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    text = " ".join([str(want.get("kind") or ""), plan.get("request") or "", raw or ""])
+    qs = _preferred_queries(plan, raw)
+    return [s["search"].format(q=quote_plus(q)) for s in PREFERRED_STORES.get(market.current().code, [])
+            if _KINDS_FOR.get(s["for"], re.compile(r"(?!)")).search(text) for q in qs]
+
+
 def _budget_urls(templates: list[str], q: str, minp, maxp) -> list[str]:
     """The search pages of the stores that filter by price, for this budget."""
     if not maxp:
@@ -2388,7 +2430,8 @@ def _budget_urls(templates: list[str], q: str, minp, maxp) -> list[str]:
             for key, f in BUDGET_FILTERS.items() if key in t]
 
 
-async def _store_search(queries: list[str], minp=None, maxp=None) -> tuple[list[Product], dict[str, str]]:
+async def _store_search(queries: list[str], minp=None, maxp=None,
+                        extra: list[str] | None = None) -> tuple[list[Product], dict[str, str]]:
     """The big stores' own search pages for the request's English words, read with no LLM call (each store's
     product data or its product cards): every product they sell, not only those on the category pages of our price
     list. robots.txt is read first, as for every page we open. Their prices are checked on each product's own page
@@ -2401,6 +2444,7 @@ async def _store_search(queries: list[str], minp=None, maxp=None) -> tuple[list[
     urls = [t.format(q=quote_plus(q)) for q in qs for t in searches]
     if qs:
         urls += _budget_urls(searches, qs[0], minp, maxp)
+    urls += [u for u in extra or [] if u not in urls]  # (the preferred stores' search pages: preferred_searches)
     if not urls:
         return [], {}
     t = time.monotonic()
@@ -2428,7 +2472,10 @@ async def _store_search(queries: list[str], minp=None, maxp=None) -> tuple[list[
         products, html = res
         if not products:
             products = (await asyncio.to_thread(_search_page_cards, html, url))[:MAX_PER_PAGE]
-            products = [p for p in products if p.in_stock is not False]
+        if not products:  # a store with its own layout: its product cards (app/cards.py), no LLM call
+            products = (await asyncio.to_thread(cards_mod.listing_cards, html, trust.store_name(url), url)
+                        )[:MAX_PER_PAGE]
+        products = [p for p in products if p.in_stock is not False]
         for p in products:
             if p.url and p.url not in seen:
                 seen.add(p.url)
@@ -3155,7 +3202,7 @@ def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
     pool = _varied(sorted(pool, key=_paid), plan, PER_MODEL_FIRST)  # for a need, every model gets its places
     first, per = [], {}
     for p in pool:
-        if p.discount_pct or per.get(p.store, 0) < PER_STORE_FIRST:
+        if p.discount_pct or is_preferred(p.url) or per.get(p.store, 0) < PER_STORE_FIRST:
             per[p.store] = per.get(p.store, 0) + 1
             first.append(p)
     first = first[:MAX_CANDIDATES]
@@ -3597,7 +3644,9 @@ def _shown_varied(picks: list[Product], plan: dict | None) -> list[Product]:
     out, rest = [], []
     seen = SHOWN.get()
     for p in picks:
-        if seen is not None and seen.was_shown(p):  # already on the shopper's screen: never taken away for variety
+        if seen is not None and seen.was_shown(p) or is_preferred(p.url):
+            # already on the shopper's screen, or a store the owner wants kept (PREFERRED_STORES): never taken away
+            # for variety
             out.append(p)
             continue
         k, b = _model_key(p.title, plan), _brand(p.title)
@@ -4026,6 +4075,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # the big stores' own search pages, side by side with the web search: no LLM call, every product they sell
     # (not only the ones on our price list's category pages)
     budget = {"minp": minp, "maxp": maxp} if maxp and _open_budget(plan) else {}
+    if extra := preferred_searches(plan, raw):  # (the stores the owner wants in this kind of request)
+        budget = {**budget, "extra": extra}
     direct = asyncio.create_task(_store_search(queries + web_queries, **budget)) if websearch.available() else None
     found_direct: dict = {"products": [], "errors": {}}
     # noon's links for this request (a database read): looked up while the stores are searched, not after

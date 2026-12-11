@@ -3257,3 +3257,48 @@ def test_judge_keeps_new_entry_level_models_in_a_budget_for_the_use_named():
     assert "new entry-level model of the kind asked that can do the use" in agent.JUDGE_PROMPT
     assert "never a reason to drop it or to prefer used items over it" in agent.JUDGE_PROMPT
     assert "laptop under 20,000" not in agent.JUDGE_PROMPT  # (that example taught the judge no new one exists)
+
+
+def test_preferred_store_is_searched_for_appliances_only(monkeypatch):
+    monkeypatch.setattr(agent, "PREFERRED_STORES", {"EG": [{"search": "https://elboghdadystore.com/shop?q={q}",
+                                                            "for": "appliances"}]})
+    plan = {"request": "ثلاجة شارب 16 قدم نوفروست", "product": {"brand": "Sharp", "kind": "refrigerator"}}
+    urls = agent.preferred_searches(plan, plan["request"])
+    assert [u.split("q=")[1] for u in urls] == ["%D8%AB%D9%84%D8%A7%D8%AC%D8%A9+%D8%B4%D8%A7%D8%B1%D8%A8",
+                                                 "Sharp+refrigerator"]  # short: its search wants every word
+    assert agent.preferred_searches({"request": "موبايل ريلمي", "product": {"kind": "smartphone"}}, "موبايل ريلمي") == []
+
+
+def test_preferred_store_search_page_read_from_its_cards(monkeypatch):
+    monkeypatch.setattr(agent, "PREFERRED_STORES", {"EG": [{"search": "https://elboghdadystore.com/shop?q={q}",
+                                                            "for": "appliances"}]})
+    html = (Path(__file__).parent / "fixtures" / "elboghdady_search.html").read_text(encoding="utf-8")
+
+    async def fake_fetch(client, sem, url, **kw):
+        return [], html
+    monkeypatch.setattr(agent, "_fetch_page", fake_fetch)
+    found, errors = asyncio.run(agent._store_search(["ثلاجة شارب"], extra=["https://elboghdadystore.com/shop?q=x"]))
+    assert not errors and len(found) >= 10
+    assert all(p.url.startswith("https://elboghdadystore.com/p/") and p.price > 100 for p in found)
+    assert found[0].store == "El Boghdady" and agent.is_preferred(found[0].url)
+
+
+def test_preferred_store_offers_are_never_cut(monkeypatch):
+    from app.models import Product
+    monkeypatch.setattr(agent, "PREFERRED_STORES", {"EG": [{"search": "https://elboghdadystore.com/shop?q={q}",
+                                                            "for": "appliances"}]})
+    pool = [Product("Amazon.eg", f"Sharp fridge {i}", 1000 + i, f"https://www.amazon.eg/dp/{i}") for i in range(60)]
+    pool.append(Product("El Boghdady", "ثلاجة شارب 450 لتر", 33900, "https://elboghdadystore.com/p/419-x"))
+    assert any(agent.is_preferred(p.url) for p in agent._candidates(pool))  # the dearest, still judged
+    plan = {"product": {"kind": "refrigerator"}, "need_based": True}
+    picks = [Product("Amazon.eg", "Sharp Refrigerator 450 Liter", 30000 + i, f"https://www.amazon.eg/dp/{i}")
+             for i in range(5)] + [Product("El Boghdady", "Sharp Refrigerator 450 Liter", 33900,
+                                           "https://elboghdadystore.com/p/419-x")]
+    assert any(agent.is_preferred(p.url) for p in agent._shown_varied(picks, plan))
+
+
+def test_catalog_reads_a_store_with_its_own_card_layout():
+    from app import catalog
+    html = (Path(__file__).parent / "fixtures" / "elboghdady_search.html").read_text(encoding="utf-8")
+    got = catalog.read_listing(html, "https://elboghdadystore.com/d/fridges?page=1")
+    assert len(got) >= 15 and all("/p/" in p.url for p in got)

@@ -110,6 +110,7 @@ def _no_real_store_searches(monkeypatch):
     """The big stores' own search pages (agent._store_search) are real sites: tests that need them set their own."""
     from app import agent
     monkeypatch.setattr(agent, "STORE_SEARCHES", {})
+    monkeypatch.setattr(agent, "PREFERRED_STORES", {})
 
 
 @pytest.fixture(autouse=True)

@@ -34,6 +34,7 @@ from .extract import extract_products
 from .models import Product
 from .stores.amazon import parse_amazon_cards
 from .stores.jumia import Jumia
+from . import cards
 from .stores import ALL_STORES, platforms, shopify
 
 log = logging.getLogger("uvicorn.error")
@@ -64,6 +65,7 @@ CATEGORIES: dict[str, dict] = {
     "tvs": {
         "ar": "شاشات", "pages": 6,
         "stores": {
+            "elboghdadystore.com": "https://elboghdadystore.com/d/tv?page={n}",
             "btech.com": ["https://btech.com/en/c/tvs-projectors", "https://btech.com/en/c/televisions", "https://btech.com/en/c/smart-tvs"],
             "cairosales.com": "https://cairosales.com/en/tvs-screens/",
             "kimostore.net": "https://kimostore.net/collections/televisions/products.json?limit=50&page={n}",
@@ -74,6 +76,7 @@ CATEGORIES: dict[str, dict] = {
     "washers": {
         "ar": "غسالات", "pages": 6,
         "stores": {
+            "elboghdadystore.com": "https://elboghdadystore.com/d/washers?page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/appliances-washers-dryers/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=washing+machine&i=appliances&language=en_AE&page={n}",
         },
@@ -81,12 +84,14 @@ CATEGORIES: dict[str, dict] = {
     "fridges": {
         "ar": "تلاجات", "pages": 6,
         "stores": {
+            "elboghdadystore.com": "https://elboghdadystore.com/d/fridges?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=refrigerator&i=appliances&language=en_AE&page={n}",
         },
     },
     "acs": {
         "ar": "تكييفات", "pages": 6,
         "stores": {
+            "elboghdadystore.com": "https://elboghdadystore.com/d/cooling?page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/air-conditioning/?page={n}",
         },
     },
@@ -118,8 +123,10 @@ CATEGORIES: dict[str, dict] = {
     "microwaves": {"ar": "ميكروويف", "pages": 3, "stores": {
         "amazon.eg": "https://www.amazon.eg/s?k=microwave+oven&i=appliances&language=en_AE&page={n}"}},
     "heaters": {"ar": "سخانات", "pages": 3, "stores": {
+            "elboghdadystore.com": "https://elboghdadystore.com/d/heaters?page={n}",
         "amazon.eg": "https://www.amazon.eg/s?k=water+heater&i=appliances&language=en_AE&page={n}"}},
     "cookers": {"ar": "بوتاجازات", "pages": 3, "stores": {
+            "elboghdadystore.com": "https://elboghdadystore.com/d/cooking?page={n}",
         "amazon.eg": "https://www.amazon.eg/s?k=gas+cooker&i=appliances&language=en_AE&page={n}"}},
     "vacuums": {"ar": "مكانس", "pages": 3, "stores": {
         "amazon.eg": "https://www.amazon.eg/s?k=vacuum+cleaner&i=appliances&language=en_AE&page={n}"}},
@@ -153,6 +160,8 @@ CATEGORIES: dict[str, dict] = {
     "home": {
         "ar": "البيت والمطبخ", "pages": 3, "broad": True,
         "stores": {
+            "elboghdadystore.com": ["https://elboghdadystore.com/d/kitchen?page={n}", "https://elboghdadystore.com/d/care?page={n}",
+                                    "https://elboghdadystore.com/d/other?page={n}"],
             "btech.com": ["https://btech.com/en/c/small-home-appliances", "https://btech.com/en/c/hair-care", "https://btech.com/en/c/water-heaters"],
             "kimostore.net": "https://kimostore.net/collections/home-appliances/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/home-office/?page={n}",
@@ -310,7 +319,10 @@ def read_listing(html: str, url: str) -> list[Product]:
             out.append(p)
         return out
     # the reader that finds the most products; of two that find as many, the one with their pictures
-    return max((usable(t) for t in tries), key=lambda found: (len(found), sum(1 for p in found if p.image)))
+    best = max((usable(t) for t in tries), key=lambda found: (len(found), sum(1 for p in found if p.image)))
+    # a store with its own layout (none of the readers above knows it): its product cards, name + link + price, the
+    # same reader a search uses on such pages (app/cards.py). Only then: the readers above know their stores better
+    return best or usable(cards.listing_cards(html, store, url))
 
 
 def _robot_check(html: str) -> bool:
