@@ -5606,12 +5606,22 @@ def _soften_guesses(plan: dict, said: str) -> None:
 
     def guessed(text: str) -> set[float]:
         return {_num(m.group(1)) for m in _AMOUNT.finditer(_fold(text))} - have
-    keep, drop = [], set()
+    def specs(text: str) -> set[str]:  # "Core i5 or better", "16GB RAM or more": spec words the shopper never wrote
+        return {t for t in re.findall(r"(?<![\w.])[a-z]*\d+(?:[.,]\d+)?[a-z]*(?![\w.])", _fold(text).lower())
+                if any(_num(n) not in have for n in re.findall(r"\d+(?:[.,]\d+)?", t))}
+    budget = isinstance(plan.get("max_price"), (int, float)) and plan["max_price"] > 0
+    keep, drop, cut = [], set(), set()
     soft = [x.strip()[:160] for x in plan.get("preferences") or [] if isinstance(x, str) and x.strip()]
     for r in _strs(plan.get("requirements"), 12, 160):
         if (g := guessed(r)) and not _BOUND.search(r):
             soft.append(r)
             drop |= g
+        elif budget and (t := specs(r)):
+            # a floor the planner read from the use ("للجامعة" -> Core i5, 16GB) is no requirement when the shopper
+            # gave a budget: their budget is what they said (live 2026-12-11: "لابتوب للجامعة في حدود 18 ألف" judged
+            # every new Celeron laptop unfit for a Core i5 nobody asked for, and searched "Core i5": 0 results)
+            soft.append(r)
+            cut |= t
         else:
             keep.append(r)
     plan["requirements"], plan["preferences"] = keep, soft[:6]
@@ -5619,6 +5629,15 @@ def _soften_guesses(plan: dict, said: str) -> None:
     if isinstance(product, dict) and isinstance(product.get("size"), str) and (g := guessed(product["size"])):
         drop |= g
         product["size"] = None
+    if cut:
+        def uncut(text: str) -> str:
+            for t in cut:
+                text = re.sub(rf"(?<![\w.]){re.escape(t)}(?![\w.])", " ", text, flags=re.I)
+            return re.sub(r"\s+", " ", text).strip()
+        for k in ("web_queries", "queries"):
+            if isinstance(plan.get(k), list):
+                plan[k] = [q for q in (uncut(q) for q in plan[k] if isinstance(q, str)) if q]
+        log.info("agent: %s never said by the shopper who gave a budget: preferences, not requirements", sorted(cut))
     if not drop:
         return
     log.info("agent: %s never said by the shopper: a preference, not a requirement or a search word", sorted(drop))

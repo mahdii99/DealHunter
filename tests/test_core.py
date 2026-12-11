@@ -3231,3 +3231,19 @@ def test_web_search_places_go_to_stores_we_dont_read_ourselves(monkeypatch):
     assert left == ["noon.com", "rayashop.com", "select.com.eg"]  # Jumia (3 offers), Amazon + B.TECH (own search)
     assert agent._without_own(famous, [], agent.direct_domains(["تلفزيون"])) == famous  # no English: nothing read
     assert agent._without_own(["amazon.eg"], [], {"amazon.eg"}) == ["amazon.eg"]  # never an empty group
+
+
+def test_specs_read_from_the_use_are_preferences_when_the_shopper_gave_a_budget():
+    plan = {"max_price": 18900, "requirements": ["Core i5 or better", "8GB RAM or more", "laptop"],
+            "web_queries": ["لابتوب للجامعة Core i5 رام", "laptop Core i5 8GB price Egypt"], "queries": ["laptop i5"]}
+    agent._soften_guesses(plan, "لابتوب للجامعة في حدود 18 ألف جنيه")
+    assert plan["requirements"] == ["laptop"]
+    assert plan["preferences"] == ["Core i5 or better", "8GB RAM or more"]
+    assert plan["web_queries"] == ["لابتوب للجامعة Core رام", "laptop Core price Egypt"]
+    # what the shopper wrote stays, and with no budget a floor the need demands stays too
+    p = {"max_price": 20000, "requirements": ["16GB RAM"]}
+    agent._soften_guesses(p, "لابتوب رام 16 تحت 20 الف")
+    assert p["requirements"] == ["16GB RAM"]
+    p = {"requirements": ["RTX 4060 GPU"]}
+    agent._soften_guesses(p, "لابتوب جيمنج")
+    assert p["requirements"] == ["RTX 4060 GPU"]
