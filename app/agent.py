@@ -1384,6 +1384,30 @@ def new_search() -> None:
     _PAGE_READS.set([0, 0])
     _VERIFY_ROUNDS.set([])
     _JUDGE_SHADOW.set([])
+    _FUNNEL.set({})
+
+
+# each store's way through one search (the live check shows it): how many of its pages the web search found, how many
+# were opened, its offers, what the judge kept, what its pages confirmed, what was shown. Shows where a store drops out
+_FUNNEL: contextvars.ContextVar[dict | None] = contextvars.ContextVar("funnel", default=None)
+FUNNEL_STAGES = ("found", "cut", "opened", "offers", "fit", "checked", "shown")
+
+
+def _funnel(stage: str, urls) -> None:
+    f = _FUNNEL.get()
+    if f is None:
+        return
+    for u in urls:
+        if u:
+            row = f.setdefault(trust.domain(u), {})
+            row[stage] = row.get(stage, 0) + 1
+
+
+def store_funnel() -> dict:
+    """{store: {stage: count}}, the stores with an offer first, most shown first."""
+    f = _FUNNEL.get() or {}
+    return dict(sorted(f.items(), key=lambda kv: (-kv[1].get("shown", 0), -kv[1].get("offers", 0),
+                                                   -kv[1].get("found", 0))))
 
 
 # each LLM judge call of this search, with the small learned judge beside it (app/judgemodel.py): how often they agreed
@@ -2494,6 +2518,8 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         known, small = _take_turns(picked["famous"]), _take_turns(picked["other"])
         urls = [u for pair in zip(known, small) for u in pair] + known[len(small):] + small[len(known):]
         urls = (_take_turns(picked["named"])[:MAX_PAGES // 2] + urls)[:MAX_PAGES]
+        _funnel("found", [u for lst in picked.values() for u in lst])
+        _funnel("cut", [u for lst in picked.values() for u in lst if u not in urls])
         log.info("web: %d store pages to open: %s", len(urls), [trust.domain(u) for u in urls])
         _progress(f"لقيت {len(urls)} صفحة في {len({trust.domain(u) for u in urls})} متجر، بفتحها وبجمع الأسعار...")
         # every page at once (HOST_PARALLEL per site): with a few at a time, pages queued behind a site that never
@@ -2584,6 +2610,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                         seen.add((p.url, p.title))
                         products.append(p)
         await asyncio.to_thread(triage)
+        _funnel("opened", [u for u, res in zip(urls, pages) if not isinstance(res, Exception)])
 
         TIMES["pages"] = round(time.monotonic() - t - TIMES["search"], 1)
         if unread or failed:
@@ -4038,6 +4065,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
                                                                  vkey, known=pre["picks"] if pre else None, info=review)
         early = await first if first and pre else None
+        _funnel("offers", [p.url for p in (_dedupe(list(pre["pool"]) + products) if pre else products)])
+        _funnel("fit", [p.url for p in picks + ((early["shown"] + early["later"]) if early else [])])
     except BaseException:
         for task in (first, fast, noon_task, shelf_ranked):
             _drop(task)
@@ -4085,6 +4114,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         unchecked += more_unchecked
         gone += more_gone
         first_picks = picks
+        _funnel("checked", [p.url for p in picks])
         few = len(picks) < MIN_RESULTS and source == "web" and llm.available()
         # enough checked offers, but every one from one store: the shopper wants a choice of stores (mahdy
         # 2026-12-10), so the round in other stores runs by itself while there's time for it, else it's the button
@@ -4275,8 +4305,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
                                        plan.get("request") or raw) or []
     used = llm.usage()
+    _funnel("shown", [p.url for p in picks])
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
+        "store_funnel": store_funnel(),
         "noon": noon,
         "more_stores": bool(more),  # the page offers "search more stores" (main keeps `_more` for that, server side)
         "_more": more,
