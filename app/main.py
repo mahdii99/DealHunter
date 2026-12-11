@@ -2738,7 +2738,7 @@ PRODUCTS_STYLE = """<style>
 </style>"""
 
 _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges": "🧊", "laptops": "💻", "acs": "❄️",
-                  "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚"}
+                  "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚", "shoes": "👟"}
 
 
 def _pic(url: str | None, alt: str = "", icon: str = "🛍️", ours: bool = False) -> str:
