@@ -105,7 +105,13 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
         by_cat.setdefault(d["category"], []).append(d)
     # each category's places go to its stores in turn: Amazon's and Jumia's many drops in "beauty" or "phones" would
     # otherwise take every place before a smaller store's real discount is even looked at
-    out = [d for group in by_cat.values() for d in fair_share(group)]
+    # ...and the categories take turns at each store's PER_STORE places: one after another, the first categories
+    # took all 400 of Jumia's and a new section (shoes, live 2026-12-11: 630 read, 0 candidates) got none
+    queues = [fair_share(group) for group in by_cat.values()]
+    out = []
+    while queues:
+        out += [q.pop(0) for q in queues]
+        queues = [q for q in queues if q]
     picked, per_cat, per_store, seen = [], {}, {}, set()
     for d in out:
         if (PER_CATEGORY and per_cat.get(d["category"], 0) >= PER_CATEGORY) or per_store.get(d["store"], 0) >= PER_STORE:
