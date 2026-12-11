@@ -6398,7 +6398,7 @@ def _probe_options(html: str) -> dict:
     return {"choices": choices[:600], "variants": extract_mod.variant_stock(html)[:15], "marks": marks}
 
 
-async def probe_pages(urls: list[str]) -> dict:
+async def probe_pages(urls: list[str], wanted: str = "") -> dict:
     """For the store pages check (main.py /api/cron/page-probe): how each page answers this server, both ways we ask
     (browser-like and our crawler name) and through the reader service, plus what we remember about its site.
     Nothing is saved; robots.txt is read first and a disallowed page isn't requested."""
@@ -6427,6 +6427,14 @@ async def probe_pages(urls: list[str]) -> dict:
                          "title": extract_mod.page_title(r.text)[:100] if r.status_code == 200 else ""}
             if r.status_code == 200 and not _is_robot_check(r.text):  # how the page shows its sizes/colors
                 row[name]["options"] = _probe_options(r.text)
+                # what a result check's LLM read gets from this page (`wanted`: the size/color asked for), and the
+                # prices of its own product data: shows why a read found no price
+                html = _trim_page(r.text[:MAX_PAGE_CHARS])
+                title = extract_mod.page_title(html)
+                text, _, _ = await asyncio.to_thread(_main_price_text, url, html, title, wanted)
+                row[name]["read_text"] = text[:4000]
+                row[name]["data_prices"] = [(p.title[:60], p.price, p.in_stock) for p in
+                                            extract_products(html, trust.store_name(url), str(r.url))[:6]]
         r, secs = await timed(fetchers._jina_response(client, url))
         row["reader"] = ({"error": type(r).__name__, "seconds": secs} if isinstance(r, Exception)
                          else {"status": r.status_code, "chars": len(r.text), "seconds": secs, "start": r.text[:200]})
