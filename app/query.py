@@ -560,7 +560,7 @@ ACCESSORY_WORDS = {
     "case", "cases", "cover", "covers", "protector", "tempered", "film", "skins", "wrap", "holder", "mount",
     "replacement", "compatible", "sticker", "stickers", "pouch", "sleeve", "spare", "bracket", "tpu", "bumper",
     "shockproof", "stand", "bag", "backpack", "cleaning", "cleaner", "kit",
-    "adapter", "charger", "cable", "dock", "hub", "decal", "lanyard", "organizer", "keycaps", "guard",
+    "adapter", "charger", "cable", "dock", "docking", "hub", "decal", "lanyard", "organizer", "keycaps", "guard",
     "جراب", "جرابات", "كفر", "غطاء", "اسكرينه", "لاصقه", "حامل", "ستاند", "شنطه", "حقيبه", "منظف", "تنظيف",
     "شاحن", "كابل", "وصله", "بديل", "متوافق", "استيكر",
     # spare parts of appliances ("Toshiba refrigerator led lamp for 14 feet", "fridge shelves set")

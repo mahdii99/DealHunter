@@ -22,6 +22,7 @@ import time
 from collections import Counter
 
 from . import agent, catalog, db, market
+from .query import is_accessory
 from .models import Product
 
 log = logging.getLogger("uvicorn.error")
@@ -145,6 +146,8 @@ def groups(rows: list[dict]) -> list[dict]:
         except ValueError:
             continue
         cat = section(r.get("category") or "", attrs)
+        if is_accessory(r.get("title") or ""):  # (a "USB C Docking" read as a laptop was the cheapest laptop page)
+            continue
         key = product_key(attrs, r.get("title") or "", cat) if cat is not None else None
         if not key:
             continue
@@ -176,6 +179,9 @@ def _low(g: dict) -> float:
     return min(r["price"] for r in g["rows"]) if g["rows"] else 0.0
 
 
+EDGES: dict[str, list] = {}  # the last build's price bands per section (cheapest, band edges, products): its report
+
+
 def spread(ranked: list[dict], limit: int) -> list[dict]:
     """The products that get a page: in each section of KINDS, the PER_BAND first (most stores) of each of its BANDS price
     bands, then the rest in rank order up to `limit`. Ranked by stores alone, the pages were the products many stores
@@ -190,6 +196,7 @@ def spread(ranked: list[dict], limit: int) -> list[dict]:
             continue
         prices = sorted(_low(g) for g in items)
         edges = [prices[len(prices) * i // BANDS] for i in range(1, BANDS)]
+        EDGES[section] = [round(prices[0])] + [round(e) for e in edges] + [len(items)]
         bands: dict[int, list[dict]] = {}
         for g in items:  # (rank order: the most stores first in each band)
             bands.setdefault(sum(_low(g) >= e for e in edges), []).append(g)
@@ -240,7 +247,14 @@ async def build(limit: int = MAX_PAGES) -> dict:
         made += bool(offers)
     log.info("product pages: %d of %d products with checked offers (%d offers, %d sold out)",
              made, len(todo), len(shown), gone)
-    return {"products": len(todo), "with_offers": made, "offers": len(shown), "sold_out": gone, "candidates": len(picks),
+    cheap: dict[str, list] = {}
+    for g in todo:
+        if g["category"] in KINDS:
+            cheap.setdefault(g["category"], []).append((_low(g), g["slug"], bool(checked.get(g["slug"]))))
+    return {"bands": dict(EDGES),
+            "cheapest": {c: [f"{s} {lo:.0f}{'' if ok else ' (no checked offer)'}" for lo, s, ok in sorted(v)[:4]]
+                         for c, v in cheap.items()},
+            "products": len(todo), "with_offers": made, "offers": len(shown), "sold_out": gone, "candidates": len(picks),
             "by_store": {st: f"{ok[st]}/{n}" for st, n in tried.most_common()}}
 
 

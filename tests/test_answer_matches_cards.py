@@ -97,3 +97,9 @@ def test_used_laptops_in_the_budget_are_said_plainly_not_as_no_match():
     new = Product(store="B.TECH", title="Asus E410MA Celeron N4020 4GB 256GB SSD", price=13999, url="https://x/3")
     agent._label_doubtful([new], "لابتوب للجامعة")
     assert new.condition is None and not new.alternative
+
+
+def test_a_docking_station_is_no_laptop_page():
+    from app.query import is_accessory
+    assert is_accessory("Baseus 17-in-1 USB C Docking Station for laptop")
+    assert not is_accessory("Lenovo IdeaPad 1 Laptop Celeron N4020 4GB 256GB")
