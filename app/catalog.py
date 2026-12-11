@@ -138,20 +138,33 @@ CATEGORIES: dict[str, dict] = {
     "perfumes": {"ar": "برفانات", "pages": 5, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/fragrance-deals/products.json?limit=50&page={n}",
         "jumia.com.eg": "https://www.jumia.com.eg/fragrances-allgenders/?page={n}",
-        "amazon.eg": "https://www.amazon.eg/s?k=perfume&i=beauty&language=en_AE&page={n}"}},
+        "amazon.eg": ["https://www.amazon.eg/s?k=perfume&i=beauty&language=en_AE&page={n}",
+                      "https://www.amazon.eg/s?k=perfume&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "makeup": {"ar": "ميكب", "pages": 5, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/makeup-deals/products.json?limit=50&page={n}",
         "jumia.com.eg": "https://www.jumia.com.eg/womens-make-up/?page={n}",
-        "amazon.eg": "https://www.amazon.eg/s?k=makeup&i=beauty&language=en_AE&page={n}"}},
+        "amazon.eg": ["https://www.amazon.eg/s?k=makeup&i=beauty&language=en_AE&page={n}",
+                      "https://www.amazon.eg/s?k=makeup&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "skincare": {"ar": "عناية بالبشرة", "pages": 4, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/skincare-deals/products.json?limit=50&page={n}",
-        "amazon.eg": "https://www.amazon.eg/s?k=skin+care&i=beauty&language=en_AE&page={n}"}},
+        "amazon.eg": ["https://www.amazon.eg/s?k=skin+care&i=beauty&language=en_AE&page={n}",
+                      "https://www.amazon.eg/s?k=skin+care&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "haircare": {"ar": "عناية بالشعر", "pages": 3, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/hair-deals/products.json?limit=50&page={n}",
         "jumia.com.eg": "https://www.jumia.com.eg/hair-conditioner-d/?page={n}",
-        "amazon.eg": "https://www.amazon.eg/s?k=shampoo&i=beauty&language=en_AE&page={n}"}},
+        "amazon.eg": ["https://www.amazon.eg/s?k=shampoo&i=beauty&language=en_AE&page={n}",
+                      "https://www.amazon.eg/s?k=shampoo&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "hair_tools": {"ar": "أجهزة الشعر", "pages": 3, "mixed": True, "stores": {
         "amazon.eg": "https://www.amazon.eg/s?k=hair+dryer+straightener&i=beauty&language=en_AE&page={n}"}},
+    # shoes (mahdy 2026-12-11: sneakers and cosmetics are what he cares about most on the deals page). Jumia's
+    # sneakers and sports shoes pages (its crawler name reads them: page probe 2026-12-11), Amazon's sneakers and its
+    # discounted ones (rh=p_8: 20% off and more)
+    "shoes": {"ar": "كوتشيات وأحذية", "pages": 4, "mixed": True, "stores": {
+        "jumia.com.eg": ["https://www.jumia.com.eg/men-sneakers/?page={n}", "https://www.jumia.com.eg/womens-sneakers/?page={n}",
+                         "https://www.jumia.com.eg/mens-athletic-shoes/?page={n}", "https://www.jumia.com.eg/womens-sport-shoes/?page={n}"],
+        "amazon.eg": ["https://www.amazon.eg/s?k=sneakers&i=fashion&language=en_AE&page={n}",
+                      "https://www.amazon.eg/s?k=sneakers&i=fashion&rh=p_8%3A20-&language=en_AE&page={n}",
+                      "https://www.amazon.eg/s?k=women+sneakers&i=fashion&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "deodorants": {"ar": "مزيلات عرق", "pages": 2, "mixed": True, "stores": {
         "jumia.com.eg": "https://www.jumia.com.eg/styling-products-antiperspirants-deodorants/?page={n}"}},
     # broad sections for the deals page (shoppers browse those like a store's offers tab). Amazon's own "30% off and

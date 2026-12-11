@@ -66,6 +66,8 @@ SURE_RECENT_DAYS = 7        # the drop is this recent (older: today's price is i
 SURE_LEVEL = 1.02           # readings this close to today's price are the drop already
 SURE_MAX = 70               # % : a bigger "drop" is a misread, not a deal
 BEAUTY = {"perfumes", "makeup", "skincare", "haircare", "hair_tools", "deodorants", "beauty"}
+FOCUS = BEAUTY | {"shoes"}  # mahdy 2026-12-11: more of these on the deals page, real deals or not
+FOCUS_TURNS = 2             # deals a focus section gets in each turn of the page's order (others get 1)
 
 
 def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
@@ -204,7 +206,8 @@ def _accessories_apart(rows: list[dict]) -> list[dict]:
 KIND_CATEGORY = {"tv": "tvs", "refrigerator": "fridges", "washing machine": "washers", "air conditioner": "acs",
                  "microwave": "microwaves", "water heater": "heaters", "cooker": "cookers", "vacuum": "vacuums",
                  "air fryer": "airfryers", "tablet": "tablets", "phone": "phones", "laptop": "laptops",
-                 "earbuds": "headphones", "watch": "smartwatches", "perfume": "perfumes"}
+                 "earbuds": "headphones", "watch": "smartwatches", "perfume": "perfumes",
+                 "shoes": "shoes"}
 
 
 async def build() -> dict:
@@ -481,7 +484,7 @@ def sure(d: dict, now: float | None = None) -> dict | None:
 
 def focus(d: dict) -> bool:
     """Shoes and cosmetics: first in the real deals section (mahdy 2026-12-11)."""
-    return (d.get("category") or "") in BEAUTY or "shoes" in query.kinds_in(d.get("title") or "")
+    return (d.get("category") or "") in FOCUS or "shoes" in query.kinds_in(d.get("title") or "")
 
 
 def sure_first(rows: list[dict]) -> list[dict]:
@@ -540,14 +543,19 @@ def shopper_order(rows: list[dict]) -> list[dict]:
         # each category's best first, its stores in turn (Amazon's many drops don't hide a smaller store's)
         queues = [fair_share(sorted(by_cat[c], key=_value, reverse=True))
                   for c in sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))]
-        broad = [_broad(c) for c in sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))]
+        cats = sorted(by_cat, key=lambda c: (order.get(c, len(order)), c))
+        broad = [_broad(c) for c in cats]
         turn = 0
         while queues:
             # the broad sections (grocery, car, gaming, fashion...) wait FOCUS_ROUNDS turns: sushi vinegar, a gearbox
             # keychain and an Xbox 360 adapter were among the first 25 cards (live 2026-12-02), each the best of its
             # section's first turn
             late = turn < FOCUS_ROUNDS and any(not b for b, q in zip(broad, queues) if q)
-            out += [q.pop(0) for b, q in zip(broad, queues) if q and not (late and b)]
+            for c, b, q in zip(cats, broad, queues):
+                if q and not (late and b):
+                    # shoes and cosmetics get FOCUS_TURNS places a turn: more of them checked and shown (mahdy)
+                    out += [q.pop(0) for _ in range(FOCUS_TURNS if c in FOCUS else 1) if q]
+            cats = [c for c, q in zip(cats, queues) if q]
             broad = [b for b, q in zip(broad, queues) if q]
             queues = [q for q in queues if q]
             turn += 1

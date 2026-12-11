@@ -71,3 +71,14 @@ def test_page_opens_on_real_deals_shoes_and_cosmetics_first():
     assert "data-sure" not in claim_card[:claim_card.index("</div>")]
     few = main._deals_html({"checked_at": now, "deals": [shoe, claim]}, "x")
     assert 'data-kdef="all"' in few and "💯 عروض حقيقية" in few
+
+
+def test_shoes_and_cosmetics_get_more_places_on_the_deals_page():
+    """mahdy 2026-12-11: more sneakers and cosmetics among all deals, not only the real ones."""
+    from app import catalog
+    assert "shoes" in catalog.CATEGORIES and deals.KIND_CATEGORY["shoes"] == "shoes"
+    rows = ([_deal(f"Phone {i}", "phones", price=8000, was=10000) for i in range(6)]
+            + [_deal(f"Lipstick {i}", "makeup", price=200, was=400) for i in range(6)]
+            + [_deal(f"Nike Sneakers {i}", "shoes", price=1500, was=2500) for i in range(6)])
+    first = [d["category"] for d in deals.shopper_order(rows)[:10]]
+    assert first.count("makeup") == 4 and first.count("shoes") == 4 and first.count("phones") == 2
