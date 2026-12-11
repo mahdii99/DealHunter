@@ -2467,7 +2467,9 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
     """`want`: what the shopper asked for, used when the LLM reads a page. Not just the first search query: with
     several brands each query names one, and a page found by another query would look like it has nothing.
     `named`: stores the shopper named ("جوميا أرخص"): each query is also searched on them alone and their pages
-    are opened first, so a store the shopper points at isn't crowded out by the others."""
+    are opened first, so a store the shopper points at isn't crowded out by the others.
+    The other shops' group never has a well-known store (trust.FAMOUS_SITES), also one left out of the well-known
+    group because we read it ourselves (its pages would take the small shops' places instead)."""
     want = want or web_queries[0]
     focus = " ".join(web_queries)
     t = time.monotonic()
@@ -2481,7 +2483,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         # below): that list changes all day, and as part of the search it made every repeat a new search, never one
         # answered from our cache
         groups = {"famous": dict(include_domains=famous),
-                  "other": dict(exclude_domains=famous + trust.CLASSIFIEDS)}
+                  "other": dict(exclude_domains=list(dict.fromkeys(famous + trust.FAMOUS_SITES + trust.CLASSIFIEDS)))}
         if named:
             groups["named"] = dict(include_domains=named)
         # the well-known group shares one search between many big stores: more results (same cost), so each of
@@ -2611,6 +2613,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                         products.append(p)
         await asyncio.to_thread(triage)
         _funnel("opened", [u for u, res in zip(urls, pages) if not isinstance(res, Exception)])
+        ours = {trust.domain(u) for u, res in zip(urls, pages) if not isinstance(res, Exception)}
 
         TIMES["pages"] = round(time.monotonic() - t - TIMES["search"], 1)
         if unread or failed:
@@ -2697,6 +2700,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                 log.info("web: second try opened %s: %d offers", [trust.domain(u) for u, _ in opened], len(products) - n)
                 for u, r in opened:
                     unopened.discard(trust.domain(u))
+                    ours.add(trust.domain(u))
         # a product page's text copy that names its product and shows one clear price right after the name: read
         # with no LLM call (live 2026-11-26: nearly every page the LLM still read was such a copy, of noon, Jumia,
         # 2B, Raya...). Its price is checked on the live page before it's shown, like any other
@@ -2736,7 +2740,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         TIMES["reading"] = round(time.monotonic() - t - TIMES["search"] - TIMES["pages"], 1)
     _note_unreadable(unopened, {trust.domain(p.url or "") for p in products} | {
         trust.domain(u) for u, res in zip(urls, pages) if not isinstance(res, Exception)})
-    await asyncio.to_thread(_remember_sites, urls, products, errors)  # the database may be far: off the event loop
+    await asyncio.to_thread(_remember_sites, urls, products, errors, ours)  # (the database may be far: off the loop)
     log.info("web: %d products from %d pages in %.1fs, failed=%s",
              len(products), len(urls) - len(errors), time.monotonic() - t, list(errors))
     return products, errors
@@ -2755,26 +2759,53 @@ def _take_turns(urls: list[str]) -> list[str]:
     return [v[i] for i in range(rounds) for v in by_store.values() if i < len(v)]
 
 
+KNOWN_BLOCK_HOURS = 24  # a well-known store that refused us in every search is left out this long, then tried again
+
+
+def _still_blocked() -> set[str]:
+    """db.blocked_sites, but a well-known store only for KNOWN_BLOCK_HOURS after it last refused us."""
+    since = time.time() - KNOWN_BLOCK_HOURS * 3600
+    return {r["domain"] for r in db.list_blocked() if r["blocked"] and (
+        r["last_failed"] > since or not trust.is_known("https://" + r["domain"]))} & db.blocked_sites()
+
+
 async def _blocked_sites() -> set[str]:
     try:
-        return await asyncio.to_thread(db.blocked_sites)
+        return await asyncio.to_thread(_still_blocked)
     except Exception as e:  # the database being down must not stop the search
         log.warning("could not read blocked sites: %s", e)
         return set()
 
 
-def _remember_sites(urls: list[str], products: list[Product], errors: dict[str, str]) -> None:
+_REFUSES_US = re.compile(r"^(?:401|403|451|RobotsDisallowed|robots\.txt disallows)")
+
+
+def _refuses_us(why: str) -> bool:
+    """How the site answered OUR request (the part before " / ", the reader service's comes after): it refuses us
+    (forbidden, or its robots.txt disallows the page), not a slow moment or one missing page."""
+    return bool(_REFUSES_US.match((why or "").split(" / ")[0].strip()))
+
+
+def _remember_sites(urls: list[str], products: list[Product], errors: dict[str, str],
+                    ours: set[str] | None = None) -> None:
     """Sites whose pages never open get skipped in later searches (db.blocked_sites); sites that worked are cleared.
     Being slow once (big pages, a busy moment, our own LLM or reader being busy) is not "can't open": it doesn't
-    count. A well-known store is never skipped for that kind of failure (only for another country's prices): losing
-    a big store costs far more than one wasted page."""
+    count. A well-known store is skipped only when it refuses us (403, robots.txt) in every search, and only for a
+    day (KNOWN_BLOCK_HOURS): until then its pages took the web search's places and page slots of the stores we can
+    read, while its offers (from the search service's copies) could never be confirmed on its page, so were never
+    shown (live 2026-12-11: 2B and noon had 16 of the 15-25 well-known stores' hits, Raya, Select, Carrefour few).
+    `ours`: the sites whose pages WE opened this time (a copy from the search service doesn't count for a
+    well-known store: an offer only shows once its own page confirms it)."""
     worked = {trust.domain(p.url) for p in products}
     try:
         for d in {trust.domain(u) for u in urls}:
             why = errors.get(d)
-            if d in worked:
+            known = trust.is_known("https://" + d)
+            if known and ours is not None and d not in ours and why and _refuses_us(why):
+                db.site_failed(d, why)
+            elif d in worked:
                 db.site_opened(d)
-            elif why and why.startswith("prices in ") and not trust.is_known("https://" + d):
+            elif why and why.startswith("prices in ") and not known:
                 # (a well-known brand or store has sections for many countries: samsung.com/in is not samsung.com/eg)
                 db.site_failed(d, why, now_blocked=True)
             elif why and not _SLOW.search(why.split(" / ")[0]) and not trust.is_known("https://" + d):
@@ -4015,7 +4046,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     first = asyncio.create_task(first_round()) if stocked or direct else None
     if first is None:
         _hand(handoff, None)
-    famous = _famous_sites(plan)
+    # the well-known stores group of the web search goes to the big stores we don't read ourselves: a store our price
+    # list already has this request's offers of, or whose own search page we read (above), took most of its places
+    # (live 2026-12-11: Jumia 9-18 of the hits, 15 of them cut, while Raya, Select, Carrefour got 0-2)
+    famous = _without_own(_famous_sites(plan), stocked, direct_domains(queries + web_queries) if direct else set())
     searched = web_queries
     try:
         if websearch.available():
@@ -5340,6 +5374,26 @@ async def recheck(payload: dict) -> dict:
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
             "count": len(shown), "summary": summary, "over_budget": over[:4] or payload.get("over_budget") or [],
             "sold_out_dropped": (payload.get("sold_out_dropped") or 0) + gone}
+
+
+CATALOG_COVERS = 3  # offers of one store from our own price list that make its web search places go to other stores
+
+
+def direct_domains(queries: list[str]) -> set[str]:
+    """The stores whose own search page _store_search reads for these searches (none without an English word)."""
+    if not any(re.search(r"[A-Za-z]", q) for q in queries):
+        return set()
+    return {trust.domain(t) for t in STORE_SEARCHES.get(market.current().code, [])}
+
+
+def _without_own(famous: list[str], stocked: list[Product], direct: set[str]) -> list[str]:
+    """The well-known stores to search on the web: those we already read ourselves for this request (CATALOG_COVERS+
+    offers from our price list, or their own search page) are left out. All of them when nothing would be left."""
+    counts: dict[str, int] = {}
+    for p in stocked:
+        counts[trust.domain(p.url)] = counts.get(trust.domain(p.url), 0) + 1
+    own = {d for d, n in counts.items() if n >= CATALOG_COVERS} | direct
+    return [d for d in famous if not any(trust._match(c, d) or trust._match(d, c) for c in own)] or famous
 
 
 CATALOG_ENOUGH = 6  # offers from our own price list (in 2+ stores) that make one web search round enough
