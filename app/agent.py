@@ -6208,6 +6208,18 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     }
 
 
+def _probe_options(html: str) -> dict:
+    """What a page says about its options, for the store pages check: the choice menu we read (_mark_choices), the
+    options data (extract.variant_stock), and short pieces of the page around its size/stock markup."""
+    _, choices = _mark_choices(html)
+    marks = []
+    for key in ("size_name", "dimensionValuesDisplayData", "dimensionToAsinMap", "inline-twister", "swatch",
+                "dropdownUnavailable", "dropdownAvailable", "asinVariationValues", "variationValues"):
+        if (at := html.find(key)) >= 0:
+            marks.append({"key": key, "count": html.count(key), "around": html[max(0, at - 150):at + 350]})
+    return {"choices": choices[:600], "variants": extract_mod.variant_stock(html)[:15], "marks": marks}
+
+
 async def probe_pages(urls: list[str]) -> dict:
     """For the store pages check (main.py /api/cron/page-probe): how each page answers this server, both ways we ask
     (browser-like and our crawler name) and through the reader service, plus what we remember about its site.
@@ -6235,6 +6247,8 @@ async def probe_pages(urls: list[str]) -> dict:
                          "robot_check": _is_robot_check(r.text),
                          "products": len(extract_products(r.text, trust.store_name(url), str(r.url))),
                          "title": extract_mod.page_title(r.text)[:100] if r.status_code == 200 else ""}
+            if r.status_code == 200 and not _is_robot_check(r.text):  # how the page shows its sizes/colors
+                row[name]["options"] = _probe_options(r.text)
         r, secs = await timed(fetchers._jina_response(client, url))
         row["reader"] = ({"error": type(r).__name__, "seconds": secs} if isinstance(r, Exception)
                          else {"status": r.status_code, "chars": len(r.text), "seconds": secs, "start": r.text[:200]})
