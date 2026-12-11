@@ -1,0 +1,21 @@
+name: tmp store probe
+on:
+  push:
+    branches: [feature/store-priority]
+    paths: [.github/workflows/tmp-store-probe.yml]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir out; cd out
+          UA="DealHunterBot/1.0 (+https://dealhunter-opk9.onrender.com/bot)"
+          curl -sL -A "$UA" -o robots.txt https://elboghdadystore.com/robots.txt
+          curl -sL -A "$UA" -o sitemap.xml https://elboghdadystore.com/sitemap.xml
+          curl -sL -A "$UA" -o cat.html "https://elboghdadystore.com/c/42-%D8%AB%D9%84%D8%A7%D8%AC%D8%A9"
+          curl -sL -A "$UA" -o shop2.html "https://elboghdadystore.com/shop?page=2"
+          curl -sL -A "$UA" -o prod.html "https://elboghdadystore.com/p/78-%D8%B9%D8%AC%D8%A7%D9%86-%D8%B1%D8%A7%D9%81%D8%A7%D9%84-10-%D9%84%D8%AA%D8%B1-2200-%D9%88%D8%A7%D8%AA-%D9%85%D9%88%D8%AF%D8%B1%D9%86-%D8%B1%D9%88%D8%B2-%D8%B3%D9%8A%D9%84%D9%81%D8%B1"
+          curl -sL -A "$UA" -o search.html "https://elboghdadystore.com/shop?q=%D8%B4%D8%A7%D8%B1%D8%A8"
+          ls -la
+      - uses: actions/upload-artifact@v4
+        with: {name: pages, path: out}
