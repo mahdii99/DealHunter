@@ -325,3 +325,36 @@ def test_a_size_menu_after_a_long_category_menu_still_settles_the_size(monkeypat
     assert ok.price == 2000 and ok.option_ok is True and "43 EU" in seen[0]
     off = asyncio.run(agent._read_main_price(url, _amazon_like_page(), title, wanted="مقاس 42"))
     assert off.option_ok is False and len(seen) == 1
+
+
+def test_a_shopify_collection_page_is_read_as_its_product_data(monkeypatch):
+    """Live 2026-12-10: shoe shops' collection pages (~400 KB) timed out among all the pages on the free server. A
+    /collections/<name> page is asked for as its products.json (a few KB, each product's stock), with the shop's trust
+    from its home page; the title doesn't name the first size for sale (the shopper's size is checked later)."""
+    from app import websearch
+    asked = []
+    data = {"products": [{"title": "Running Shoe Pro", "handle": "running-shoe-pro", "vendor": "Shoes",
+                          "variants": [{"id": 1, "title": "41", "price": "1500.00", "available": True},
+                                       {"id": 2, "title": "43", "price": "1500.00", "available": True}],
+                          "images": []}]}
+
+    def handler(request):
+        asked.append(str(request.url))
+        if request.url.path.endswith("/products.json"):
+            return httpx.Response(200, json=data)
+        return httpx.Response(200, text="<html><body>Contact us 01012345678 cash on delivery return policy "
+                                        "<a href='tel:01012345678'>call</a></body></html>")
+
+    async def fake_search(client, query, max_results=8, **kw):
+        return [{"url": "https://shoes.example.com/collections/running", "title": "", "snippet": ""}]
+    monkeypatch.setattr(agent.httpx, "AsyncClient",
+                        lambda *a, **kw: REAL_CLIENT(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(websearch, "search", fake_search)
+    monkeypatch.setattr(agent.llm, "available", lambda: False)
+    monkeypatch.setattr(agent, "_blocked_sites", lambda: asyncio.sleep(0, set()))
+    monkeypatch.setattr(agent, "_remember_sites", lambda *a: None)
+    products, errors = asyncio.run(agent._web_find(["running shoes"]))
+    assert [(p.title, p.price, p.in_stock) for p in products] == [("Running Shoe Pro", 1500, True)]
+    assert products[0].url == "https://shoes.example.com/products/running-shoe-pro"
+    assert products[0].trust_score is not None
+    assert not any(u.rstrip("/").endswith("/collections/running") for u in asked)
