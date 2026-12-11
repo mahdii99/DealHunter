@@ -859,9 +859,13 @@ is another product unless they named it (its concentration is not an edition: wi
 Eau de Parfum and Parfum of the named perfume all fit, keep them, each is labeled for the shopper; with one named, only
 that one), and a makeup item in another shade than the one they named isn't it. Check every price against what that product really costs in
 Egypt today (your market knowledge + the other candidates): a price far below it (e.g. an 18 ft fridge for 2,000 EGP)
-is a wrong currency, a monthly installment, a deposit or an accessory, so drop it. Drop used / refurbished / open-box items unless the shopper
-asked for them; a shop whose signals say "بيبيع مستعمل/مجدد" sells those too: keep its offer only when the title or
-link says new, else drop it (an old model sold there, e.g. a laptop of years ago, is used).
+is a wrong currency, a monthly installment, a deposit or an accessory, so drop it. Used / refurbished / open-box items are never
+matches unless the shopper asked for them; a shop whose signals say "بيبيع مستعمل/مجدد" sells those too: its offer is a
+match only when the title or link says new (an old model sold there, e.g. a laptop of years ago, is used). But when
+NO new candidate meets the request (often: a budget under what any new one costs, e.g. a laptop under 20,000 EGP),
+the good used / refurbished ones of the kind asked for, from real shops, in the budget, ARE the shopper's real choice:
+return them as alternatives (best first, the note saying "مستعمل" or "متجدد" and what to check), never an empty answer
+while such offers exist.
 The kind of product: when the shopper named one (a moisturizer, an air cooler), a candidate of ANOTHER kind that only
 serves a similar need (a sunscreen, a plain fan) is not it: drop it, or when few candidates are the kind asked, keep
 it with "other_kind": true and a note naming its kind. When the shopper described a need that different kinds of
