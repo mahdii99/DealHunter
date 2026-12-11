@@ -3510,7 +3510,13 @@ def _mark_other_model(p: Product) -> Product:
 
 def _ordered(picks: list[Product], options: str = "") -> list[Product]:
     """Show order: cheapest first, whatever the options. An offer whose page doesn't say the size/color the shopper
-    named is in stock keeps its "check" badge, and the answer says so, instead of moving down the list."""
+    named is in stock keeps its "check" badge, and the answer says so, instead of moving down the list.
+    Such an offer is never "the best deal" next to one whose page did confirm the size (live 2026-12-11: sneakers in
+    43, the judge's best deal was the one card whose page didn't say 43)."""
+    if any(p.option and p.option_ok is True for p in picks):
+        for p in picks:
+            if _size_unsure(p):
+                p.best_deal = False
     return _show_order(_one_per_product(picks, options))
 
 
@@ -5318,6 +5324,16 @@ def match_cards(d: dict) -> dict:
     return out
 
 
+def recheck_lost(before: dict, after: dict) -> bool:
+    """A saved answer, checked again, lost offers that weren't sold out (their store turned us away just now, a page
+    didn't open in time) and now has fewer than MIN_RESULTS: a new search does better than serving it thin (live
+    2026-12-11: running shoes in 43, 2 offers saved, Amazon refusing the server a few minutes later: 0 offers shown,
+    with no words at all)."""
+    had, has = len(before.get("results") or []), len(after.get("results") or [])
+    lost = had - has - (after.get("sold_out_dropped") or 0) + (before.get("sold_out_dropped") or 0)
+    return has < min(had, MIN_RESULTS) and lost > 0
+
+
 async def recheck(payload: dict) -> dict:
     """A saved answer (served again within a few hours): its prices are checked on the store pages again."""
     rows = payload.get("results") or []
@@ -5336,6 +5352,8 @@ async def recheck(payload: dict) -> dict:
     summary = _honest_summary(payload.get("summary") or "", shown)
     if perfume_note and perfume_note not in summary:
         summary += perfume_note
+    if not shown and unchecked and not summary.strip():  # (never an empty answer with no words)
+        summary = UNCONFIRMED_ONLY.format(n=len(unchecked), what="")
     return {**payload, "results": [extra[id(p)] | p.to_dict() for p in _ordered(shown, payload.get("options") or "")],
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
             "count": len(shown), "summary": summary, "over_budget": over[:4] or payload.get("over_budget") or [],
