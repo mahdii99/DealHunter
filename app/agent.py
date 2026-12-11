@@ -3201,6 +3201,7 @@ def _size_off(title: str, eng: str) -> tuple[str, str | None] | None:
     return None
 
 
+SECONDHAND = {"used", "refurbished", "open box", "maybe used"}  # (Product.condition) not sold as new
 DOUBT_CONDITIONS = {"maybe used"}  # (Product.condition) a shop that sells used goods, this offer not said to be new
 USED_SHOP_NOTE = "المتجر ده بيبيع مستعمل ومجدد كمان، واسم المنتج مش مكتوب فيه إنه جديد: اتأكد من حالته قبل الشراء"
 _WANTS_USED = re.compile(r"مستعمل|(?<![\u0600-\u06ff])مجدد|ريفربش|كسر\s*(?:ال)?زيرو|استعمال\s+(?:خارج|بره|برا)|"
@@ -3222,6 +3223,10 @@ def _label_doubtful(picks: list[Product], request: str) -> list[Product]:
             _add_note(p, COPY_NOTE)
         if used_ok:
             continue
+        if p.condition is None and (said := _WANTS_USED.search(_fold(p.title))):
+            # its title says so ("Renewed", "Refurbished", "مستعمل"): the card's badge says it too
+            p.condition = ("open box" if re.search(r"open|اوبن", said.group(), re.I) else
+                           "refurbished" if re.search(r"refurb|renewed|مجدد|ريفربش", said.group(), re.I) else "used")
         if p.condition in ("used", "refurbished", "open box"):
             p.alternative, p.best_deal = True, False
         elif p.condition is None and trust.sells_used(p.trust_signals) \
@@ -5133,6 +5138,11 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         looked = {"للسعة اللي طلبتها": "السعة اللي طلبتها", "للموديل ده": "الموديل ده"}.get(what, "اللي طلبته بالظبط")
         return (f"لسه بنراجع باقي المتاجر وبندوّر على {looked}. لحد دلوقتي دي أقرب "
                 f"بدائل لقيناها ومتعلم على كل واحدة إنها بديل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
+    if not exact and all(p.condition in SECONDHAND for p in picks):
+        # used ones in the budget ARE the answer when no new one is sold at that price: said plainly, not "no match"
+        best = min(picks, key=_paid)
+        return (f"مالقيناش جديد بالشروط دي في المتاجر اللي دورنا فيها، فدي أجهزة مستعملة أو متجددة ومكتوب على كل واحدة "
+                f"حالتها، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
     if not exact:
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
@@ -5151,7 +5161,7 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
 
 
 # the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
-_LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
+_LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر|مالقيناش جديد بالشروط دي) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
                    r"|أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?\.(?=\s|$)"
                    r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep

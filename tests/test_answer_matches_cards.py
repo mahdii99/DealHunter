@@ -83,3 +83,17 @@ def test_the_cheapest_band_keeps_its_cheapest_product_even_when_dearer_ones_have
 def test_btech_laptops_are_read_cheapest_first_too_page_by_page():
     addrs = catalog.CATEGORIES["laptops"]["stores"]["btech.com"]
     assert any("sort=price_asc" in a and "{n}" in a for a in addrs)
+
+
+def test_used_laptops_in_the_budget_are_said_plainly_not_as_no_match():
+    from app.models import Product
+    picks = [Product(store="Jumia", title="Lenovo ThinkPad T14s Core i5 16GB (Renewed)", price=17500, url="https://x/1"),
+             Product(store="Laptop Masr", title="HP EliteBook 840 G6 used i5 8GB", price=13400, url="https://x/2")]
+    agent._label_doubtful(picks, "لابتوب للجامعة في حدود 18 ألف")
+    assert [p.condition for p in picks] == ["refurbished", "used"] and all(p.alternative for p in picks)
+    text = agent._honest_summary("", picks)
+    assert "مفيش تطابق" not in text and text.startswith("مالقيناش جديد") and "13,400" in text
+    assert agent._LEAD.match(text)
+    new = Product(store="B.TECH", title="Asus E410MA Celeron N4020 4GB 256GB SSD", price=13999, url="https://x/3")
+    agent._label_doubtful([new], "لابتوب للجامعة")
+    assert new.condition is None and not new.alternative
