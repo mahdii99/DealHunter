@@ -2,7 +2,7 @@
 (live 2026-12-06: "لابتوب للمذاكرة تحت 20 ألف" -> "0 مناسب" under "لقينا لك لابتوب Asus Vivobook"; "أرخص سعر
 17,999" over a 20,999 card; "سعر 1227" on a card of 1,499; Oraimo promised over Anker and Hama; no laptop under
 51,000 on /p)."""
-from app import agent, pages
+from app import agent, catalog, pages
 
 
 def card(title, price, store="B.TECH", **kw):
@@ -70,3 +70,16 @@ def test_a_budget_asks_the_store_search_that_filters_by_price():
     assert agent._budget_urls(eg, "laptop", None, None) == []
     assert agent._open_budget({"product": {"kind": "laptop"}})
     assert not agent._open_budget({"product": {"kind": "phone", "model": "Galaxy A15"}})
+
+
+def test_the_cheapest_band_keeps_its_cheapest_product_even_when_dearer_ones_have_more_stores():
+    # the cheapest fifth runs 13,999-33,000: by stores alone its pages were the 33,000 ones many stores sell
+    band = [_group(f"mid-{i}", 33000 + i, stores=3) for i in range(4)] + [_group("celeron", 13999)]
+    dear = [_group(f"dear-{i}", 60000 + i * 1000, stores=2) for i in range(20)]
+    picked = {g["slug"] for g in pages.spread(band + dear, 12)}
+    assert "celeron" in picked and "mid-0" in picked
+
+
+def test_btech_laptops_are_read_cheapest_first_too_page_by_page():
+    addrs = catalog.CATEGORIES["laptops"]["stores"]["btech.com"]
+    assert any("sort=price_asc" in a and "{n}" in a for a in addrs)

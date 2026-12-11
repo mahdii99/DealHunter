@@ -93,7 +93,10 @@ CATEGORIES: dict[str, dict] = {
     "laptops": {
         "ar": "لابتوبات", "pages": 6,
         "stores": {
-            "btech.com": ["https://btech.com/en/c/laptop-pc", "https://btech.com/en/c/laptops", "https://btech.com/en/c/monitors"],
+            # B.TECH lists 588 laptops, best sellers first: its cheapest-first pages are read too (sort=price_asc, the
+            # one sort value its site takes: live 2026-12-11), so a student's budget finds its new Celeron laptops
+            "btech.com": ["https://btech.com/en/c/laptop-pc", "https://btech.com/en/c/laptops",
+                          "https://btech.com/en/c/laptops?sort=price_asc&page={n}", "https://btech.com/en/c/monitors"],
             "compumarts.com": "https://www.compumarts.com/collections/laptop/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/laptops/?page={n}",
             # the best sellers are mostly over 30,000: the 8,000-25,000 band read too, so a student's budget finds
