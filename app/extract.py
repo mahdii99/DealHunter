@@ -53,7 +53,7 @@ def _availability(d: dict) -> bool | None:
     if isinstance(offers, list):
         offers = offers[0] if offers else None
     for src in (d, offers if isinstance(offers, dict) else {}):
-        for k in ("availability", "stock_status", "stockStatus", "inventory_status"):
+        for k in ("availability", "stock_status", "stockStatus", "inventory_status", "dimensionValueState"):
             v = src.get(k)
             if isinstance(v, str) and v:
                 low = v.lower().replace(" ", "").replace("_", "")
@@ -61,7 +61,9 @@ def _availability(d: dict) -> bool | None:
                     return False
                 if any(w in low for w in ("instock", "available", "limitedavailability", "onlineonly")):
                     return True
-        for k in ("is_in_stock", "in_stock", "inStock", "available", "isAvailable"):
+                if k == "dimensionValueState" and low == "selected":  # (the option the page is open on, for sale)
+                    return True
+        for k in ("is_in_stock", "in_stock", "inStock", "available", "isAvailable", "isBuyable"):
             if isinstance(src.get(k), bool):
                 return src[k]
     return None
@@ -142,7 +144,7 @@ _PRICE_KEY = re.compile(r"[\"']?\b(?:%s)\b[\"']?\s*:" % "|".join(map(re.escape, 
 
 # a variant needs a stock flag under one of these keys (_availability): scripts without any aren't decoded for variants
 _STOCK_KEY = re.compile(r"[\"']?\b(?:availability|stock_status|stockStatus|inventory_status|is_in_stock|in_stock|inStock|"
-                        r"available|isAvailable)\b[\"']?\s*:")
+                        r"available|isAvailable|isBuyable|dimensionValueState)\b[\"']?\s*:")
 
 
 def _json_texts(html: str, priced: bool = True, stocked: bool = False):
@@ -416,10 +418,13 @@ def _variant_label(v: dict) -> str:
     if not parts:
         parts = [str(v[k]) for k in ("option1", "option2", "option3") if isinstance(v.get(k), (str, int, float))]
     if not parts:  # not a product's name: a list of related products isn't a list of variants
-        for k in ("size", "color", "variant_title"):
+        # (a marketplace's size menu data: {"dimensionValueDisplayText": "43 EU", "dimensionValueState": "AVAILABLE"})
+        for k in ("size", "color", "variant_title", "dimensionValueDisplayText"):
             if isinstance(v.get(k), (str, int)) and str(v[k]).strip():
                 parts = [str(v[k])]
                 break
+    if not parts and "isBuyable" in v and isinstance(v.get("name"), (str, int)) and 0 < len(str(v["name"]).strip()) <= 12:
+        parts = [str(v["name"])]  # (a marketplace's sizes of one product: {"name": "44", "isBuyable": false})
     return " / ".join(p.strip() for p in parts if p.strip())[:40]
 
 
