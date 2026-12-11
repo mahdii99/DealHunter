@@ -1563,11 +1563,29 @@ def _mark_choices(html: str) -> tuple[str, str]:
         if not text or not (tag == "option" or off):
             return m.group(0)
         item = text + (" (unavailable)" if off else "")
-        if item not in seen and len(seen) < 80:
+        if item not in seen and len(seen) < CHOICES_MAX:
             seen.append(item)
         return m.group(0) if not off else f"<{tag}{attrs}>{m.group(3)} (unavailable)</{tag}>"
     marked = _CHOICE_TAG.sub(mark, html)
-    return marked, ("CHOICES ON THE PAGE: " + " | ".join(seen))[:1500] if seen else ""
+    # every choice (the size list often comes after a long category menu: live 2026-12-11, Amazon's 30 categories
+    # filled the list and its "43 EU" option, marked available, was cut off, so the size stayed "check it")
+    return marked, ("CHOICES ON THE PAGE: " + " | ".join(seen)) if seen else ""
+
+
+CHOICES_MAX = 400  # choices kept from one page
+CHOICES_LLM = 1500  # characters of them in an LLM read
+
+
+def _choices_for_llm(choices: str, wanted: str) -> str:
+    """The page's choices for an LLM read, at most CHOICES_LLM characters: the ones named like the shopper's option
+    first, so a long category menu doesn't push the size out."""
+    if len(choices) <= CHOICES_LLM:
+        return choices
+    items = [x.strip() for x in choices.removeprefix("CHOICES ON THE PAGE: ").split(" | ") if x.strip()]
+    words = _size_words(wanted) - _OPTION_WORDS if wanted else set()
+    near = [x for x in items if words and words & _size_words(x.removesuffix(" (unavailable)"))]
+    rest = [x for x in items if x not in near]
+    return ("CHOICES ON THE PAGE: " + " | ".join(near + rest))[:CHOICES_LLM]
 
 
 def _choice_off(wanted: str, choices: str) -> bool:
@@ -1650,8 +1668,8 @@ def _main_price_text(url: str, html: str, title: str, wanted: str) -> tuple[str,
     marked, choices = _mark_choices(html) if wanted else (html, "")
     text = _page_text(marked, words, MAIN_PRICE_CHARS, base_url=url, top=True)
     if choices:
-        text += "\n" + choices
-    return text, extract_mod.variant_stock(html)
+        text += "\n" + _choices_for_llm(choices, wanted)
+    return text, extract_mod.variant_stock(html), choices
 
 
 async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wanted: str = "",
@@ -1664,7 +1682,7 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
     None when the page doesn't say; the price is that option's price when the page writes one.
     `reuse`: (a search's result check) the same page text read within the hour gives that read's answer, no new
     call. Never for followed prices: an alert needs two separate reads that agree."""
-    text, variants = await asyncio.to_thread(_main_price_text, url, html, title, wanted)  # CPU work: off the loop
+    text, variants, all_choices = await asyncio.to_thread(_main_price_text, url, html, title, wanted)  # (off the loop)
     if variants and all(not ok for _, ok, _ in variants):  # every option sold out: the product is
         return Product(store=trust.store_name(url), title=title or url, price=0.0, url=url, trusted=trust.is_known(url),
                        in_stock=False, option=wanted or None, option_ok=False if wanted else None)
@@ -1686,7 +1704,7 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
         _count_read(False)
         return got
     page = "<" in html[:2000]
-    choices = text.rpartition("\nCHOICES ON THE PAGE: ")[2] if "\nCHOICES ON THE PAGE: " in text else ""
+    choices = all_choices.removeprefix("CHOICES ON THE PAGE: ")
     state = _choice_state(wanted, choices) if wanted else "none"
     if wanted and page and _choice_off(wanted, choices):
         _count_read(False)  # the page greys out the shopper's size/color: not offered now
@@ -1803,7 +1821,11 @@ def _option_hit(wanted: str, variants: list) -> tuple | None:
     if not words:
         return None
     hits = [(label, ok, pr) for label, ok, pr in variants if words <= _size_words(label)]
-    return hits[0] if len(hits) == 1 else None
+    if len(hits) > 1:  # "43 EU" over "Category 43 long name": the labels that are most nearly the option itself
+        extra = {label: len(_size_words(label) - words) for label, _, _ in hits}
+        hits = [h for h in hits if extra[h[0]] <= min(extra.values()) + 1]
+    # one size written two ways ("43" and "43 EU") is one size when the page says the same of both
+    return hits[0] if hits and len({ok for _, ok, _ in hits}) == 1 and len({pr for _, _, pr in hits}) == 1 else None
 
 
 def _by_variant(url: str, html: str, title: str, wanted: str, variants: list) -> Product | None:
