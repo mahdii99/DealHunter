@@ -358,3 +358,35 @@ def test_a_shopify_collection_page_is_read_as_its_product_data(monkeypatch):
     assert products[0].url == "https://shoes.example.com/products/running-shoe-pro"
     assert products[0].trust_score is not None
     assert not any(u.rstrip("/").endswith("/collections/running") for u in asked)
+
+
+def test_a_marketplace_size_menu_data_settles_the_size(monkeypatch):
+    """Amazon pages whose sizes load behind a "See available options" button still carry each size's state in their
+    page data ({"dimensionValueDisplayText": "43 EU", "dimensionValueState": "AVAILABLE"}): read as the page's
+    options, a sold-out size needs no LLM read and an available one reaches the read as "in stock"."""
+    data = ('{"sortedDimValuesForAllDims":{"size_name":['
+            '{"defaultAsin":"B1","dimensionValueState":"UNAVAILABLE","dimensionValueDisplayText":"42 EU"},'
+            '{"defaultAsin":"B2","dimensionValueState":"AVAILABLE","dimensionValueDisplayText":"43 EU"},'
+            '{"defaultAsin":"B3","dimensionValueState":"SELECTED","dimensionValueDisplayText":"44 EU"}]}}')
+    html = (f'<html><head><title>adidas Run 70s</title></head><body><h1>adidas Men Run 70s</h1>'
+            f'<span class="a-offscreen">EGP 2,239.00</span><script type="a-state">{data}</script></body></html>')
+    seen = []
+
+    async def fake(prompt, **kw):
+        seen.append(prompt)
+        return {"same_product": True, "price": 2239, "currency": "EGP", "in_stock": True,
+                "option": {"offered": True, "available": True}}
+    monkeypatch.setattr(agent.llm, "ask_json", fake)
+    agent.new_search()
+    url, title = "https://www.amazon.eg/dp/B0CYTD7C5W", "adidas Men Run 70s"
+    off = asyncio.run(agent._read_main_price(url, html, title, wanted="مقاس 42"))
+    assert off.option_ok is False and not seen
+    ok = asyncio.run(agent._read_main_price(url, html, title, wanted="مقاس 43"))
+    assert ok.option_ok is True and (not seen or "43 EU: in stock" in seen[-1])
+
+
+def test_a_marketplace_product_s_sizes_with_buyable_flags_are_its_options():
+    from app import extract
+    html = ('<html><script>window.__STORE__={"products":[{"simples":['
+            '{"sku":"a","name":"43","isBuyable":false},{"sku":"b","name":"44","isBuyable":true}]}]}</script></html>')
+    assert extract.variant_stock(html) == [("43", False, None), ("44", True, None)]
