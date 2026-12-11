@@ -532,3 +532,13 @@ def test_every_section_gets_some_of_a_stores_places(monkeypatch):
                           "old_price": 1000}], "EG", "shoes")
     got = deals.candidates()
     assert sorted(d["category"] for d in got) == ["phones", "phones", "shoes", "shoes"]
+
+
+def test_shoes_and_cosmetics_get_two_of_a_stores_places_a_turn(monkeypatch):
+    monkeypatch.setattr(deals, "PER_STORE", 6)
+    for cat, n in (("phones", 6), ("makeup", 6)):
+        for i in range(n):
+            db.save_catalog([{"url": f"https://j.eg/{cat}{i}", "store": "Jumia", "title": f"{cat} item {i}",
+                              "price": 800, "old_price": 1000}], "EG", cat)
+    got = [d["category"] for d in deals.candidates()]
+    assert got.count("makeup") == 4 and got.count("phones") == 2

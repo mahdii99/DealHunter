@@ -107,10 +107,15 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
     # otherwise take every place before a smaller store's real discount is even looked at
     # ...and the categories take turns at each store's PER_STORE places: one after another, the first categories
     # took all 400 of Jumia's and a new section (shoes, live 2026-12-11: 630 read, 0 candidates) got none
-    queues = [fair_share(group) for group in by_cat.values()]
+    # (shoes and cosmetics FOCUS_TURNS at a time, as on the page: without it they lost places to the rest, live
+    # 2026-12-11: cosmetics deals 294 -> 228 once every section took turns)
+    cats = list(by_cat)
+    queues = [fair_share(by_cat[c]) for c in cats]
     out = []
     while queues:
-        out += [q.pop(0) for q in queues]
+        for c, q in zip(cats, queues):
+            out += [q.pop(0) for _ in range(FOCUS_TURNS if c in FOCUS else 1) if q]
+        cats = [c for c, q in zip(cats, queues) if q]
         queues = [q for q in queues if q]
     picked, per_cat, per_store, seen = [], {}, {}, set()
     for d in out:
