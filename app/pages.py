@@ -190,12 +190,20 @@ def spread(ranked: list[dict], limit: int) -> list[dict]:
             continue
         prices = sorted(_low(g) for g in items)
         edges = [prices[len(prices) * i // BANDS] for i in range(1, BANDS)]
-        taken: Counter = Counter()
+        bands: dict[int, list[dict]] = {}
         for g in items:  # (rank order: the most stores first in each band)
-            band = sum(_low(g) >= e for e in edges)
-            if taken[band] < PER_BAND:
-                taken[band] += 1
-                keep.add(g["slug"])
+            bands.setdefault(sum(_low(g) >= e for e in edges), []).append(g)
+        for band in bands.values():
+            # half by stores, half the band's cheapest: by stores alone the cheapest band's pages were its dearest
+            # (live 2026-12-11: no laptop under 33,000 on /p while the list had new ones from 13,999)
+            cheap = sorted(band, key=_low)
+            picks = []
+            for i in range(PER_BAND):
+                pool = band if i % 2 == 0 else cheap
+                g = next((g for g in pool if g["slug"] not in picks), None)
+                if g:
+                    picks.append(g["slug"])
+            keep.update(picks)
     first = [g for g in ranked if g["slug"] in keep][:limit]
     rest = [g for g in ranked if g["slug"] not in keep][:max(0, limit - len(first))]
     picked = {g["slug"] for g in first + rest}
