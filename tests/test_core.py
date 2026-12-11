@@ -3251,3 +3251,9 @@ def test_specs_read_from_the_use_are_preferences_when_the_shopper_gave_a_budget(
     p = {"requirements": ["RTX 4060 GPU"]}
     agent._soften_guesses(p, "لابتوب جيمنج")
     assert p["requirements"] == ["RTX 4060 GPU"]
+
+
+def test_judge_keeps_new_entry_level_models_in_a_budget_for_the_use_named():
+    assert "new entry-level model of the kind asked that can do the use" in agent.JUDGE_PROMPT
+    assert "never a reason to drop it or to prefer used items over it" in agent.JUDGE_PROMPT
+    assert "laptop under 20,000" not in agent.JUDGE_PROMPT  # (that example taught the judge no new one exists)
