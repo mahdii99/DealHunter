@@ -518,3 +518,17 @@ def test_one_card_per_product_is_quick_on_a_full_list():
     t = time.monotonic()
     assert len(deals.one_per_product(rows)) == 800
     assert time.monotonic() - t < 2
+
+
+def test_every_section_gets_some_of_a_stores_places(monkeypatch):
+    """A store's PER_STORE places are taken by the sections in turn: the first sections took all 400 of Jumia's and
+    the new shoes section (630 products read) got no candidate (live 2026-12-11)."""
+    monkeypatch.setattr(deals, "PER_STORE", 4)
+    for i in range(6):
+        db.save_catalog([{"url": f"https://j.eg/p{i}", "store": "Jumia", "title": f"Phone {i}", "price": 8000,
+                          "old_price": 10000}], "EG", "phones")
+    for i in range(2):
+        db.save_catalog([{"url": f"https://j.eg/s{i}", "store": "Jumia", "title": f"Running Shoes {i}", "price": 850,
+                          "old_price": 1000}], "EG", "shoes")
+    got = deals.candidates()
+    assert sorted(d["category"] for d in got) == ["phones", "phones", "shoes", "shoes"]
