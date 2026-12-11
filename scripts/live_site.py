@@ -94,6 +94,10 @@ def report(text: str, got: dict) -> str:
              "  server: " + (", ".join(f"{k} {v}" for k, v in (d.get("server") or {}).items()) or "-"),
              "  web searches: " + (", ".join(f"{k} {v}" for k, v in (d.get("web_searches") or {}).items()) or "-"),
              f"  store errors: {d.get('store_errors') or '-'}",
+             "  stores (found > cut > opened > offers > fit > checked > shown): " + ("; ".join(
+                 f"{k} " + "/".join(str(v.get(st, 0)) for st in ("found", "cut", "opened", "offers", "fit", "checked",
+                                                                 "shown"))
+                 for k, v in (d.get("store_funnel") or {}).items()) or "-"),
              f"  index asked: {d.get('index') or '-'}",
              f"  from our price list {d.get('from_catalog', '-')} | price not shown on its page {len(d.get('unchecked') or [])}"
              + "".join(f"\n      unchecked: {u.get('store')} | {(u.get('title') or '')[:60]}" for u in (d.get('unchecked') or [])[:6]),

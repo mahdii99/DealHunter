@@ -3182,3 +3182,15 @@ def test_a_kind_only_request_doesnt_price_different_products_against_each_other(
     agent._flag_price_outliers(named, typical=1500,
                                one_product=agent._one_product({"product": {"brand": "Vinitto"}}, []))
     assert any(p.suspect or p.note for p in named)
+
+
+def test_store_funnel_counts_each_stage_per_store():
+    from app import agent
+    agent.new_search()
+    agent._funnel("found", ["https://www.2b.com.eg/a", "https://2b.com.eg/b", "https://btech.com/x"])
+    agent._funnel("offers", ["https://btech.com/x"])
+    agent._funnel("shown", ["https://btech.com/x"])
+    f = agent.store_funnel()
+    assert list(f) == ["btech.com", "2b.com.eg"]  # the store with a shown offer first
+    assert f["2b.com.eg"] == {"found": 2}
+    assert f["btech.com"] == {"found": 1, "offers": 1, "shown": 1}
