@@ -8,6 +8,9 @@ on:
       urls:
         description: "Store pages to check (up to 8, separated by spaces); empty = only the speed check"
         default: "https://www.noon.com/egypt-en/ https://www.amazon.eg/s?k=sharp+refrigerator&language=en_AE https://2b.com.eg/en/ https://www.jumia.com.eg/televisions/"
+      wanted:
+        description: "A size/color to read the pages for (e.g. مقاس 43): shows the text a result check's LLM read gets"
+        default: ""
       load:
         description: "Amazon/Jumia product pages for the speed check (0 = skip)"
         default: "12"
@@ -20,12 +23,13 @@ jobs:
           SITE_URL: ${{ secrets.SITE_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           URLS: ${{ inputs.urls }}
+          WANTED: ${{ inputs.wanted }}
           LOAD: ${{ inputs.load }}
         run: |
           if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET secrets not set, skipping"; exit 0; fi
           if [ -n "$URLS" ]; then
             curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 300 -X POST -G \
-              -H "X-Cron-Secret: $CRON_SECRET" --data-urlencode "urls=$URLS" "$SITE_URL/api/cron/page-probe" | python3 -m json.tool
+              -H "X-Cron-Secret: $CRON_SECRET" --data-urlencode "urls=$URLS" --data-urlencode "wanted=$WANTED" "$SITE_URL/api/cron/page-probe" | python3 -m json.tool
           fi
           if [ "${LOAD:-0}" != "0" ]; then
             for together in true false; do

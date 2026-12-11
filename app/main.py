@@ -2375,7 +2375,7 @@ async def llm_probe(request: Request):
 
 
 @app.post("/api/cron/page-probe")
-async def page_probe(request: Request, urls: str = Query(..., max_length=4000)):
+async def page_probe(request: Request, urls: str = Query(..., max_length=4000), wanted: str = Query("", max_length=40)):
     """Checks from this server how store pages answer us (app/agent.py probe_pages): robots.txt, our two ways of
     asking, the reader service. `urls`: up to 8 public https addresses, separated by spaces or commas."""
     secret = os.getenv("CRON_SECRET", "")
@@ -2387,7 +2387,7 @@ async def page_probe(request: Request, urls: str = Query(..., max_length=4000)):
             picked.append(u)
     if not picked:
         raise HTTPException(400, "no public https address")
-    return await agent.probe_pages(picked)
+    return await agent.probe_pages(picked, wanted)
 
 
 @app.post("/api/cron/page-load")
