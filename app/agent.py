@@ -833,7 +833,9 @@ candidate against EVERY requirement one by one (brand, quality, size, type, spec
 one, drop it (e.g. a no-name item when the shopper wants well-known brands).
 A candidate fits when it (1) is what the shopper asked for. When the shopper described a need (e.g. "battery lasts
 two days"), any product that meets the requirements fits, not only the suggested ones; judge from the title/specs
-and your knowledge of that model. An item that must fit something (a car, a device) fits when its size class,
+and your knowledge of that model. With a budget, a new entry-level model of the kind asked that can do the use they
+named (study, office work, browsing, calls) fits: specs weaker than you'd advise are a preference it misses, said in
+its note ("مناسب للوورد والتصفح، مش للبرامج التقيلة"), never a reason to drop it or to prefer used items over it. An item that must fit something (a car, a device) fits when its size class,
 dimensions or compatibility fit it, even if the title doesn't name the shopper's car/device ("sure": false, the note
 says what to check). Variants of one product line are DIFFERENT products
 (e.g. knob/mechanical vs digital, Hero vs Hero Plus/Turbo/Lite, 50L vs 30L): drop any candidate whose title, model
@@ -862,7 +864,7 @@ Egypt today (your market knowledge + the other candidates): a price far below it
 is a wrong currency, a monthly installment, a deposit or an accessory, so drop it. Used / refurbished / open-box items are never
 matches unless the shopper asked for them; a shop whose signals say "بيبيع مستعمل/مجدد" sells those too: its offer is a
 match only when the title or link says new (an old model sold there, e.g. a laptop of years ago, is used). But when
-NO new candidate meets the request (often: a budget under what any new one costs, e.g. a laptop under 20,000 EGP),
+NO new candidate meets the request (often: a budget under what any new one costs),
 the good used / refurbished ones of the kind asked for, from real shops, in the budget, ARE the shopper's real choice:
 return them as alternatives (best first, the note saying "مستعمل" or "متجدد" and what to check), never an empty answer
 while such offers exist.
