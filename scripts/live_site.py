@@ -116,7 +116,10 @@ def report(text: str, got: dict) -> str:
         tag = (" [alternative]" if p.get("alternative") else "") + (f" [{p['kind']}]" if p.get("kind") else "")
         lines.append(f"    {p.get('price')}{coupon} | {p.get('store')} | {(p.get('title') or '')[:70]}{tag}")
         lines.append(f"        {p.get('url')}")
-        marks = [m for m in (p.get("variant"), "alternative" if p.get("alternative") else "",
+        size = (f"{p['option']} " + {True: "confirmed", False: "NOT offered", None: "unconfirmed"}[p.get("option_ok")]
+                if p.get("option") else "")
+        marks = [m for m in (p.get("variant"), size, "copy?" if p.get("suspect") else "",
+                             "alternative" if p.get("alternative") else "",
                              "best deal" if p.get("best_deal") else "",
                              f"other sellers from {p['other_sellers_from']:g}" if p.get("other_sellers_from") else "") if m]
         if marks or p.get("note"):
