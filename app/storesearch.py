@@ -148,7 +148,7 @@ async def discover(client: httpx.AsyncClient, domain: str, titles: list[str]) ->
         found["why"] = "home page not open to us" if not home else "no word to try"
         return found
     tried = []
-    named = guesses(home, f"https://{domain}/")
+    named = await asyncio.to_thread(guesses, home, f"https://{domain}/")  # a whole home page read: off the event loop
     # a home page that names no search (its search box built by script): the addresses most shop platforms answer
     common = [f"https://{domain}{c}" for c in COMMON if f"https://{domain}{c}" not in named]
     for template in (named + common)[:5]:
