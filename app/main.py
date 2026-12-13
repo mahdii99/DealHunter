@@ -2593,7 +2593,8 @@ BRAND_SIZES_MIN = 15  # a size goes in the size filter once this many products h
 def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int) -> str:
     from html import escape as e
     from urllib.parse import urlencode
-    shops = {b["domain"]: b for b in listed if b["platform"] != "instagram"}
+    shops = {b["domain"]: {**b, "name": brands.clean_name(b["name"], b["domain"])} for b in listed
+             if b["platform"] != "instagram"}
     insta = [b for b in listed if b["platform"] == "instagram"]
     more = len(rows) > BRANDS_PER_PAGE * page
     rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
@@ -2602,10 +2603,13 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     for r in rows:
         b = shops.get(r["domain"]) or {}
         name = b.get("name") or r["domain"]
-        sizes = sorted([x for x in r["sizes"].strip("|").split("|") if x], key=brands.size_key)
-        sz = (f'<span class="sz">المقاسات المتاحة: <b dir="ltr">{e(" · ".join(sizes[:10]))}</b></span>' if sizes else
-              f'<span class="sz">بييجي مقاسات <b dir="ltr">{e(" · ".join(sorted([x for x in r["all_sizes"].strip("|").split("|") if x], key=brands.size_key)[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
-              if r["all_sizes"] else "")
+        # only sizes from our one dictionary (XS-6XL, numbers, children's ages): a shop's raw words aren't shown
+        kids = r.get("gender") == "kids"
+        sizes = [brands.size_label(x) for x in brands.clean_sizes(r["sizes"], kids)]
+        every = [brands.size_label(x) for x in brands.clean_sizes(r["all_sizes"], kids)]
+        sz = (f'<span class="sz">المقاسات المتاحة: <b dir="auto">{e(" · ".join(sizes[:10]))}</b></span>' if sizes else
+              f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
+              if every and not r["sizes"] else "")
         strike = (f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
         hours = max_(1, round((now - r["seen_at"]) / 3600))
         cards.append(
@@ -2619,8 +2623,12 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
         return "".join(f'<option value="{e(v)}"{" selected" if v == chosen else ""}>{e(t)}</option>' for v, t in pairs)
     kinds = [(k, f"{brands.KIND_NAMES[k]} ({n})") for k, n in sorted(facets.get("kinds", {}).items(),
                                                                       key=lambda x: -x[1]) if k in brands.KIND_NAMES]
-    sizes = sorted([s for s, n in facets.get("sizes", {}).items() if n >= BRAND_SIZES_MIN
-                    and re.fullmatch(r"\d?X{0,3}[SML]|\d{2}|ONE SIZE", s)], key=brands.size_key)
+    counted: dict[str, int] = {}
+    for raw, n in facets.get("sizes", {}).items():  # (sizes read before the dictionary counted under their name)
+        if (z := brands.size_name(raw)) and "/" not in z:
+            counted[z] = counted.get(z, 0) + n
+    sizes = sorted([z for z, n in counted.items() if n >= BRAND_SIZES_MIN
+                    and re.fullmatch(r"\d?X{0,3}[SML]|\d{2}(\.5)?|ONE SIZE", z)], key=brands.size_key)
     shop_opts = sorted(((d, f"{shops[d]['name']} ({n})") for d, n in facets.get("shops", {}).items() if d in shops),
                        key=lambda x: x[1].lower())
     form = (f'<form class="bf" id="bf" method="get" action="/brands">'
@@ -2631,7 +2639,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             f'<select name="g" aria-label="لمين"><option value="">الكل</option>'
             f'{opts(list(brands.GENDER_NAMES.items()), f["g"])}</select>'
             f'<select name="size" aria-label="المقاس"><option value="">أي مقاس</option>'
-            f'{opts([(s, s) for s in sizes], f["size"])}</select>'
+            f'{opts([(z, brands.size_label(z)) for z in sizes], f["size"])}</select>'
             f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="أقصى سعر" aria-label="أقصى سعر">'
             f'<select name="brand" aria-label="البراند"><option value="">كل البراندات</option>{opts(shop_opts, f["brand"])}</select>'
             f'<select name="sort" aria-label="الترتيب">{opts([("new", "كل البراندات بالدور"), ("cheap", "الأرخص"), ("dear", "الأغلى")], f["sort"])}</select>'
@@ -2650,7 +2658,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             [["kind", k, brands.KIND_NAMES[k], f'{brands.KIND_NAMES[k]} {brands.KIND_WORDS.get(k, "")}']
              for k, _ in kinds] +
             [["g", k, v, f"{v} {brands.GENDER_WORDS.get(k, '')}"] for k, v in brands.GENDER_NAMES.items()] +
-            [["size", z, f"مقاس {z}", z] for z in sizes])
+            [["size", z, f"مقاس {brands.size_label(z)}", z] for z in sizes])
     form += ('<script>(function(){var T=' + json.dumps(tips, ensure_ascii=False).replace("</", "<\\/") + ','
              'L={brand:"براند",kind:"نوع",g:"لمين",size:"مقاس"},f=document.getElementById("bf"),i=f.q,u=document.getElementById("sgl"),cur=-1;'
              'function fd(x){return String(x).toLowerCase().replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي")}'

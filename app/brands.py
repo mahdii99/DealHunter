@@ -178,10 +178,103 @@ def fill_gender(rows: list[dict]) -> None:
             return
 
 
-def size_name(value: str) -> str:
-    """"x-large" -> "XL", "XXL" -> "2XL", "42" -> "42", "S/M" kept as is."""
-    v = " ".join(re.sub(r"\(.*", "", str(value or "")).upper().split()) or " ".join(str(value or "").upper().split())
-    return _SIZE_SAME.get(v, v)[:12]  # (a shop's note on a size, "M (up to 80 kg)", isn't part of it)
+_LETTER_WORDS = [  # longest first
+    (r"(?:XXXX|4X)[- ]?LARGE", "4XL"), (r"(?:XXXXX|5X)[- ]?LARGE", "5XL"), (r"(?:XXX|3X)[- ]?LARGE", "3XL"),
+    (r"(?:XX|2X)[- ]?LARGE", "2XL"), (r"(?:X|EXTRA)[- ]?LARGE", "XL"), (r"(?:XX|2X)[- ]?SMALL", "2XS"),
+    (r"(?:X|EXTRA)[- ]?SMALL", "XS"), (r"LARGE", "L"), (r"MEDIUM", "M"), (r"SMALL", "S")]
+_LETTER = {"XXS": "2XS", "2XS": "2XS", "XS": "XS", "S": "S", "M": "M", "L": "L", "XL": "XL", "XXL": "2XL", "2XL": "2XL",
+           "XXXL": "3XL", "3XL": "3XL", "XXXXL": "4XL", "4XL": "4XL", "5XL": "5XL", "6XL": "6XL"}
+_ONE = {"ONE SIZE", "ONESIZE", "ONE SIZE FIT", "ONE SIZE FITS ALL", "FREE SIZE", "FREESIZE", "FREE", "OS", "O/S"}
+_AGE_Y = re.compile(r"^(\d{1,2})(?:\s*[-/]\s*(\d{1,2}))?\s*(?:Y|YR|YRS|YEAR|YEARS|سنه|سنوات|سنين)$")
+_AGE_M = re.compile(r"^(\d{1,2})(?:\s*[-/]\s*(\d{1,2}))?\s*(?:M|MO|MONTH|MONTHS|شهر|شهور|اشهر|شهرا|م)$")
+_AR_AGES = {"سنه": "1Y", "سنتين": "2Y", "2 سنتين": "2Y"}
+
+
+def _letter(v: str) -> str:
+    for rx, to in _LETTER_WORDS:
+        v = re.sub(rf"\b{rx}\b", to, v)
+    return _LETTER.get(v.replace(" ", ""), "")
+
+
+def size_name(value: str, kids: bool = False) -> str:
+    """One size dictionary for every shop: letters XS-6XL ("x-large" / "XLARGE" -> "XL", "XXL" -> "2XL", "S/M"
+    kept as a pair), "ONE SIZE", shoe and trouser numbers 22-60 (42.5 too), bra sizes (85B), children's ages ("6-7Y",
+    "6-9M"; a bare "6-7" or "8" counts as years only on a children's product: elsewhere it may be a UK dress size).
+    Anything else ("IT FITS FROM", "65K", "15 INCH", "500ML") is '' and isn't shown (reviewer 2026-12-13: the page
+    promised "sizes for sale" and showed the shops' raw words)."""
+    raw = str(value or "").translate(_FOLD_SIZE).upper()
+    v = " ".join(re.sub(r"\(.*", "", raw).split()) or " ".join(raw.split())
+    if not v:
+        return ""
+    if v in _ONE:
+        return "ONE SIZE"
+    if v in _AR_AGES:
+        return _AR_AGES[v]
+    if one := _letter(v):
+        return one
+    pair = re.fullmatch(r"(.+?)\s*[-/]\s*(.+)", v)
+    if pair and (a := _letter(pair.group(1))) and (b := _letter(pair.group(2))) and a != b:
+        return f"{a}/{b}"
+    if re.fullmatch(r"(2[2-9]|[3-5]\d|60)(\.5)?", v):
+        return v
+    if re.fullmatch(r"(6[5-9]|[7-9]\d|1[01]\d)[A-H]{1,2}", v.replace(" ", "")):
+        return v.replace(" ", "")
+    for rx, unit in ((_AGE_Y, "Y"), (_AGE_M, "M")):
+        if m := rx.match(v):
+            return f"{int(m.group(1))}-{int(m.group(2))}{unit}" if m.group(2) else f"{int(m.group(1))}{unit}"
+    if kids and (m := re.fullmatch(r"(\d{1,2})(?:\s*[-/]\s*(\d{1,2}))?", v)) and int(m.group(2) or m.group(1)) <= 16:
+        return f"{int(m.group(1))}-{int(m.group(2))}Y" if m.group(2) else f"{int(m.group(1))}Y"
+    return ""
+
+
+_FOLD_SIZE = str.maketrans({"أ": "ا", "إ": "ا", "ة": "ه", "–": "-", "—": "-", "ً": ""})
+
+
+def size_label(size: str) -> str:
+    """How the page writes a size from the dictionary: "6-7Y" -> "6-7 سنين", "6-9M" -> "6-9 شهور"."""
+    if m := re.fullmatch(r"([\d-]+)([YM])", size):
+        n = m.group(1)
+        if "-" not in n and int(n) <= 2:
+            return {("1", "Y"): "سنة", ("2", "Y"): "سنتين", ("1", "M"): "شهر", ("2", "M"): "شهرين"}[(n, m.group(2))] \
+                if n in ("1", "2") else f"{n} {'سنة' if m.group(2) == 'Y' else 'شهر'}"
+        return f"{n} {'سنين' if m.group(2) == 'Y' else 'شهور'}"
+    return "مقاس واحد" if size == "ONE SIZE" else size
+
+
+def clean_sizes(text: str, kids: bool = False) -> list[str]:
+    """A stored size list ("|S|XLARGE|IT FITS FROM|") as the dictionary's sizes, in order (sizes read before the
+    dictionary come out right without reading the shop again)."""
+    out = []
+    for x in (text or "").strip("|").split("|"):
+        if (s := size_name(x, kids)) and s not in out:
+            out.append(s)
+    return sorted(out, key=size_key)
+
+
+# brand names as the shops wrote them: "Farida Women's Wear | Tax No. 528-267-533", "Choice ®️", "My Store" (twice),
+# "abayanoir", "moolaeg.com". The page shows one clean name for each
+_GENERIC_NAMES = {"my store", "store", "shop", "my shop", "online store", "home", "shopify", "my website", "website"}
+_SYMBOLS = re.compile("[\u00ae\u00a9\u2122\ufe0f\u200d\u2600-\u27bf\U0001f000-\U0001faff]")
+
+
+def _from_domain(domain: str) -> str:
+    stem = re.sub(r"\.(com|net|org|store|shop|online|co|eg|me|app)(\.eg)?$", "", (domain or "").lower())
+    parts = [x for x in stem.split(".") if x not in ("www", "shop", "store", "int", "eg", "en", "ar")] or [stem]
+    stem = parts[0]
+    return " ".join(w.capitalize() for w in re.split(r"[-_.]+", stem) if w) or domain
+
+
+def clean_name(name: str, domain: str) -> str:
+    n = _SYMBOLS.sub("", str(name or ""))
+    n = re.split(r"\s[|•]\s|\s*\|\s*", n)[0]  # "Name | Tax No. ..." / "Name | slogan"
+    n = re.sub(r"(?i)\b(tax|vat|cr)\s*(no\.?|number|id)?\s*[:#]?\s*[\d-]{5,}.*$", "", n)
+    n = " ".join(n.split()).strip(" -_,.")
+    if not n or n.lower() in _GENERIC_NAMES or n.lower() == (domain or "").lower() or \
+            re.fullmatch(r"[a-z0-9-]+\.[a-z.]{2,}", n.lower()):
+        return _from_domain(domain)
+    if re.search(r"[a-z]", n) and not re.search(r"[A-Z]", n):  # all small letters: each word capitalized
+        n = " ".join(w[:1].upper() + w[1:] for w in n.split())
+    return n[:60]
 
 
 def sizes_text(sizes) -> str:
@@ -228,7 +321,11 @@ def _shopify_rows(items: list, base: str, domain: str, now: float) -> list[dict]
         variants = [v for v in it.get("variants") or [] if isinstance(v, dict)]
         options = [o for o in it.get("options") or [] if isinstance(o, dict)]
         at = next((i for i, o in enumerate(options) if SIZE_OPTION.search(str(o.get("name") or ""))), None)
-        size = (lambda v: size_name(v.get(f"option{at + 1}") or "")) if at is not None and at < 3 else (lambda v: "")
+        title = " ".join(str(it["title"]).split())[:200]
+        about = " ".join([title, str(it.get("product_type") or ""), " ".join(it.get("tags") or [])
+                          if isinstance(it.get("tags"), list) else str(it.get("tags") or "")])
+        kids = gender_of(about) == "kids"
+        size = (lambda v: size_name(v.get(f"option{at + 1}") or "", kids)) if at is not None and at < 3 else (lambda v: "")
         sale = [v for v in variants if v.get("available") is True]
         prices = [(p, v) for v in sale if (p := _price(v.get("price")))]
         if not prices:  # nothing for sale: not shown (it comes back when the shop has it again)
@@ -236,9 +333,6 @@ def _shopify_rows(items: list, base: str, domain: str, now: float) -> list[dict]
         price, cheapest = min(prices, key=lambda x: x[0])
         old = _price(cheapest.get("compare_at_price"))
         imgs = [i for i in it.get("images") or [] if isinstance(i, dict) and i.get("src")]
-        title = " ".join(str(it["title"]).split())[:200]
-        about = " ".join([title, str(it.get("product_type") or ""), " ".join(it.get("tags") or [])
-                          if isinstance(it.get("tags"), list) else str(it.get("tags") or "")])
         out.append({"url": f"{base}/products/{it['handle']}", "domain": domain, "title": title,
                     "kind": kind_of(title, str(it.get("product_type") or "")), "gender": gender_of(about),
                     "price": price, "old_price": old if old and old > price else None,
@@ -269,7 +363,7 @@ def _woo_rows(items: list, domain: str, now: float) -> list[dict]:
         if not price:
             continue
         old = _price((int(pr["regular_price"]) / unit) if str(pr.get("regular_price") or "").isdigit() else None)
-        sizes = [size_name(t.get("name") or "") for a in it.get("attributes") or [] if isinstance(a, dict)
+        sizes = [size_name(t.get("name") or "", bool(KIDS.search(str(it["name"])))) for a in it.get("attributes") or [] if isinstance(a, dict)
                  and SIZE_OPTION.search(str(a.get("name") or "")) for t in a.get("terms") or [] if isinstance(t, dict)]
         cats = " ".join(str(c.get("name") or "") for c in it.get("categories") or [] if isinstance(c, dict))
         title = " ".join(re.sub(r"<[^<>]*>", " ", str(it["name"])).split())[:200]
@@ -384,8 +478,7 @@ async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None
         await asyncio.to_thread(db.brand_products_save, d, got["rows"], started)
         fields = {"status": "active", "platform": got["platform"], "products": len(got["rows"]), "note": "",
                   "checked_at": time.time()}
-        if got["name"] and b["name"] in ("", d):
-            fields["name"] = got["name"][:80]
+        fields["name"] = clean_name(got["name"] if b["name"] in ("", d) and got["name"] else b["name"], d)
         await asyncio.to_thread(lambda: db.brand_set(d, **fields))
         report[d] = f"{len(got['rows'])} products"
 
@@ -498,7 +591,7 @@ def search_offers(texts: list[str], request: str) -> list:
         t = r["title"].lower()
         return (-(size and f"|{size}|" in r["sizes"]), -sum(w in t for w in words))
     rows.sort(key=fit)
-    names = {b["domain"]: b["name"] for b in db.brand_list(("active",))} if rows else {}
+    names = {b["domain"]: clean_name(b["name"], b["domain"]) for b in db.brand_list(("active",))} if rows else {}
     out, per = [], {}
     for r in rows:
         if per.get(r["domain"], 0) >= PER_BRAND:

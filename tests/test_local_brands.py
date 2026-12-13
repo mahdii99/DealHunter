@@ -236,3 +236,33 @@ def test_what_is_typed_in_the_search_box_becomes_filters_and_brand_links_open_st
     assert '"MavinWear"' in page and 'id="sgl"' in page  # the suggestions know the brand
     go = c.get("/go", params={"u": url, "src": "brands"}, follow_redirects=False)
     assert go.status_code == 302 and go.headers["location"].startswith(url)  # not "we aren't sure of this link"
+
+
+@pytest.mark.parametrize("raw, kids, want", [
+    ("x-large", False, "XL"), ("XLARGE", False, "XL"), ("3X-LARGE", False, "3XL"), ("M-L (50-70 K", False, "M/L"),
+    ("ONE SIZE FIT", False, "ONE SIZE"), ("42.5", False, "42.5"), ("85B", False, "85B"), ("6 YEARS", False, "6Y"),
+    ("10 سنوات", False, "10Y"), ("18-24 MONTHS", False, "18-24M"), ("6-7", True, "6-7Y"),
+    ("6-7", False, ""), ("8", False, ""), ("IT FITS FROM", False, ""), ("65K", False, ""), ("15 INCH", False, ""),
+    ("500ML", False, ""), ("W6(36-37)", False, ""),
+])
+def test_one_size_dictionary_and_anything_else_hidden(raw, kids, want):
+    assert brands.size_name(raw, kids) == want
+
+
+def test_brand_names_are_clean_on_the_page():
+    assert brands.clean_name("Farida Women's Wear | Tax No. 528-267-533", "faridawomenswear.com") == "Farida Women's Wear"
+    assert brands.clean_name("Choice ®️", "choice.com") == "Choice"
+    assert brands.clean_name("abayanoir", "abayanoir.com") == "Abayanoir"
+    assert brands.clean_name("My Store", "rawaah-eg.com") == "Rawaah Eg" and brands.clean_name("My Store", "x.com") == "X"
+    assert brands.clean_name("kult.business", "kult.business") == "Kult"
+    assert brands.clean_name("Carina - كارينا", "carina.eg") == "Carina - كارينا"
+    assert brands.size_label("6-7Y") == "6-7 سنين" and brands.size_label("2Y") == "سنتين"
+    db.brand_add("abayanoir.com", "abayanoir", "active", "search", "shopify")
+    now = time.time()
+    db.brand_products_save("abayanoir.com", [{"url": "https://abayanoir.com/products/a", "domain": "abayanoir.com",
+                                             "title": "Linen Abaya", "kind": "abaya", "gender": "women", "price": 900,
+                                             "old_price": None, "image": "", "sizes": "|XLARGE|IT FITS FROM|65K|",
+                                             "all_sizes": "|XLARGE|", "seen_at": now}], now - 1)
+    page = TestClient(main.app).get("/brands").text
+    assert "Abayanoir" in page and "IT FITS FROM" not in page and "65K" not in page
+    assert "المقاسات المتاحة: <b dir=\"auto\">XL</b>" in page
