@@ -266,3 +266,39 @@ def test_brand_names_are_clean_on_the_page():
     page = TestClient(main.app).get("/brands").text
     assert "Abayanoir" in page and "IT FITS FROM" not in page and "65K" not in page
     assert "المقاسات المتاحة: <b dir=\"auto\">XL</b>" in page
+
+
+def test_a_drop_is_only_called_real_from_our_own_readings():
+    now = time.time()
+    day = 86400
+    seen = [{"price": 1200, "seen_at": now - 20 * day}, {"price": 1200, "seen_at": now - 5 * day}]
+    assert brands.real_drop(950, seen, now) == {"was": 1200, "pct": 21}
+    assert brands.real_drop(1190, seen, now) is None  # under 3%: not a drop
+    assert brands.real_drop(950, [{"price": 1200, "seen_at": now - 1.5 * day}], now) is None  # too little history
+    assert brands.real_drop(950, [], now) is None
+
+
+def test_brand_prices_go_to_the_history_and_the_page_says_a_measured_drop(monkeypatch):
+    items = [_product("zip", "Zip Hoodie", "Hoodie", [("M", True)], price="950.00", old="2000.00")]
+    client, _ = _shop({"/meta.json": META, "/products.json?limit=250&page=1": {"products": items},
+                       "/products.json?limit=250&page=2": {"products": []}})
+    brands.submit("mavin-wear.com")
+    asyncio.run(brands.run(client=client))
+    url = "https://mavin-wear.com/products/zip"
+    assert [p["price"] for p in db.history(url)] == [950.0]
+    page = TestClient(main.app).get("/brands").text
+    assert "حسب البراند" in page and "📉" not in page  # the brand's 2,000 is its word, not ours
+    db._db.run("UPDATE prices SET seen_at = seen_at - 10 * 86400, price = 1200 WHERE url = ?", (url,))
+    main._BRANDS_PAGE.clear()
+    page = TestClient(main.app).get("/brands").text
+    assert "📉 أقل 21% من أقل سعر شفناه في 30 يوم" in page
+
+
+def test_a_search_keeps_local_brands_in_the_budget():
+    db.brand_add("mavin-wear.com", "Mavin", "active", "owner", "shopify")
+    now = time.time()
+    db.brand_products_save("mavin-wear.com", [{"url": f"https://mavin-wear.com/products/h{p}", "domain": "mavin-wear.com",
+                                               "title": f"Hoodie {p}", "kind": "hoodie", "gender": "", "price": p,
+                                               "old_price": None, "image": "", "sizes": "|L|", "all_sizes": "|L|",
+                                               "seen_at": now} for p in (800, 2500)], now - 1)
+    assert [p.price for p in brands.search_offers(["hoodie"], "هودي تحت 1000", 1000)] == [800]

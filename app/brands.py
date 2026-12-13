@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import catalog, db, fetchers, query
+from . import catalog, db, fetchers, market, query
 
 log = logging.getLogger("uvicorn.error")
 
@@ -476,6 +476,10 @@ async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None
             return
         fill_gender(got["rows"])
         await asyncio.to_thread(db.brand_products_save, d, got["rows"], started)
+        # every price goes to the price history too (a changed price, or once a day): the page can then say a drop
+        # is real, measured by us, not the brand's crossed-out number (competitor Looks has a "sale check")
+        await asyncio.to_thread(db.record_prices, [{**r, "store": d, "in_stock": True} for r in got["rows"]],
+                                market.current().code)
         fields = {"status": "active", "platform": got["platform"], "products": len(got["rows"]), "note": "",
                   "checked_at": time.time()}
         fields["name"] = clean_name(got["name"] if b["name"] in ("", d) and got["name"] else b["name"], d)
@@ -501,6 +505,11 @@ DISCOVER_QUERIES = [
     "Egyptian local brand pajamas loungewear", "Egyptian local brand denim jeans", "Egyptian local brand swimwear",
     "براند مصري ملابس اونلاين", "لوكال براند مصري هوديز", "لوكال براند مصري فساتين", "براند مصري ملابس رجالي",
     "لوكال براند مصري ملابس محجبات", "براند مصري ملابس اطفال", "براند مصري احذية", "لوكال براند مصري شنط",
+    "Egyptian local brand linen", "Egyptian local brand oversized", "Egyptian local brand graphic tees",
+    "Egyptian local brand knitwear", "Egyptian local brand co-ord sets", "Egyptian local brand evening dresses",
+    "Egyptian local brand men's shirts", "Egyptian local brand leather jackets", "Egyptian local brand kaftan",
+    "local brand masr hoodies", "براند مصري بيجامات", "لوكال براند مصري جواكت", "لوكال براند مصري ستريت وير",
+    "براند مصري ملابس رياضية", "براند مصري فساتين سواريه", "براند مصري قمصان رجالي",
 ]
 # sites that are never one brand's own shop
 NOT_SHOPS = ("instagram.com", "facebook.com", "tiktok.com", "youtube.com", "twitter.com", "x.com", "pinterest.com",
@@ -571,7 +580,25 @@ def shown_since() -> float:
     return time.time() - SHOW_HOURS * 3600
 
 
-def search_offers(texts: list[str], request: str) -> list:
+DROP_DAYS = 30
+DROP_MIN = 0.03      # under the lowest price we saw by at least this much
+DROP_HISTORY_DAYS = 3  # and we saw it for at least this long
+
+
+def real_drop(price: float, points: list[dict], now: float | None = None) -> dict | None:
+    """{"was", "pct"} when today's price is under the lowest price WE saw in the 30 days before today (the shop's own
+    crossed-out price doesn't count), with at least DROP_HISTORY_DAYS of our own readings; else None."""
+    now = now or time.time()
+    before = [p for p in points if p.get("price") and now - DROP_DAYS * 86400 <= p["seen_at"] < now - 86400]
+    if not before or now - min(p["seen_at"] for p in before) < DROP_HISTORY_DAYS * 86400:
+        return None
+    low = min(p["price"] for p in before)
+    if price < low * (1 - DROP_MIN):
+        return {"was": low, "pct": round((low - price) / low * 100)}
+    return None
+
+
+def search_offers(texts: list[str], request: str, max_price: float | None = None) -> list:
     """Brand products for a clothes search: titles with the request's English words, of the kind it asks for,
     PER_BRAND each so many brands show. Each is still checked on its own shop before it's shown."""
     from .models import Product
@@ -584,12 +611,12 @@ def search_offers(texts: list[str], request: str) -> list:
         if re.search(query.GENDERS[g], query._folded(request + " " + " ".join(texts))):
             gender = gender or g
     size = next((size_name(m) for m in re.findall(r"\b(XXX?L|XX?S|XL|[SML]|[2-5]XL)\b", request + " " + " ".join(texts))), "")
-    rows = db.brand_products_find(shown_since(), (), kind, gender, "", None, "", 400, "new", unisex=True) if kind else []
+    rows = db.brand_products_find(shown_since(), (), kind, gender, "", max_price, "", 400, "new", unisex=True) if kind else []
     words = [w for w in re.findall(r"[a-z0-9]{3,}", " ".join(texts).lower())
              if w not in {"egypt", "price", "for", "with", "and", "the", "local", "brand", "men", "women", "size"}]
     def fit(r):  # the request's other words in the title, and the size for sale, first
         t = r["title"].lower()
-        return (-(size and f"|{size}|" in r["sizes"]), -sum(w in t for w in words))
+        return (-(bool(size) and f"|{size}|" in r["sizes"]), -sum(w in t for w in words))
     rows.sort(key=fit)
     names = {b["domain"]: clean_name(b["name"], b["domain"]) for b in db.brand_list(("active",))} if rows else {}
     out, per = [], {}

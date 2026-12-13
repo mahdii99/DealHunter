@@ -2571,6 +2571,8 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
             said["loose"] = True
             rows = db.brand_products_find(since, (), max_price=top, limit=BRANDS_PER_PAGE * page + 1, order=sort, **pick)
         said.update(pick)
+        shown = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
+        said["hist"] = db.histories([r["url"] for r in shown], time.time() - (brands.DROP_DAYS + 2) * 86400) if shown else {}
         return rows, facets[1], facets[2]
     rows, facets, listed = await _db(load, default=([], {"shops": {}, "kinds": {}, "sizes": {}}, [])) or \
         ([], {"shops": {}, "kinds": {}, "sizes": {}}, [])
@@ -2578,7 +2580,8 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
                                    dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g),
                                         size=said.get("size", size), max=max if top else "",
                                         brand=said.get("domain", brand), sort=sort,
-                                        loose=" ".join(said.get("words") or []) if said.get("loose") else ""), page)
+                                        loose=" ".join(said.get("words") or []) if said.get("loose") else "",
+                                        hist=said.get("hist") or {}), page)
     if len(_BRANDS_PAGE) > 400:
         _BRANDS_PAGE.clear()
     _BRANDS_PAGE[key] = (time.time(), html)
@@ -2610,7 +2613,11 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
         sz = (f'<span class="sz">المقاسات المتاحة: <b dir="auto">{e(" · ".join(sizes[:10]))}</b></span>' if sizes else
               f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
               if every and not r["sizes"] else "")
-        strike = (f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
+        drop = brands.real_drop(r["price"], (f.get("hist") or {}).get(r["url"], []), now)
+        # a drop we measured ourselves is said plainly; the brand's own crossed-out price stays faded as its word
+        strike = (f'<span class="save">📉 أقل {drop["pct"]}% من أقل سعر شفناه في 30 يوم ({_money(drop["was"])})</span>'
+                  if drop else
+                  f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
         hours = max_(1, round((now - r["seen_at"]) / 3600))
         cards.append(
             f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
@@ -2677,7 +2684,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'else if(e.key=="Enter"&&cur>=0){e.preventDefault();pick(cur)}else if(e.key=="Escape")u.hidden=true});'
              'u.addEventListener("mousedown",function(e){var li=e.target.closest("li");if(li){e.preventDefault();pick(+li.dataset.n)}});'
              'i.addEventListener("blur",function(){setTimeout(function(){u.hidden=true},150)})})()</script>')
-    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new") and k != "loose"}
+    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new") and k not in ("loose", "hist")}
     pager = (f'<a class="cta" href="/brands?{e(urlencode({**args, "page": page + 1}))}">المنتجات اللي بعدها ←</a>'
              if more else "")
     loose = (f'<p class="when">مالقيناش "{e(f["loose"])}" في أسماء المنتجات، فدي كل اللي يطابق باقي اختياراتك.</p>'

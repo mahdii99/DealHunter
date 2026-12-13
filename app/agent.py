@@ -4070,7 +4070,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     stocked = await asyncio.to_thread(_catalog_offers, shelf, codes, plan)
     # Egyptian local brands' own products (app/brands.py, a database read): a clothes request finds them with the
     # big stores' (each is checked on its own shop before it's shown, like every offer)
-    local = await asyncio.to_thread(_db_safe, local_brands.search_offers, shelf + codes, plan.get("request") or raw) or []
+    local = await asyncio.to_thread(_db_safe, local_brands.search_offers, shelf + codes, plan.get("request") or raw,
+                                    maxp) or []  # (in the shopper's budget, like the rest of the answer)
     seen_local = {p.url for p in stocked}
     stocked += [p for p in local if p.url not in seen_local]
     # the index's products with the attributes the shopper asked for: checked and shown in seconds, no LLM call
