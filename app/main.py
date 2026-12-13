@@ -1156,17 +1156,16 @@ def _look_later(raw: bytes, kind: str, gender: str) -> str:
     return token
 
 
-async def _look_alike(raw: bytes, kind: str = "", gender: str = "") -> tuple[str, int]:
-    """(name of the look-alike list for /brands?look=, how many) of the local brands' products like this photo;
-    ('', 0) when off, not ready, or nothing."""
-    urls = await _look_urls(raw, kind, gender)
-    return (lookalike.remember(urls), len(urls)) if urls else ("", 0)
-
-
 async def _look_urls(raw: bytes, kind: str = "", gender: str = "") -> list[str]:
     """The local brands' products most like this photo, most alike first; [] when off, not ready, or nothing."""
+    vec = await _photo_vec(raw)
+    return [] if vec is None else [u for u, _ in lookalike.similar(vec, kind, gender, LOOK_MAX)]
+
+
+async def _photo_vec(raw: bytes):
+    """The photo's fingerprint (x127), with the products' fingerprints loaded; None when off or not possible."""
     if not lookalike.ENABLED:
-        return []
+        return None
     try:
         if lookalike.index_stale():
             rows = await _db(db.brand_looks_current, brands.shown_since(), default=None)
@@ -1176,14 +1175,12 @@ async def _look_urls(raw: bytes, kind: str = "", gender: str = "") -> list[str]:
         vec = await asyncio.to_thread(_look_vec, raw)
     except Exception:  # (the model couldn't be loaded or downloaded): the photo search goes on without it
         log.exception("look-alike failed")
-        return []
+        return None
     finally:  # the model's memory goes back once photos stop coming
         loop = asyncio.get_running_loop()
         loop.call_later(lookalike.LOOK_IDLE + 5,
                         lambda: asyncio.ensure_future(asyncio.to_thread(lookalike.let_go_if_idle)))
-    if vec is None:
-        return []
-    return [u for u, _ in lookalike.similar(vec, kind, gender, LOOK_MAX)]
+    return vec
 
 
 @app.post("/api/image")
@@ -1198,20 +1195,25 @@ async def image_search(p: Photo, request: Request):
         raise HTTPException(400, "الصورة دي مش واضحة أو كبيرة أوي، جرّب صورة تانية.")
     raw = base64.b64decode(b64)
     # the /brands button: the look-alike list is made at the same time as the model looks (it needs no words)
-    early = asyncio.ensure_future(_look_alike(raw)) if p.look else None
+    early = asyncio.ensure_future(_photo_vec(raw)) if p.look else None
+
+    async def look_list(kind: str = "", gender: str = "") -> tuple[str, int]:
+        vec = await early
+        hits = [] if vec is None else [u for u, _ in lookalike.similar(vec, kind, gender, LOOK_MAX)]
+        return (lookalike.remember(hits), len(hits)) if hits else ("", 0)
     try:
         with agent.llm.live():
             got = await imagesearch.understand(mime, b64, p.text, p.lang)
     except agent.llm.LLMError as e:
         log.warning("IMAGE: no model could look at it: %s", e.details)
-        look, n = await early if early else ("", 0)
+        look, n = await look_list() if early else ("", 0)
         if look:  # no words, but the look-alike products are there
             return {"product": True, "query": "", "label": "", "kind": "", "brand": "", "model": "", "look": look,
                     "look_n": n}
         raise HTTPException(503, "مش قادر أشوف الصور دلوقتي، اكتب اسم المنتج وأنا أدورلك.")
     kind = brands.kind_of(got.get("kind") or "", got.get("label") or "") if got.get("product") else ""
-    if early:
-        got["look"], got["look_n"] = await early
+    if early:  # (ranked once the model has said the kind and for whom: a jacket's look-alike jackets first)
+        got["look"], got["look_n"] = await look_list(kind, brands.gender_of(got.get("label") or ""))
     elif kind and lookalike.ENABLED and lookalike.has_index():
         # clothes in the chat: a link to the local brands' look-alikes too ("شوف حاجات شبهها"), made meanwhile
         got["look"] = _look_later(raw, kind, brands.gender_of(got.get("label") or ""))
