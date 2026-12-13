@@ -53,6 +53,7 @@ _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 _FORM = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.S | re.I)
 _INPUT = re.compile(r"<input\b([^>]*)>", re.I)
 _ATTR = lambda name: re.compile(name + r'\s*=\s*["\']([^"\']*)["\']', re.I)  # noqa: E731
+COMMON = ("/search?q={q}", "/?s={q}&post_type=product", "/catalogsearch/result/?q={q}")
 _QUERY_NAMES = ("q", "s", "search", "keyword", "keywords", "query", "k", "term", "search_query", "filter_name")
 _ARABIC = re.compile(r"[؀-ۿ]")
 _WORD = re.compile(r"[؀-ۿ]{3,}|[A-Za-z]{3,}")
@@ -110,7 +111,11 @@ def guesses(html: str, base: str) -> list[str]:
 
 
 def test_word(titles: list[str]) -> str:
-    """A word to try a store's search with: the most common real word of its own product titles (a brand or a kind)."""
+    """A word to try a store's search with: the most common first word of its own product titles (what the product
+    is, "غسالة", or its brand): the commonest word anywhere was a unit ("بوصة") its search found nothing for."""
+    first = Counter(ws[0].lower() for t in titles if (ws := [w for w in _WORD.findall(t) if w.lower() not in _TITLE_NOISE]))
+    if first and first.most_common(1)[0][1] >= 2:
+        return first.most_common(1)[0][0]
     words = Counter(w.lower() for t in titles for w in set(_WORD.findall(t)) if w.lower() not in _TITLE_NOISE)
     return words.most_common(1)[0][0] if words else ""
 
@@ -143,7 +148,10 @@ async def discover(client: httpx.AsyncClient, domain: str, titles: list[str]) ->
         found["why"] = "home page not open to us" if not home else "no word to try"
         return found
     tried = []
-    for template in guesses(home, f"https://{domain}/")[:4]:
+    named = guesses(home, f"https://{domain}/")
+    # a home page that names no search (its search box built by script): the addresses most shop platforms answer
+    common = [f"https://{domain}{c}" for c in COMMON if f"https://{domain}{c}" not in named]
+    for template in (named + common)[:5]:
         await asyncio.sleep(PAUSE)
         await llm.shopper_first()
         url = template.replace("{q}", quote_plus(word))
@@ -191,6 +199,7 @@ async def discover_due(most: int = DISCOVER_PER_RUN, only: list[str] | None = No
     stores, now (a run by hand)."""
     now = time.time()
     stores = await asyncio.to_thread(_stores_to_learn, now)
+    in_index = {d: len(s["titles"]) for d, s in stores.items()}
     if only:
         stores = {d: s for d, s in stores.items() if d in only}
     due = []
@@ -212,7 +221,7 @@ async def discover_due(most: int = DISCOVER_PER_RUN, only: list[str] | None = No
             await asyncio.sleep(PAUSE)
     _CACHE["at"] = 0.0
     await asyncio.to_thread(db.save_search, RUN_KEY, market.current().code, {"at": now})
-    return {"looked_at": len(report), "due": len(due), "in_index": {d: len(s["titles"]) for d, s in stores.items()},
+    return {"looked_at": len(report), "due": len(due), "in_index": in_index,
             "stores": report}
 
 
