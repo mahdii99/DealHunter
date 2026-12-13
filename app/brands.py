@@ -90,6 +90,23 @@ def gender_of(text: str) -> str:
     return "women" if women and not men else "men" if men and not women else ""
 
 
+BRAND_GENDER_SHARE = 0.8  # a brand whose labelled products are this much one gender sells that gender
+BRAND_GENDER_MIN = 5
+
+
+def fill_gender(rows: list[dict]) -> None:
+    """A women's brand rarely writes "women" on each product: the products that don't say take the brand's own
+    gender when most of the ones that say agree (live 2026-12-13: half the products said nothing, so the "حريمي"
+    filter showed men's crewnecks and looked broken)."""
+    said = [r["gender"] for r in rows if r["gender"] in ("women", "men")]
+    for g in ("women", "men"):
+        if len(said) >= BRAND_GENDER_MIN and said.count(g) / len(said) >= BRAND_GENDER_SHARE:
+            for r in rows:
+                if not r["gender"]:
+                    r["gender"] = g
+            return
+
+
 def size_name(value: str) -> str:
     """"x-large" -> "XL", "XXL" -> "2XL", "42" -> "42", "S/M" kept as is."""
     v = " ".join(str(value or "").upper().split())
@@ -292,6 +309,7 @@ async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None
             report[d] = "no answer"
             await asyncio.to_thread(db.brand_set, d, note="الموقع مردّش المرة دي", checked_at=time.time())
             return
+        fill_gender(got["rows"])
         await asyncio.to_thread(db.brand_products_save, d, got["rows"], started)
         fields = {"status": "active", "platform": got["platform"], "products": len(got["rows"]), "note": "",
                   "checked_at": time.time()}
@@ -402,7 +420,7 @@ def search_offers(texts: list[str], request: str) -> list:
         if re.search(query.GENDERS[g], query._folded(request + " " + " ".join(texts))):
             gender = gender or g
     size = next((size_name(m) for m in re.findall(r"\b(XXX?L|XX?S|XL|[SML]|[2-5]XL)\b", request + " " + " ".join(texts))), "")
-    rows = db.brand_products_find(shown_since(), (), kind, gender, "", None, "", 400, "new") if kind else []
+    rows = db.brand_products_find(shown_since(), (), kind, gender, "", None, "", 400, "new", unisex=True) if kind else []
     words = [w for w in re.findall(r"[a-z0-9]{3,}", " ".join(texts).lower())
              if w not in {"egypt", "price", "for", "with", "and", "the", "local", "brand", "men", "women", "size"}]
     def fit(r):  # the request's other words in the title, and the size for sale, first

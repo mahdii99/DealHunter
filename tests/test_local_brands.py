@@ -191,3 +191,27 @@ def test_the_workflow_reads_brands_off_the_server():
     assert "python -m scripts.brands run" in wf and "secrets.DATABASE_URL" in wf
     assert "brands.run" not in Path(main.__file__).read_text(encoding="utf-8")  # the server never reads the shops
     assert json  # (imported for fixtures written as JSON)
+
+
+def test_filters_change_the_list_brands_take_turns_and_unlabelled_products_take_their_brands_gender():
+    rows = [{"gender": "women"}] * 6 + [{"gender": ""}] * 3
+    rows = [dict(r) for r in rows]
+    brands.fill_gender(rows)
+    assert {r["gender"] for r in rows} == {"women"}
+    mixed = [{"gender": "women"}] * 3 + [{"gender": "men"}] * 3 + [{"gender": ""}]
+    mixed = [dict(r) for r in mixed]
+    brands.fill_gender(mixed)
+    assert mixed[-1]["gender"] == ""  # a brand for both: we don't guess
+    now = time.time()
+    for d, g in (("a.com", "men"), ("b.com", "women")):
+        db.brand_add(d, d, "active", "owner", "shopify")
+        db.brand_products_save(d, [{"url": f"https://{d}/products/{i}", "domain": d, "title": f"{d} Hoodie {i}",
+                                    "kind": "hoodie" if i else "", "gender": g, "price": 100 + i, "old_price": None,
+                                    "image": "", "sizes": "|M|", "all_sizes": "|M|", "seen_at": now + i}
+                                   for i in range(4)], now - 1)
+    first = [r["domain"] for r in db.brand_products_find(brands.shown_since(), limit=4)]
+    assert sorted(first[:2]) == ["a.com", "b.com"] and sorted(first[2:]) == ["a.com", "b.com"]  # in turn
+    assert {r["domain"] for r in db.brand_products_find(brands.shown_since(), gender="women")} == {"b.com"}
+    assert all(r["kind"] for r in db.brand_products_find(brands.shown_since()))  # kind unknown: not shown
+    page = TestClient(main.app).get("/brands").text
+    assert 'select").forEach' in page and "كل البراندات بالدور" in page
