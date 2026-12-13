@@ -8,6 +8,7 @@ only. What we do, all of it legitimately (each shop's robots.txt, no way around 
     WooCommerce's public store data says the currency; most products must be clothes, shoes or bags;
   - read every product with its price, each size and whether that size is for sale, from the shop's own public
     product data (Shopify /products.json, WooCommerce /wp-json/wc/store/v1/products): no page to parse, no LLM;
+    a shop on another platform from its sitemap and each product page's schema.org data (read_ld_shop);
   - a brand on Instagram only goes on the page as a link to its account, with no price (we can't check one:
     Instagram's terms forbid reading it, and its prices are mostly "in the DM").
 
@@ -19,7 +20,7 @@ import json
 import logging
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -38,9 +39,9 @@ PER_BRAND = 3         # of one brand
 # what kind of thing a product is, from its title and the shop's own product type: the first that matches. The
 # page's filter names them in Arabic
 KINDS = [
-    ("set", "أطقم", r"\bsets?\b|\bco-?ords?\b|\btwo[- ]piece\b|طقم"),
+    ("set", "أطقم", r"\bsets?\b|\bco-?ords?\b|\btwo[- ]piece\b|طقم|سوت\b"),
     ("pajamas", "بيجامات", r"pajama|pyjama|sleepwear|lounge ?wear|nightwear|night ?gown|بيجام"),
-    ("tracksuit", "ترينجات", r"tracksuit|track suit|jogging suit|ترينج"),
+    ("tracksuit", "ترينجات", r"tracksuit|track suit|jogging suit|ترينج|ترينينج"),
     ("hoodie", "هوديز وسويتشيرت", r"hood(ie|y)|sweat ?shirt|zip[- ]?up|هودي|سويت"),
     ("jacket", "جواكت وبالطو", r"jacket|coat|blazer|parka|puffer|bomber|gilet|vest|جاكيت|جاكت|بالطو|بليزر"),
     ("sweater", "بلوفرات وتريكو", r"sweater|pullover|cardigan|knit|jumper|بلوفر|تريكو|كارديجان"),
@@ -54,7 +55,7 @@ KINDS = [
     ("shirt", "قمصان", r"\bshirts?\b|blouse|قميص|قمصان|بلوز"),
     ("underwear", "ملابس داخلية", r"underwear|lingerie|\bbra\b|bralette|panty|panties|boxers?|briefs?|socks?|داخلي|شراب"),
     ("swim", "مايوهات", r"swim|bikini|burkini|مايوه|بوركيني"),
-    ("shoes", "أحذية", r"shoes?|sneakers?|boots?|sandals?|slippers?|heels|loafers?|flip[- ]?flops?|mules?|كوتشي|حذاء|جزم|صندل|شبشب|بوت"),
+    ("shoes", "أحذية", r"shoes?|sneakers?|boots?|sandals?|slippers?|heels|loafers?|flip[- ]?flops?|mules?|crocs|clogs?|كوتشي|كروكس|حذاء|جزم|صندل|شبشب|بوت"),
     ("bag", "شنط", r"\bbags?\b|backpack|tote|purse|wallet|clutch|crossbody|شنط|شنطة|محفظ"),
     ("accessory", "إكسسوارات", r"\bcaps?\b|\bhats?\b|beanie|belt|gloves?|sunglasses|jewel|necklace|bracelet|earrings?|rings?\b|watch|كاب|حزام|اكسسوار|سلسل|انسيال|حلق|خاتم"),
 ]
@@ -422,6 +423,8 @@ async def read_shop(client: httpx.AsyncClient, domain: str, platform: str = "") 
             return {"platform": "shopify", "name": name, "rows": _clothes(rows)}
         if platform == "shopify":
             return {"platform": "shopify", "name": "", "rows": []}
+    if platform == "jsonld":  # a shop we read before: a sitemap that didn't answer this time isn't a rejection
+        return {"platform": "jsonld", "name": name, "rows": _clothes(await read_ld_shop(client, domain, known=True))}
     rows = []
     for n in range(1, MAX_PAGES + 1):
         if n > 1:
@@ -434,9 +437,256 @@ async def read_shop(client: httpx.AsyncClient, domain: str, platform: str = "") 
         if cur != "EGP":
             raise NotABrand(f"مش متجر مصري ({cur})")
         rows += _woo_rows(got, domain, now)
-    if not rows and not platform:
-        raise NotABrand("مش Shopify ولا WooCommerce (مفيش بيانات منتجات عامة نقراها)")
-    return {"platform": "woo", "name": name, "rows": _clothes(rows)}
+    if rows or platform == "woo":
+        return {"platform": "woo", "name": name, "rows": _clothes(rows)}
+    # neither: its sitemap and each product page's schema.org data
+    return {"platform": "jsonld", "name": name, "rows": _clothes(await read_ld_shop(client, domain))}
+
+
+# ---- shops on other platforms: their sitemap + each product page's schema.org data ----
+# Most shops that aren't Shopify or WooCommerce (Next.js storefronts, EasyOrders, Odoo, Salla, custom sites) still
+# list their products in a sitemap (for Google) and describe each product page with schema.org JSON-LD (for Google
+# Shopping): its name, picture, price, currency and whether it's in stock, and on many also each size with its own
+# stock (a ProductGroup's hasVariant). That's what we read: nothing guessed, no LLM. A size shows only when the page's
+# data names it with its own stock.
+
+LD_PAGES = 400        # product pages read per shop per run (newest first when the sitemap dates them)
+LD_PROBE = 12         # pages read before giving up on a shop whose pages carry no product data
+LD_AT_ONCE = 3        # pages of one shop at a time
+LD_PAUSE = 0.3        # seconds each of those waits between two pages
+LD_SITEMAPS = 10      # sitemap files read at most
+OLD_PLATFORM_NOTE = "مش Shopify ولا WooCommerce (مفيش"  # the reason they were turned down for before we read them
+MARKET_BRANDS = 4     # products of this many makers, none of them half: a marketplace or a competitor, not a brand
+MAX_HTML = 3_000_000  # (as agent.MAX_PAGE_CHARS)
+_PRODUCT_PATH = re.compile(r"/(?:products?|p|item|items|shop|store|منتج)/(?:[^/?#]+/){0,2}[^/?#]+/?$", re.I)
+_IN_STOCK = re.compile(r"(?:^|/)(?:InStock|LimitedAvailability|OnlineOnly|InStoreOnly)$", re.I)
+_LANG = re.compile(r"^/(ar|en)(?=/)", re.I)
+_VARIANT_PART = re.compile(r"\s*[–—|/,-]\s*")
+
+
+def _ld_blocks(html: str):
+    """The parsed JSON of each <script type="application/ld+json"> (bad ones skipped), found without regex on the
+    page (see project-server-health: no `.*?</script>` patterns)."""
+    low = html.lower()
+    pos = 0
+    while (start := low.find("<script", pos)) >= 0:
+        end = low.find(">", start)
+        if end < 0:
+            return
+        close = low.find("</script", end)
+        if close < 0:
+            return
+        if "ld+json" in low[start:end]:
+            try:
+                yield json.loads(html[end + 1:close])
+            except ValueError:
+                pass
+        pos = close + 8
+
+
+def _types(node: dict) -> set:
+    t = node.get("@type")
+    return {str(x).rsplit("/", 1)[-1] for x in (t if isinstance(t, list) else [t])}
+
+
+def ld_products(html: str) -> list[dict]:
+    """The page's schema.org Product / ProductGroup nodes (a variant inside a group isn't counted twice)."""
+    out, stack = [], list(_ld_blocks(html))
+    while stack:
+        x = stack.pop(0)
+        if isinstance(x, list):
+            stack += x
+        elif isinstance(x, dict):
+            if _types(x) & {"Product", "ProductGroup"}:
+                out.append(x)
+                continue
+            stack += [v for k, v in x.items() if k in ("@graph", "mainEntity", "itemListElement", "item")]
+    return out
+
+
+def _text(v) -> str:
+    if isinstance(v, dict):
+        v = v.get("name") or v.get("url") or v.get("@id") or ""
+    if isinstance(v, list):
+        v = v[0] if v else ""
+        return _text(v)
+    return " ".join(str(v or "").split())
+
+
+def _offers(node: dict) -> list[dict]:
+    o = node.get("offers")
+    o = o if isinstance(o, list) else [o]
+    out = []
+    for x in o:
+        if isinstance(x, dict) and "AggregateOffer" in _types(x) and isinstance(x.get("offers"), list):
+            out += [y for y in x["offers"] if isinstance(y, dict)]
+        elif isinstance(x, dict):
+            out.append(x)
+    return out
+
+
+def _offer_price(o: dict) -> float | None:
+    p = o.get("price") if o.get("price") not in (None, "") else o.get("lowPrice")
+    if p in (None, "") and isinstance(o.get("priceSpecification"), dict):
+        p = o["priceSpecification"].get("price")
+    return _price(p)
+
+
+def _offer_old(o: dict) -> float | None:
+    specs = o.get("priceSpecification")
+    for s in specs if isinstance(specs, list) else [specs]:
+        if isinstance(s, dict) and re.search(r"Strikethrough|ListPrice|MSRP", str(s.get("priceType") or ""), re.I):
+            return _price(s.get("price"))
+    return None
+
+
+def _variant_size(v: dict, kids: bool) -> str:
+    """A variant's size: its own `size` field, else the size word its name ends with (e.g. "Tee – Navy – M")."""
+    s = size_name(_text(v.get("size")), kids)
+    if s:
+        return s
+    parts = [p for p in _VARIANT_PART.split(_text(v.get("name"))) if p]
+    return size_name(parts[-1], kids) if len(parts) > 1 else ""
+
+
+def ld_row(node: dict, url: str, domain: str, now: float) -> dict | None:
+    """One product from its page's schema.org data, or None when the data doesn't say a price in EGP that's for sale
+    (or the product is another shop's: some sites list other brands' products). Raises NotABrand on another
+    currency."""
+    title = _text(node.get("name"))[:200]
+    if not title:
+        return None
+    variants = [v for v in node.get("hasVariant") or [] if isinstance(v, dict)]
+    about = " ".join([title, _text(node.get("category")), _text((node.get("audience") or {}).get("suggestedGender")
+                      if isinstance(node.get("audience"), dict) else "")])
+    kids = bool(KIDS.search(about))
+    sellers = [(o, v) for v in variants for o in _offers(v)] if variants else [(o, None) for o in _offers(node)]
+    for o, _ in sellers:
+        cur = str(o.get("priceCurrency") or "").upper()
+        if cur and cur != "EGP":
+            raise NotABrand(f"مش متجر مصري ({cur})")
+        host = urlparse(str(o.get("url") or "")).hostname or ""
+        if host and host not in ("localhost", domain) and not host.endswith("." + domain) \
+                and not domain.endswith("." + host):
+            return None  # another shop's product
+    sale = [(p, o, v) for o, v in sellers if str(o.get("priceCurrency") or "").upper() == "EGP"
+            and _IN_STOCK.search(str(o.get("availability") or "")) and (p := _offer_price(o))]
+    if not sale:
+        return None
+    price, offer, _ = min(sale, key=lambda x: x[0])
+    old = _offer_old(offer)
+    gender = gender_of(about)
+    if not gender:
+        g = _text((node.get("audience") or {}).get("suggestedGender")) if isinstance(node.get("audience"), dict) else ""
+        gender = {"male": "men", "female": "women"}.get(g.rsplit("/", 1)[-1].lower(), "")
+    image = _text(node.get("image")) or next((_text(v.get("image")) for v in variants if v.get("image")), "")
+    # a title like "Merlot Blue" doesn't say what it is: then the page's address, then its description's start
+    kind = kind_of(title, _text(node.get("category"))) or kind_of(urlparse(url).path.replace("-", " ")) \
+        or kind_of(_text(node.get("description"))[:200])
+    return {"url": url[:1000], "domain": domain, "title": title, "kind": kind, "_brand": fold(_text(node.get("brand"))).lower(),
+            "gender": gender, "price": price, "old_price": old if old and old > price else None,
+            "image": image[:1000] if image.startswith("http") else "",
+            "sizes": sizes_text(_variant_size(v, kids) for _, _, v in sale if v),
+            "all_sizes": sizes_text(_variant_size(v, kids) for v in variants), "seen_at": now}
+
+
+def _locs(xml: str) -> list[tuple[str, str]]:
+    """(address, lastmod) of each <url>/<sitemap> entry of a sitemap file."""
+    out, pos, low = [], 0, xml.lower()
+    while (start := low.find("<loc>", pos)) >= 0:
+        end = low.find("</loc>", start)
+        if end < 0:
+            break
+        nxt = low.find("<loc>", end)
+        block = low[end:nxt if nxt >= 0 else len(low)]
+        m = block.find("<lastmod>")
+        mod = xml[end + m + 9:end + m + 40].split("<", 1)[0].strip() if m >= 0 else ""
+        out.append((xml[start + 5:end].strip().replace("&amp;", "&"), mod))
+        pos = end + 6
+    return out
+
+
+async def _page(client: httpx.AsyncClient, url: str) -> str:
+    """A page's text, or '' (robots.txt closes it, or it didn't answer)."""
+    if not await fetchers.robots_allows(client, url):
+        return ""
+    try:
+        r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=TIMEOUT)
+    except httpx.HTTPError as e:
+        log.info("brands: %s: %s", url, type(e).__name__)
+        return ""
+    return r.text[:MAX_HTML] if r.status_code == 200 else ""
+
+
+async def product_pages(client: httpx.AsyncClient, domain: str) -> list[str]:
+    """The shop's product pages from its sitemap(s), newest first, one language of each."""
+    base = f"https://{domain}"
+    robots = await _page(client, f"{base}/robots.txt")
+    todo = [urljoin(base + "/", s) for s in re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots)][:5] \
+        or [f"{base}/sitemap.xml"]
+    seen_maps, found, named = set(), [], False
+    while todo and len(seen_maps) < LD_SITEMAPS:
+        sm = todo.pop(0)
+        if sm in seen_maps:
+            continue
+        seen_maps.add(sm)
+        xml = await _page(client, sm)
+        if "<sitemapindex" in xml[:2000].lower():
+            kids = [u for u, _ in _locs(xml)]
+            products = [u for u in kids if "product" in u.lower()]
+            named = named or bool(products)
+            todo = [urljoin(sm, u) for u in products + todo + ([] if products else kids)]
+        else:
+            whole = "product" in sm.lower()
+            found += [(u, mod) for u, mod in _locs(xml) if whole or _PRODUCT_PATH.search(urlparse(u).path)]
+    keep, seen = [], set()
+    for u, mod in sorted(found, key=lambda x: x[1], reverse=True):
+        p = urlparse(u)
+        if (p.hostname or "").removeprefix("www.") != domain.removeprefix("www."):
+            continue
+        key = _LANG.sub("", p.path).rstrip("/").rsplit("/", 1)[-1].lower()
+        if key and key not in seen:
+            seen.add(key)
+            keep.append(u)
+    return keep
+
+
+async def read_ld_shop(client: httpx.AsyncClient, domain: str, known: bool = False) -> list[dict]:
+    """Every product page of the sitemap (LD_PAGES at most) read for its schema.org data. NotABrand when the first
+    LD_PROBE pages carry none (or there's no sitemap); for a shop we `known`ly read before, that's only [] (it
+    didn't answer this time)."""
+    urls = (await product_pages(client, domain))[:LD_PAGES]
+    if not urls and known:
+        return []
+    if not urls:
+        raise NotABrand("مش Shopify ولا WooCommerce ومفيش sitemap فيه صفحات منتجات")
+    now, rows, state = time.time(), [], {"read": 0, "data": 0}
+    sem = asyncio.Semaphore(LD_AT_ONCE)
+
+    async def one(u: str):
+        async with sem:
+            if state["read"] >= LD_PROBE and not state["data"]:
+                return
+            html = await _page(client, u)
+            await asyncio.sleep(LD_PAUSE)
+        state["read"] += 1
+        nodes = await asyncio.to_thread(ld_products, html) if html else []
+        if nodes:
+            state["data"] += 1
+            row = ld_row(nodes[0], u, domain, now)
+            if row:
+                rows.append(row)
+
+    await asyncio.gather(*(one(u) for u in urls))
+    if not state["data"] and known:
+        return []
+    if not state["data"]:
+        raise NotABrand("صفحات منتجاته مفيهاش بيانات منتج (schema.org) نقرا منها السعر")
+    makers = [r.pop("_brand") for r in rows]
+    named = [m for m in makers if m]
+    if len(set(named)) >= MARKET_BRANDS and max(named.count(m) for m in set(named)) < len(named) / 2:
+        raise NotABrand("بيبيع براندات كتير (متجر أو منصة، مش براند)")
+    return rows
 
 
 def _clothes(rows: list[dict]) -> list[dict]:
@@ -447,7 +697,9 @@ def _clothes(rows: list[dict]) -> list[dict]:
 
 async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None = None) -> dict:
     """Reads every brand (new ones checked first) or these, three shops at a time. Returns what happened per shop."""
-    rows = await asyncio.to_thread(db.brand_list, ("new", "active"))
+    rows = await asyncio.to_thread(db.brand_list, ("new", "active", "rejected"))
+    # a shop turned down only for its platform, before we could read other platforms, gets one more look
+    rows = [b for b in rows if b["status"] != "rejected" or (b["note"] or "").startswith(OLD_PLATFORM_NOTE)]
     if domains:
         rows = [b for b in rows if b["domain"] in domains]
     report: dict[str, str] = {}

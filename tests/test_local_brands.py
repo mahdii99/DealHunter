@@ -19,6 +19,7 @@ def _own_database(tmp_path, monkeypatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("SESSION_SECRET", "test-secret")
     monkeypatch.setattr(brands, "PAUSE", 0)
+    monkeypatch.setattr(brands, "LD_PAUSE", 0)
     admin._tries.clear()
     main._BRANDS_PAGE.clear()
     main._sent.clear()
@@ -302,3 +303,112 @@ def test_a_search_keeps_local_brands_in_the_budget():
                                                "old_price": None, "image": "", "sizes": "|L|", "all_sizes": "|L|",
                                                "seen_at": now} for p in (800, 2500)], now - 1)
     assert [p.price for p in brands.search_offers(["hoodie"], "هودي تحت 1000", 1000)] == [800]
+
+
+def _ld_page(node) -> str:
+    return ('<html><head><script type="application/ld+json">' + json.dumps({"@context": "https://schema.org", **node})
+            + "</script></head><body>x</body></html>")
+
+
+def _ld_shop(pages: dict[str, str], robots: str = "User-agent: *\nDisallow: /cart\nSitemap: /sitemap.xml"):
+    """A shop on another platform: robots.txt, sitemap files and product pages (anything else 404)."""
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req.url.path)
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text=robots)
+        if req.url.path in pages:
+            return httpx.Response(200, text=pages[req.url.path])
+        return httpx.Response(404, text="no")
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler)), seen
+
+
+def _sizes_group(name, sizes, price=650, url=""):
+    return {"@type": "ProductGroup", "name": name, "category": "Men", "image": ["https://ld.example.com/a.webp"],
+            "hasVariant": [{"@type": "Product", "name": f"{name} – Navy – {s}", "size": s,
+                            "offers": {"@type": "Offer", "price": price, "priceCurrency": "EGP", "url": url,
+                                       "availability": f"https://schema.org/{'InStock' if ok else 'OutOfStock'}"}}
+                           for s, ok in sizes]}
+
+
+def _index(*maps):
+    return "<sitemapindex>" + "".join(f"<sitemap><loc>https://ld.example.com{m}</loc></sitemap>" for m in maps) + "</sitemapindex>"
+
+
+def _urlset(*paths):
+    return "<urlset>" + "".join(f"<url><loc>https://ld.example.com{p}</loc><lastmod>2026-12-0{i + 1}</lastmod></url>"
+                                for i, p in enumerate(paths)) + "</urlset>"
+
+
+def test_a_shop_on_another_platform_is_read_from_its_sitemap_and_product_pages_data():
+    client, seen = _ld_shop({
+        "/sitemap.xml": _index("/sitemap-pages.xml", "/sitemap-products.xml"),
+        "/sitemap-products.xml": _urlset("/en/products/ringer-tee", "/ar/products/ringer-tee", "/p/linen-dress",
+                                         "/p/sold-out-hoodie", "/p/no-data"),
+        "/ar/products/ringer-tee": _ld_page(_sizes_group("Ringer Tee", [("S", False), ("M", True), ("XL", True)],
+                                                         url="https://ld.example.com/ar/products/ringer-tee?size=M")),
+        "/p/linen-dress": _ld_page({"@graph": [{"@type": "BreadcrumbList"}, {
+            "@type": "Product", "name": "Linen Maxi Dress", "image": {"url": "https://ld.example.com/d.jpg"},
+            "offers": [{"@type": "Offer", "price": "1,200.00", "priceCurrency": "EGP",
+                        "availability": "http://schema.org/InStock",
+                        "priceSpecification": {"priceType": "https://schema.org/StrikethroughPrice", "price": 1500}}]}]}),
+        "/p/sold-out-hoodie": _ld_page({"@type": "Product", "name": "Zip Hoodie", "offers": {
+            "@type": "Offer", "price": 900, "priceCurrency": "EGP", "availability": "https://schema.org/OutOfStock"}}),
+        "/p/no-data": "<html>no data</html>",
+    })
+    brands.submit("ld.example.com")
+    assert asyncio.run(brands.run(client=client)) == {"ld.example.com": "2 products"}
+    assert db.brand_list()[0]["platform"] == "jsonld"
+    rows = {r["title"]: r for r in db.brand_products_find(brands.shown_since())}
+    tee, dress = rows["Ringer Tee"], rows["Linen Maxi Dress"]
+    # each size with its own stock on the page: the sold-out S isn't for sale
+    assert (tee["price"], tee["sizes"], tee["all_sizes"], tee["kind"], tee["gender"]) == (650.0, "|M|XL|", "|S|M|XL|", "tshirt", "men")
+    # no size named with its stock: none promised; the crossed-out price comes from the page's data
+    assert (dress["price"], dress["old_price"], dress["sizes"], dress["kind"]) == (1200.0, 1500.0, "", "dress")
+    assert "/en/products/ringer-tee" not in seen and "/sitemap-pages.xml" not in seen  # one language, product maps only
+    asyncio.run(brands.run(client=client))  # the next read goes straight to the sitemap
+    assert seen.count("/meta.json") == 1
+
+
+@pytest.mark.parametrize("pages, robots, why", [
+    ({"/sitemap.xml": _urlset(*[f"/products/p{i}" for i in range(5)]),
+      **{f"/products/p{i}": _ld_page({"@type": "Product", "name": f"Tee {i}", "brand": {"name": f"Maker {i}"},
+                                       "offers": {"price": 300, "priceCurrency": "EGP",
+                                                  "availability": "https://schema.org/InStock"}}) for i in range(5)}},
+     None, "براندات كتير"),
+    ({"/sitemap.xml": _urlset("/products/a"), "/products/a": _ld_page(_sizes_group("Tee", [("M", True)]) | {
+        "hasVariant": [{"name": "Tee - M", "offers": {"price": 20, "priceCurrency": "USD",
+                                                     "availability": "https://schema.org/InStock"}}]})},
+     None, "مش متجر مصري"),
+    ({"/sitemap.xml": _urlset("/products/a"), "/products/a": _ld_page(_sizes_group("Tee", [("M", True)]))},
+     "User-agent: *\nDisallow: /products/\nSitemap: /sitemap.xml", "مفيهاش بيانات"),
+    ({"/about": "x"}, None, "مفيش sitemap"),
+])
+def test_a_marketplace_another_currency_or_closed_pages_are_turned_down(pages, robots, why):
+    client, seen = _ld_shop(pages, **({"robots": robots} if robots else {}))
+    brands.submit("ld.example.com")
+    report = asyncio.run(brands.run(client=client))
+    assert report["ld.example.com"].startswith("rejected") and why in report["ld.example.com"]
+    if robots:
+        assert "/products/a" not in seen  # never asked
+
+
+def test_a_sitemap_shop_that_doesnt_answer_once_keeps_its_place():
+    client, _ = _ld_shop({"/sitemap.xml": _urlset("/products/a"),
+                          "/products/a": _ld_page(_sizes_group("Tee", [("M", True)]))})
+    brands.submit("ld.example.com")
+    asyncio.run(brands.run(client=client))
+    down, _ = _ld_shop({})
+    assert asyncio.run(brands.run(client=down)) == {"ld.example.com": "no answer"}
+    assert db.brand_list()[0]["status"] == "active"
+
+
+def test_shops_turned_down_only_for_their_platform_get_one_more_look():
+    client, _ = _ld_shop({"/sitemap.xml": _urlset("/products/a"),
+                          "/products/a": _ld_page(_sizes_group("Tee", [("M", True)]))})
+    for d, note in (("ld.example.com", brands.OLD_PLATFORM_NOTE + " بيانات منتجات عامة نقراها)"),
+                    ("other.example.com", "أغلب منتجاته مش لبس")):
+        brands.submit(d)
+        db.brand_set(d, status="rejected", note=note)
+    assert asyncio.run(brands.run(client=client)) == {"ld.example.com": "1 products"}
