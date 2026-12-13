@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -198,7 +198,7 @@ async def sitemap(request: Request):
     """The site's pages, and every product page with an offer checked recently (app/pages.py)."""
     from time import gmtime, strftime
     site = _site(request)
-    urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/coupons", "/p", "/about", "/contact",
+    urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact",
                                                                      "/privacy", "/terms"))
     listed = await _db(pages.listed, default=[]) or []
     for p in listed:
@@ -1084,7 +1084,7 @@ class Report(BaseModel):
 
 # Reports and feedback messages per visitor per day: enough for any real shopper, and stops one script from filling
 # the database. Kept in memory (a restart forgets it, which is fine for this).
-SPAM_LIMITS = {"steer": 100, "report": 60, "feedback": 20, "event": 600, "admin": 600}
+SPAM_LIMITS = {"steer": 100, "report": 60, "feedback": 20, "event": 600, "admin": 600, "brand": 10}
 _sent: dict[tuple[str, str, str], int] = {}
 
 
@@ -2469,6 +2469,199 @@ async def coupons_page(request: Request):
                     headers={"Cache-Control": "public, max-age=600"})
 
 
+class BrandIn(BaseModel):
+    link: str = Field(min_length=3, max_length=300)   # the brand's own shop, or its Instagram account
+    name: str = Field("", max_length=80)
+
+
+@app.post("/api/brands/submit")
+def brand_submit(b: BrandIn, request: Request):
+    """"ضيف البراند بتاعك": a shop is read and checked by the next run (Egyptian, clothes, readable); an Instagram
+    account goes on the page once the owner okays it in /admin."""
+    if _too_many("brand", client_id(request)):
+        raise HTTPException(429, "too many today")
+    got = brands.submit(b.link, b.name)
+    if not got["ok"]:
+        raise HTTPException(400, got["why"])
+    log.info("BRAND %s: %s (%s)", got["kind"], b.link[:80], "new" if got["new"] else "known")
+    return got
+
+
+class BrandAdmin(BaseModel):
+    link: str = Field(min_length=3, max_length=300)
+    name: str = Field("", max_length=80)
+
+
+@app.get("/api/admin/brands")
+def admin_brands(request: Request):
+    _need_admin(request)
+    return JSONResponse({"brands": db.brand_list()}, headers=NO_INDEX)
+
+
+@app.post("/api/admin/brands")
+def admin_add_brand(b: BrandAdmin, request: Request):
+    """The owner adds a brand: its shop (read by the next run) or its Instagram (on the page at once)."""
+    _need_admin(request)
+    got = brands.submit(b.link, b.name, source="owner")
+    if not got["ok"]:
+        raise HTTPException(400, got["why"])
+    _BRANDS_PAGE.clear()
+    return got
+
+
+@app.post("/api/admin/brands/{domain}/{action}")
+def admin_brand_action(domain: str, action: str, request: Request):
+    """ok: an Instagram brand goes on the page; hide: off the page (a shop isn't read again); delete."""
+    _need_admin(request)
+    if action == "delete":
+        found = db.brand_delete(domain)
+    elif action in ("ok", "hide"):
+        found = any(b["domain"] == domain for b in db.brand_list())
+        db.brand_set(domain, status="active" if action == "ok" else "rejected",
+                     **({} if action == "ok" else {"note": "شاله صاحب الموقع"}))
+        if action == "ok" and not domain.startswith("ig:"):  # a shop turned down earlier: read again next run
+            db.brand_set(domain, status="new", note="")
+        if action == "hide":
+            db.brand_delete_products(domain)
+    else:
+        raise HTTPException(404)
+    if not found:
+        raise HTTPException(404)
+    _BRANDS_PAGE.clear()
+    return {"ok": True}
+
+
+_BRANDS_PAGE: dict = {}
+BRANDS_PAGE_SECONDS = 600  # the products change twice a day: one page per filter is kept this long
+BRANDS_PER_PAGE = 60
+
+
+@app.get("/brands")
+async def brands_page(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
+                      brand: str = "", sort: str = "new", page: int = 1):
+    """Egyptian local clothing brands in one place: every product with its price and sizes for sale, read from the
+    brand's own shop (app/brands.py). Filters are a plain form (works with no script, and search engines read it)."""
+    q = " ".join(q.split())[:60]
+    kind = kind if kind in brands.KIND_NAMES else ""
+    g = g if g in brands.GENDER_NAMES else ""
+    size = brands.size_name(size)[:12] if size else ""
+    top = float(max) if re.fullmatch(r"\d{2,6}", max or "") else None
+    brand = brand if re.fullmatch(r"(ig:)?[a-z0-9._-]{1,80}", brand or "") else ""
+    sort = sort if sort in ("new", "cheap", "dear") else "new"
+    page = min(max_(1, page), 50)
+    site = _site(request)
+    key = (q, kind, g, size, top, brand, sort, page, site)
+    hit = _BRANDS_PAGE.get(key)
+    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS:
+        return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+    words = tuple(w.lower() for w in re.findall(r"[\w-]{2,}", q))[:5]
+    since = brands.shown_since()
+
+    def load():
+        rows = db.brand_products_find(since, words, kind, g, size, top, brand, BRANDS_PER_PAGE * page + 1, sort)
+        facets = _BRANDS_PAGE.get("facets")
+        if not facets or time.time() - facets[0] > BRANDS_PAGE_SECONDS:
+            facets = (time.time(), db.brand_facets(since), db.brand_list(("active",)))
+            _BRANDS_PAGE["facets"] = facets
+        return rows, facets[1], facets[2]
+    rows, facets, listed = await _db(load, default=([], {"shops": {}, "kinds": {}, "sizes": {}}, [])) or \
+        ([], {"shops": {}, "kinds": {}, "sizes": {}}, [])
+    html = await asyncio.to_thread(_brands_html, rows, facets, listed, site,
+                                   dict(q=q, kind=kind, g=g, size=size, max=max if top else "", brand=brand, sort=sort),
+                                   page)
+    if len(_BRANDS_PAGE) > 400:
+        _BRANDS_PAGE.clear()
+    _BRANDS_PAGE[key] = (time.time(), html)
+    return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+
+
+max_ = max  # (the /brands page's "max" price filter shadows max() inside it)
+
+BRAND_SIZES_MIN = 15  # a size goes in the size filter once this many products have it for sale
+
+
+def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int) -> str:
+    from html import escape as e
+    from urllib.parse import urlencode
+    shops = {b["domain"]: b for b in listed if b["platform"] != "instagram"}
+    insta = [b for b in listed if b["platform"] == "instagram"]
+    more = len(rows) > BRANDS_PER_PAGE * page
+    rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
+    now = time.time()
+    cards = []
+    for r in rows:
+        b = shops.get(r["domain"]) or {}
+        name = b.get("name") or r["domain"]
+        sizes = sorted([x for x in r["sizes"].strip("|").split("|") if x], key=brands.size_key)
+        sz = (f'<span class="sz">المقاسات المتاحة: <b dir="ltr">{e(" · ".join(sizes[:10]))}</b></span>' if sizes else
+              f'<span class="sz">بييجي مقاسات <b dir="ltr">{e(" · ".join(sorted([x for x in r["all_sizes"].strip("|").split("|") if x], key=brands.size_key)[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
+              if r["all_sizes"] else "")
+        strike = (f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
+        hours = max_(1, round((now - r["seen_at"]) / 3600))
+        cards.append(
+            f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
+            f'<span class="pic">{_pic(r.get("image"), "", "👕")}</span>'
+            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{_money(r["price"])}</span>{strike}'
+            f'{sz}<span class="chk">السعر والمقاسات من موقع البراند من {hours} ساعة</span>'
+            f'<span class="st">{e(name)}</span></a></div>')
+
+    def opts(pairs, chosen):
+        return "".join(f'<option value="{e(v)}"{" selected" if v == chosen else ""}>{e(t)}</option>' for v, t in pairs)
+    kinds = [(k, f"{brands.KIND_NAMES[k]} ({n})") for k, n in sorted(facets.get("kinds", {}).items(),
+                                                                      key=lambda x: -x[1]) if k in brands.KIND_NAMES]
+    sizes = sorted([s for s, n in facets.get("sizes", {}).items() if n >= BRAND_SIZES_MIN
+                    and re.fullmatch(r"\d?X{0,3}[SML]|\d{2}|ONE SIZE", s)], key=brands.size_key)
+    shop_opts = sorted(((d, f"{shops[d]['name']} ({n})") for d, n in facets.get("shops", {}).items() if d in shops),
+                       key=lambda x: x[1].lower())
+    form = (f'<form class="bf" method="get" action="/brands">'
+            f'<div class="search"><input name="q" value="{e(f["q"])}" placeholder="هودي أوفر سايز، فستان كتان، جينز..." '
+            f'aria-label="دوّر في منتجات البراندات"></div><div class="sel">'
+            f'<select name="kind" aria-label="النوع"><option value="">كل الأنواع</option>{opts(kinds, f["kind"])}</select>'
+            f'<select name="g" aria-label="لمين"><option value="">الكل</option>'
+            f'{opts(list(brands.GENDER_NAMES.items()), f["g"])}</select>'
+            f'<select name="size" aria-label="المقاس"><option value="">أي مقاس</option>'
+            f'{opts([(s, s) for s in sizes], f["size"])}</select>'
+            f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="أقصى سعر" aria-label="أقصى سعر">'
+            f'<select name="brand" aria-label="البراند"><option value="">كل البراندات</option>{opts(shop_opts, f["brand"])}</select>'
+            f'<select name="sort" aria-label="الترتيب">{opts([("new", "الأحدث"), ("cheap", "الأرخص"), ("dear", "الأغلى")], f["sort"])}</select>'
+            f'<button class="go" type="submit">دوّر</button></div></form>')
+    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new")}
+    pager = (f'<a class="cta" href="/brands?{e(urlencode({**args, "page": page + 1}))}">المنتجات اللي بعدها ←</a>'
+             if more else "")
+    body = (f'<div class="grid">{"".join(cards)}</div>{pager}' if cards else
+            '<p class="empty">مفيش منتجات بالفلاتر دي دلوقتي. <a href="/brands">امسح الفلاتر</a>.</p>')
+    blist = "".join(f'<li><a href="/brands?brand={e(d)}"><span dir="auto">{e(b["name"])}</span>'
+                    f'<b>{facets.get("shops", {}).get(d, 0)} منتج</b></a></li>'
+                    for d, b in sorted(shops.items(), key=lambda x: -facets.get("shops", {}).get(x[0], 0))
+                    if facets.get("shops", {}).get(d))
+    ilist = "".join(f'<li><a href="https://www.instagram.com/{e(b["instagram"])}/" target="_blank" rel="noopener nofollow">'
+                    f'<span dir="auto">{e(b["name"])}</span><b dir="ltr">@{e(b["instagram"])}</b></a></li>' for b in insta)
+    lists = ((f'<h2>البراندات ({len([1 for d in shops if facets.get("shops", {}).get(d)])})</h2><ul class="plist">{blist}</ul>' if blist else "") +
+             (f'<h2>براندات بتبيع على انستجرام</h2><p class="lead">الأسعار عندهم في الرسايل غالباً، فبنحط لينك الأكونت بس '
+              f'من غير سعر.</p><ul class="plist">{ilist}</ul>' if ilist else ""))
+    add = ('<h2>عندك براند أو تعرف براند مصري؟</h2><form class="bf" id="addBrand"><div class="sel">'
+           '<input name="link" required maxlength="300" dir="ltr" placeholder="لينك الموقع أو الانستجرام" aria-label="لينك البراند">'
+           '<input name="name" maxlength="80" placeholder="اسم البراند" aria-label="اسم البراند">'
+           '<button class="go" type="submit">ضيفه</button></div><p class="when" id="addMsg"></p></form>'
+           '<script>document.getElementById("addBrand").addEventListener("submit",async function(ev){ev.preventDefault();'
+           'var m=document.getElementById("addMsg"),b=Object.fromEntries(new FormData(this));m.textContent="...";'
+           'var r=await fetch("/api/brands/submit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}).catch(function(){return null});'
+           'if(r&&r.ok){var d=await r.json();this.reset();m.textContent=d.kind=="instagram"?"شكراً! هنراجع الأكونت ونضيفه قريب.":'
+           '"شكراً! هنقرا الموقع في المراجعة الجاية (مرتين في اليوم)، ولو بيبيع لبس في مصر هيظهر هنا.";}'
+           'else{var w=r?(await r.json().catch(function(){return {}})).detail:"";m.textContent=typeof w=="string"&&w?w:"متبعتش، جرّب تاني";}});</script>')
+    style = ('<style>.bf{display:flex;flex-direction:column;gap:6px;margin:6px 0 12px}.bf .sel{display:flex;flex-wrap:wrap;gap:6px}'
+             '.bf select,.bf .sel input{height:40px;border:1px solid var(--border);border-radius:10px;background:var(--card);'
+             'color:var(--text);font:inherit;font-size:14px;padding:0 10px;min-width:0;flex:1 1 130px}.bf .go{border:0;cursor:pointer;'
+             'font:inherit;font-weight:600;flex:0 0 90px}.sz{font-size:12.5px;color:var(--muted)}.sz b{color:var(--text)}</style>')
+    title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | ScoutMM"
+    return (_shell("brands", site, style).replace("{TITLE}", title)
+            .replace("{DESC}", "كل منتجات البراندات المصرية المحلية (هوديز، فساتين، جينز، تيشيرتات...) بأسعارها والمقاسات "
+                               "المتاحة من موقع كل براند، وفلتر بالنوع والمقاس والسعر.")
+            .replace("{H1}", "براندات لبس مصرية في مكان واحد")
+            .replace("{LEAD}", "كل منتجات اللوكال براندز بالسعر والمقاسات المتاحة، من موقع كل براند نفسه.")
+            .replace("{BODY}", form + body + lists + add))
+
+
 @app.get("/api/deals")
 async def deals_api():
     got = await _db(deals.current, default={"checked_at": None, "deals": []})
@@ -3163,8 +3356,8 @@ def _coupons_html(rows: list[dict], site: str) -> str:
 def _shell(page: str, site: str, head: str = "") -> str:
     # the price index is a tab too: every page of the site links it, so search engines find and index it
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
-                   for k, t in (("deals", "🔥 العروض"), ("p", "📱 الأسعار"), ("prices", "📊 مؤشر الأسعار"),
-                                ("coupons", "🏷️ أكواد الخصم")))
+                   for k, t in (("deals", "🔥 العروض"), ("brands", "👕 براندات مصرية"), ("p", "📱 الأسعار"),
+                                ("prices", "📊 مؤشر الأسعار"), ("coupons", "🏷️ أكواد الخصم")))
     return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
             .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", _aff_note()).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
