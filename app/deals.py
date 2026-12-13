@@ -226,11 +226,9 @@ async def build() -> dict:
     # the candidates in the page's order (every category in turn, phones first): ordered by % alone, the 800 checks
     # went to fashion and beauty and not one phone was checked (live 2026-11-28 night: 0 phones, 86 fashion)
     listed: set[str] = set()
-    every = shopper_order(await asyncio.to_thread(candidates, None, listed))  # the database: off the event loop
-    # the drops we saw ourselves are checked first, shoes and cosmetics first among them: the real deals section must
-    # not lose them to the CHECK cap
-    every = ([d for d in every if d.get("sure") and focus(d)] + [d for d in every if d.get("sure") and not focus(d)]
-             + [d for d in every if not d.get("sure")])
+    # the database and every title read: in a worker thread, never on the event loop (seconds of CPU on the free
+    # server: the health check fails while the loop is held, see pages.build)
+    every = await asyncio.to_thread(_ordered_candidates, listed)
     found = every[:CHECK]
     # no picture given: the product page opened for the check gives its own (a list page's can be broken or old)
     picks = [Product(store=d["store"], title=d["title"], price=d["price"], url=d["url"], image=None,
@@ -238,32 +236,7 @@ async def build() -> dict:
     by_url = {d["url"]: d for d in found}
     async with _BUSY:
         shown, unchecked, gone = await _open(picks)
-        deals = []
-        for p in shown:
-            d = by_url[p.url]
-            if p.price > d["price"] + 1:  # dearer than when we listed it: not a deal any more
-                continue
-            # the crossed-out price is the store's own (what its page shows next to today's price), never our
-            # history's: amazon.eg showed 25,011 for a TV we listed "was 25,894" (live 2026-12-02). A drop the
-            # store shows no "before" price for has no crossed-out price: the card says our lowest in 30 days
-            store_was = p.old_price if p.old_price and p.old_price > p.price else None
-            if d["kind"] == "store" and not store_was:  # its page no longer shows the discount
-                continue
-            was = store_was or d["was"]
-            if was <= p.price:
-                continue
-            about = _attrs(d)
-            key = pages.product_key(about, d["title"], pages.section(d["category"], about) or d["category"])
-            deals.append({"pkey": key[0] if key else None, "title": tidy_title(p.title), "store": p.store, "url": p.url,
-                          "image": _secure(p.image) or _secure(d["image"]), "price": p.price, "was": was,
-                          "was_from": "store" if store_was else "ours",
-                          "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
-                          "checked_at": p.checked_at, "hist": d.get("hist") or [],
-                          "real": d["kind"] == "drop" or bool(d.get("real")),
-                          "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
-        before = await asyncio.to_thread(_saved)
-        carried = _carried(before, deals, unchecked, {d["url"] for d in every[CHECK:]}, {p.url for p in picks}, listed)
-        deals = shopper_order(one_per_product(deals + carried))
+        deals, carried, before = await asyncio.to_thread(_confirmed, shown, by_url, every, picks, unchecked, listed)
         payload = {"checked_at": time.time(), "deals": deals, "candidates": len(found), "sold_out": gone,
                    "unchecked": len(unchecked), "carried": len(carried),
                    "by_store": _by_store(found, deals, unchecked)}
@@ -278,6 +251,47 @@ async def build() -> dict:
         log.warning("deals: page codes not saved: %s", type(e).__name__)
     log.info("deals: %d of %d candidates checked on their page (%d sold out)", len(deals), len(found), gone)
     return payload
+
+
+def _ordered_candidates(listed: set[str]) -> list[dict]:
+    """The candidates in the page's order, the drops we saw ourselves first (shoes and cosmetics first among them):
+    the real deals section must not lose them to the CHECK cap."""
+    every = shopper_order(candidates(None, listed))
+    return ([d for d in every if d.get("sure") and focus(d)] + [d for d in every if d.get("sure") and not focus(d)]
+            + [d for d in every if not d.get("sure")])
+
+
+def _confirmed(shown: list[Product], by_url: dict, every: list[dict], picks: list[Product], unchecked: list[dict],
+               listed: set[str]) -> tuple[list[dict], list[dict], dict]:
+    """The new list from the pages just opened, with the shown list's deals this run said nothing new about:
+    (deals, carried, the saved list before). CPU and database work: run in a worker thread."""
+    deals = []
+    for p in shown:
+        d = by_url[p.url]
+        if p.price > d["price"] + 1:  # dearer than when we listed it: not a deal any more
+            continue
+        # the crossed-out price is the store's own (what its page shows next to today's price), never our
+        # history's: amazon.eg showed 25,011 for a TV we listed "was 25,894" (live 2026-12-02). A drop the
+        # store shows no "before" price for has no crossed-out price: the card says our lowest in 30 days
+        store_was = p.old_price if p.old_price and p.old_price > p.price else None
+        if d["kind"] == "store" and not store_was:  # its page no longer shows the discount
+            continue
+        was = store_was or d["was"]
+        if was <= p.price:
+            continue
+        about = _attrs(d)
+        key = pages.product_key(about, d["title"], pages.section(d["category"], about) or d["category"])
+        deals.append({"pkey": key[0] if key else None, "title": tidy_title(p.title), "store": p.store, "url": p.url,
+                      "image": _secure(p.image) or _secure(d["image"]), "price": p.price, "was": was,
+                      "was_from": "store" if store_was else "ours",
+                      "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
+                      "checked_at": p.checked_at, "hist": d.get("hist") or [],
+                      "real": d["kind"] == "drop" or bool(d.get("real")),
+                      "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
+    before = _saved()
+    carried = _carried(before, deals, unchecked, {d["url"] for d in every[CHECK:]}, {p.url for p in picks}, listed)
+    deals = shopper_order(one_per_product(deals + carried))
+    return deals, carried, before
 
 
 def _carried(before: dict, new: list[dict], unchecked: list[dict], not_opened: set[str], opened: set[str],
@@ -375,7 +389,7 @@ async def refresh(force: bool = False) -> dict:
         if not got:  # nothing confirmed (stores down, the check failed): the list stays as it was
             log.warning("deals refresh: no page confirmed, the list stays")
             return out | {"deals": len(rows), "saved": False}
-        await asyncio.to_thread(_save, {**saved, "checked_at": now, "deals": shopper_order(keep), "refreshed": True})
+        await asyncio.to_thread(lambda: _save({**saved, "checked_at": now, "deals": shopper_order(keep), "refreshed": True}))
         log.info("deals refresh: %d confirmed, %d kept unanswered, %d dropped", len(got), out["unanswered"], out["dropped"])
         return out | {"deals": len(keep), "saved": True}
 

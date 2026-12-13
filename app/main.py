@@ -1460,14 +1460,36 @@ async def _clock_round() -> str | None:
         return None
     job, t = due[0], time.monotonic()
     _CLOCK.update(last_job=job, last_at=time.time())
+    # its start and end are saved: a job that dies with the server (killed while it ran) is known after the restart
+    await _db(db.add_event, "job", "clock", action=CLOCK_MARK + job, detail="start")
     try:
         await _CLOCK_JOBS[job]()
-        log.info("clock: %s done in %.0f s", job, time.monotonic() - t)
+        log.info("clock: %s done in %.0f s %s", job, time.monotonic() - t, server_state())
         _CLOCK["last_error"] = None
+        await _db(db.add_event, "job", "clock", action=CLOCK_MARK + job, detail="ok")
     except Exception as e:
         log.exception("clock: %s failed", job)
         _CLOCK["last_error"] = f"{job}: {type(e).__name__}: {e}"[:300]
+        await _db(db.add_event, "job", "clock", action=CLOCK_MARK + job, detail="failed")
     return job
+
+
+CLOCK_MARK = "clock-"  # the clock's own marks in the events table (GitHub's are the endpoints' names)
+
+
+def died_with_server(beats: dict, now: float | None = None) -> dict[str, float]:
+    """The clock's jobs that started and never ended, recently: the server stopped while they ran (live 2026-12-12/13:
+    the price pages job froze the server, Render killed it, and the restarted clock ran the same overdue job again 3
+    minutes later, about once an hour all night). {job: when it started}: such a job waits CLOCK_RUNNING_HOURS from
+    that start, like a job still running, so one bad job can't keep the site down."""
+    now = now or time.time()
+    out = {}
+    for job in _CLOCK_JOBS:
+        b = beats.get(CLOCK_MARK + job) or {}
+        start = b.get("start")
+        if start and now - start < CLOCK_RUNNING_HOURS * 3600 and start > max(b.get("ok") or 0, b.get("failed") or 0):
+            out[job] = start
+    return out
 
 
 async def _keep_awake(client: httpx.AsyncClient) -> None:
@@ -1484,6 +1506,10 @@ async def _keep_awake(client: httpx.AsyncClient) -> None:
 async def _clock() -> None:
     _CLOCK["on"] = True
     await asyncio.sleep(CLOCK_FIRST)
+    for job, start in (died_with_server(await _db(db.job_beats, default={}) or {})).items():
+        _JOB_STARTED[job] = max(_JOB_STARTED.get(job, 0), start)
+        log.warning("clock: %s was running when the server stopped: tried again %d h after that start", job,
+                    CLOCK_RUNNING_HOURS)
     async with httpx.AsyncClient() as client:
         while True:
             await _keep_awake(client)

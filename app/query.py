@@ -510,10 +510,17 @@ def _word_pattern(word: str) -> re.Pattern:
 def kinds_in(text: str) -> set[str]:
     """The kinds of products a text names (by KIND_WORDS). A word inside a longer one another kind names doesn't
     count: "conditioner" in "air conditioner" isn't hair conditioner, "iron" in "hair iron" isn't a clothes iron."""
+    return set(_kinds_in(text or ""))
+
+
+@lru_cache(maxsize=16384)
+def _kinds_in(text: str) -> frozenset[str]:
+    # every KIND_WORDS word tried on the title: the same titles are read again and again by the price pages, the
+    # deals and the searches (one run read each title several times, seconds of CPU on the free server)
     hits = [(k, _folded(w)) for k, words in KIND_WORDS.items() for w in words if _says(text, w)]
-    return {k for k, w in hits
-            if not any(k2 != k and len(w2) > len(w) and re.search(rf"(?<![a-z0-9])(?:ال)?{re.escape(w)}(?![a-z0-9])", w2)
-                       for k2, w2 in hits)}
+    return frozenset(k for k, w in hits
+                     if not any(k2 != k and len(w2) > len(w) and re.search(rf"(?<![a-z0-9])(?:ال)?{re.escape(w)}(?![a-z0-9])", w2)
+                                for k2, w2 in hits))
 
 
 def same_kind(title: str, wanted: set[str]) -> bool:

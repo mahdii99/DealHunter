@@ -146,10 +146,11 @@ def groups(rows: list[dict]) -> list[dict]:
         except ValueError:
             continue
         cat = section(r.get("category") or "", attrs)
-        if is_accessory(r.get("title") or ""):  # (a "USB C Docking" read as a laptop was the cheapest laptop page)
-            continue
         key = product_key(attrs, r.get("title") or "", cat) if cat is not None else None
         if not key:
+            continue
+        # (after the key: only products that would get a page are read word by word)
+        if is_accessory(r.get("title") or ""):  # (a "USB C Docking" read as a laptop was the cheapest laptop page)
             continue
         g = by.setdefault(key[0], {"slug": key[0], "names": Counter(), "category": Counter(), "rows": [],
                                    "brand": attrs.get("brand")})
@@ -227,7 +228,11 @@ async def build(limit: int = MAX_PAGES) -> dict:
     page showed a price just now."""
     mk = market.current().code
     rows = await asyncio.to_thread(db.catalog_since, mk, time.time() - LIST_HOURS * 3600)
-    todo = spread(groups(rows), limit)
+    # grouping thousands of titles is seconds of CPU on the free server: in a worker thread, never on the event loop
+    # (live 2026-12-12/13: groups() on the loop froze the server, Render's health check failed every 4 minutes and the
+    # instance was killed, then the clock ran the same overdue job again after the restart)
+    todo = await asyncio.to_thread(lambda: spread(groups(rows), limit))
+    del rows
     picks, owner = [], {}
     for g in todo:
         for r in g["rows"]:
