@@ -1787,7 +1787,7 @@ async def go(request: Request, u: str = Query(..., max_length=2000), rank: int |
     page that names where it leads, so nobody can use our address to send people to a site of their choosing."""
     if not u.startswith(("https://", "http://")):
         raise HTTPException(422, "not a web address")
-    known = await _db(db.known_product, u) or await _db(noon_index.known, u)
+    known = await _db(db.known_product, u) or await _db(noon_index.known, u) or await _db(db.brand_product_known, u)
     if not known:
         from html import escape as e
         host = e(urlparse(u).hostname or "")
@@ -2554,21 +2554,31 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     hit = _BRANDS_PAGE.get(key)
     if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS:
         return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
-    words = tuple(w.lower() for w in re.findall(r"[\w-]{2,}", q))[:5]
     since = brands.shown_since()
+    said: dict = {}
 
     def load():
-        rows = db.brand_products_find(since, words, kind, g, size, top, brand, BRANDS_PER_PAGE * page + 1, sort)
         facets = _BRANDS_PAGE.get("facets")
         if not facets or time.time() - facets[0] > BRANDS_PAGE_SECONDS:
             facets = (time.time(), db.brand_facets(since), db.brand_list(("active",)))
             _BRANDS_PAGE["facets"] = facets
+        # what was typed in the search box counts as filters too ("هودي حريمي XL mavin"), over a filter picked before
+        said.update(brands.read_search(q, {b["domain"]: b["name"] for b in facets[2] if b["platform"] != "instagram"}))
+        pick = dict(kind=said["kind"] or kind, gender=said["g"] or g, size=said["size"] or size, domain=said["brand"] or brand)
+        words = tuple(said["words"])
+        rows = db.brand_products_find(since, words, max_price=top, limit=BRANDS_PER_PAGE * page + 1, order=sort, **pick)
+        if not rows and words:  # a word no title has (often Arabic, "اسود"): the rest of the search still answers
+            said["loose"] = True
+            rows = db.brand_products_find(since, (), max_price=top, limit=BRANDS_PER_PAGE * page + 1, order=sort, **pick)
+        said.update(pick)
         return rows, facets[1], facets[2]
     rows, facets, listed = await _db(load, default=([], {"shops": {}, "kinds": {}, "sizes": {}}, [])) or \
         ([], {"shops": {}, "kinds": {}, "sizes": {}}, [])
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site,
-                                   dict(q=q, kind=kind, g=g, size=size, max=max if top else "", brand=brand, sort=sort),
-                                   page)
+                                   dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g),
+                                        size=said.get("size", size), max=max if top else "",
+                                        brand=said.get("domain", brand), sort=sort,
+                                        loose=" ".join(said.get("words") or []) if said.get("loose") else ""), page)
     if len(_BRANDS_PAGE) > 400:
         _BRANDS_PAGE.clear()
     _BRANDS_PAGE[key] = (time.time(), html)
@@ -2614,8 +2624,9 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     shop_opts = sorted(((d, f"{shops[d]['name']} ({n})") for d, n in facets.get("shops", {}).items() if d in shops),
                        key=lambda x: x[1].lower())
     form = (f'<form class="bf" id="bf" method="get" action="/brands">'
-            f'<div class="search"><input name="q" value="{e(f["q"])}" placeholder="هودي أوفر سايز، فستان كتان، جينز..." '
-            f'aria-label="دوّر في منتجات البراندات"></div><div class="sel">'
+            f'<div class="search sg"><input name="q" value="{e(f["q"])}" placeholder="اسم البراند، أو هودي حريمي XL..." '
+            f'aria-label="دوّر في منتجات البراندات" autocomplete="off" role="combobox" aria-autocomplete="list" '
+            f'aria-controls="sgl" aria-expanded="false"><ul id="sgl" role="listbox" hidden></ul></div><div class="sel">'
             f'<select name="kind" aria-label="النوع"><option value="">كل الأنواع</option>{opts(kinds, f["kind"])}</select>'
             f'<select name="g" aria-label="لمين"><option value="">الكل</option>'
             f'{opts(list(brands.GENDER_NAMES.items()), f["g"])}</select>'
@@ -2632,10 +2643,38 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'location.href="/brands"+(q.toString()?"?"+q:"")}'
              'f.addEventListener("submit",function(e){e.preventDefault();go()});'
              'f.querySelectorAll("select").forEach(function(s){s.addEventListener("change",go)})})()</script>')
-    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new")}
+    # suggestions while typing (no request to the server): the brands, kinds, sizes and genders the page has, by the
+    # first letters of any of their words. Picking one sets that filter (mahdy 2026-12-13)
+    tips = ([["brand", d, b["name"], f'{b["name"]} {d.split(".")[0]}'] for d, b in shops.items()
+             if facets.get("shops", {}).get(d)] +
+            [["kind", k, brands.KIND_NAMES[k], f'{brands.KIND_NAMES[k]} {brands.KIND_WORDS.get(k, "")}']
+             for k, _ in kinds] +
+            [["g", k, v, f"{v} {brands.GENDER_WORDS.get(k, '')}"] for k, v in brands.GENDER_NAMES.items()] +
+            [["size", z, f"مقاس {z}", z] for z in sizes])
+    form += ('<script>(function(){var T=' + json.dumps(tips, ensure_ascii=False).replace("</", "<\\/") + ','
+             'L={brand:"براند",kind:"نوع",g:"لمين",size:"مقاس"},f=document.getElementById("bf"),i=f.q,u=document.getElementById("sgl"),cur=-1;'
+             'function fd(x){return String(x).toLowerCase().replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي")}'
+             'function show(){var w=fd(i.value).trim().split(/\\s+/).pop()||"",h=[];cur=-1;'
+             'if(w.length>=2)T.forEach(function(t){var ws=fd(t[3]).split(/[\\s._-]+/);var s=ws.some(function(x){return x.indexOf(w)==0})?0:fd(t[3]).indexOf(w)>=0?1:2;if(s<2)h.push([s,t])});'
+             'h.sort(function(a,b){return a[0]-b[0]});h=h.slice(0,8);'
+             'u.innerHTML=h.map(function(x,n){var t=x[1];return "<li role=option data-n="+n+"><b>"+t[2].replace(/[<&]/g,"")+"</b><span>"+L[t[0]]+"</span></li>"}).join("");'
+             'u.hidden=!h.length;i.setAttribute("aria-expanded",String(!!h.length));u._h=h}'
+             'function pick(n){var t=u._h[n][1],ws=i.value.trim().split(/\\s+/);ws.pop();i.value=ws.join(" ");f[t[0]].value=t[1];'
+             'if(f[t[0]].value!=t[1]){var o=document.createElement("option");o.value=t[1];o.textContent=t[2];f[t[0]].appendChild(o);f[t[0]].value=t[1]}'
+             'f.requestSubmit()}'
+             'i.addEventListener("input",show);'
+             'i.addEventListener("keydown",function(e){var n=u.children.length;if(u.hidden||!n)return;'
+             'if(e.key=="ArrowDown"||e.key=="ArrowUp"){e.preventDefault();cur=(cur+(e.key=="ArrowDown"?1:n-1))%n;'
+             '[].forEach.call(u.children,function(c,k){c.setAttribute("aria-selected",String(k==cur))})}'
+             'else if(e.key=="Enter"&&cur>=0){e.preventDefault();pick(cur)}else if(e.key=="Escape")u.hidden=true});'
+             'u.addEventListener("mousedown",function(e){var li=e.target.closest("li");if(li){e.preventDefault();pick(+li.dataset.n)}});'
+             'i.addEventListener("blur",function(){setTimeout(function(){u.hidden=true},150)})})()</script>')
+    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new") and k != "loose"}
     pager = (f'<a class="cta" href="/brands?{e(urlencode({**args, "page": page + 1}))}">المنتجات اللي بعدها ←</a>'
              if more else "")
-    body = (f'<div class="grid">{"".join(cards)}</div>{pager}' if cards else
+    loose = (f'<p class="when">مالقيناش "{e(f["loose"])}" في أسماء المنتجات، فدي كل اللي يطابق باقي اختياراتك.</p>'
+             if f.get("loose") and cards else "")
+    body = (f'{loose}<div class="grid">{"".join(cards)}</div>{pager}' if cards else
             '<p class="empty">مفيش منتجات بالفلاتر دي دلوقتي. <a href="/brands">امسح الفلاتر</a>.</p>')
     blist = "".join(f'<li><a href="/brands?brand={e(d)}"><span dir="auto">{e(b["name"])}</span>'
                     f'<b>{facets.get("shops", {}).get(d, 0)} منتج</b></a></li>'
@@ -2659,7 +2698,11 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     style = ('<style>.bf{display:flex;flex-direction:column;gap:6px;margin:6px 0 12px}.bf .sel{display:flex;flex-wrap:wrap;gap:6px}'
              '.bf select,.bf .sel input{height:40px;border:1px solid var(--border);border-radius:10px;background:var(--card);'
              'color:var(--text);font:inherit;font-size:14px;padding:0 10px;min-width:0;flex:1 1 130px}.bf .go{border:0;cursor:pointer;'
-             'font:inherit;font-weight:600;flex:0 0 90px}.sz{font-size:12.5px;color:var(--muted)}.sz b{color:var(--text)}</style>')
+             'font:inherit;font-weight:600;flex:0 0 90px}.sz{font-size:12.5px;color:var(--muted)}.sz b{color:var(--text)}'
+             '.sg{position:relative}#sgl{position:absolute;top:100%;inset-inline:0;z-index:5;list-style:none;margin:4px 0 0;padding:4px;'
+             'background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12)}'
+             '#sgl li{display:flex;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer}'
+             '#sgl li span{font-size:12px;color:var(--muted)}#sgl li:hover,#sgl li[aria-selected=true]{background:var(--soft)}</style>')
     title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | ScoutMM"
     return (_shell("brands", site, style).replace("{TITLE}", title)
             .replace("{DESC}", "كل منتجات البراندات المصرية المحلية (هوديز، فساتين، جينز، تيشيرتات...) بأسعارها والمقاسات "

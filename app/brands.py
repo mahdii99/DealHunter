@@ -71,6 +71,77 @@ _SIZE_SAME = {"XXS": "2XS", "XXL": "2XL", "XXXL": "3XL", "XXXXL": "4XL", "X-SMAL
 SIZE_ORDER = ["2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "ONE SIZE"]
 
 
+# the words a shopper types for each kind, for the search box's suggestions (Arabic and English, singular)
+KIND_WORDS = {
+    "set": "طقم أطقم set co-ord", "pajamas": "بيجامة بيجامات pajama loungewear", "tracksuit": "ترينج ترنج tracksuit",
+    "hoodie": "هودي هوديز سويت شيرت hoodie sweatshirt zip-up", "jacket": "جاكيت جاكت بالطو بليزر jacket coat blazer puffer",
+    "sweater": "بلوفر تريكو كارديجان sweater pullover cardigan knit", "dress": "فستان فساتين قفطان dress",
+    "abaya": "عباية عبايات طرحة حجاب اسكارف شال abaya hijab scarf", "jeans": "جينز بنطلون جينز jeans denim",
+    "shorts": "شورت شورتات shorts", "skirt": "جيبة جيبات skirt", "pants": "بنطلون بناطيل ليجن pants trousers joggers",
+    "shirt": "قميص قمصان بلوزة shirt blouse", "tshirt": "تيشيرت تي شيرت توب بولو t-shirt tee top polo",
+    "underwear": "داخلي ملابس داخلية شراب underwear socks", "swim": "مايوه بوركيني swimwear bikini",
+    "shoes": "حذاء جزمة كوتشي صندل شبشب shoes sneakers boots", "bag": "شنطة شنط محفظة bag backpack wallet",
+    "accessory": "اكسسوار كاب حزام سلسلة انسيال accessories cap belt",
+}
+GENDER_WORDS = {"kids": "أطفال اطفال للاطفال ولادي بناتي kids",
+                "women": "حريمي بنات للبنات ستات للستات نسائي women ladies", "men": "رجالي رجاله للرجاله شباب men"}
+# sizes as shoppers type them in Arabic
+_AR_SIZES = [("اكس اكس اكس لارج", "3XL"), ("تري اكس لارج", "3XL"), ("اكس اكس لارج", "2XL"), ("تو اكس لارج", "2XL"),
+             ("اكس لارج", "XL"), ("اكس سمول", "XS"), ("لارج", "L"), ("ميديم", "M"), ("سمول", "S")]
+_SIZE_RX = re.compile(r"(?<![\w-])(xxxl|xxl|xxs|xs|xl|[2-5]xl|s|m|l)(?![\w-])", re.I)
+_SIZE_NUM = re.compile(r"(?:مقاس|size|سايز)\s*(\d{2})", re.I)
+_FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي"})
+_FILLER = {"عايز", "عاوز", "محتاج", "في", "من", "على", "مقاس", "سايز", "size", "لون", "بتاع", "بتاعة", "اللي", "the", "for",
+           "and", "with", "of"}
+
+
+def fold(text: str) -> str:
+    return " ".join((text or "").lower().translate(_FOLD).split())
+
+
+def read_search(text: str, shops: dict[str, str]) -> dict:
+    """What a shopper typed in the brands search box as filters: {"brand", "kind", "g", "size", "words"}, so
+    "هودي حريمي XL من Mavin" is the same as picking those filters ("words": what's left, matched in titles). `shops`:
+    {domain: name}."""
+    t = f" {fold(text)} "
+    got = {"brand": "", "kind": "", "g": "", "size": "", "words": []}
+    for d, name in sorted(shops.items(), key=lambda x: -len(x[1] or "")):  # longest names first ("ankh egypt")
+        for say in {fold(name), d.split(".")[0]}:
+            if len(say) >= 3 and re.search(rf"(?<![\w]){re.escape(say)}(?![\w])", t):
+                got["brand"], t = d, t.replace(say, " ")
+                break
+        if got["brand"]:
+            break
+    for ar, size in _AR_SIZES:
+        if f" {ar} " in t:
+            got["size"], t = size, t.replace(ar, " ")
+            break
+    if not got["size"] and (m := _SIZE_NUM.search(t) or _SIZE_RX.search(t)):
+        got["size"], t = size_name(m.group(1)), t[:m.start()] + " " + t[m.end():]
+    for g, words in GENDER_WORDS.items():
+        for w in words.split():
+            if re.search(rf"(?<![\w]){re.escape(fold(w))}(?![\w])", t):
+                got["g"], t = g, re.sub(rf"(?<![\w]){re.escape(fold(w))}(?![\w])", " ", t)
+                break
+        if got["g"]:
+            break
+    for k, rx in _KIND_RX:
+        if m := rx.search(t):
+            got["kind"], t = k, t[:m.start()] + " " + t[m.end():]
+            break
+    words = [w for w in re.findall(r"[\w-]{2,}", t) if w not in _FILLER]
+    if not got["brand"]:  # the first letters of one brand's name ("mavin" for MavinWear, "ankh" for ANKHEGY)
+        compact = {d: {re.sub(r"[\s._-]", "", fold(n)), re.sub(r"[._-]", "", d.split(".")[0])} for d, n in shops.items()}
+        for w in words:
+            hits = [d for d, names in compact.items() if len(w) >= 3 and any(n.startswith(w.replace("-", "")) for n in names)]
+            if len(hits) == 1:
+                got["brand"] = hits[0]
+                words.remove(w)
+                break
+    got["words"] = words[:5]
+    return got
+
+
 def kind_of(*texts: str) -> str:
     """The product's kind (a KINDS key), from its title first, then the shop's product type; '' when none says."""
     for text in texts:
