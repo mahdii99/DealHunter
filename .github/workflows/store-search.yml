@@ -1,0 +1,22 @@
+# Run by hand: finds the smaller stores' own search pages (app/storesearch.py) now, instead of waiting for the server's
+# daily clock job. Same secrets as scrape-prices.yml.
+name: store search pages
+on:
+  workflow_dispatch:
+    inputs:
+      most:
+        description: "Stores to look at"
+        default: "8"
+jobs:
+  learn:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Find the stores' search pages from the server
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          MOST: ${{ inputs.most }}
+        run: |
+          if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET secrets not set, skipping"; exit 0; fi
+          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 900 -X POST \
+            -H "X-Cron-Secret: $CRON_SECRET" "$SITE_URL/api/cron/store-search?most=$MOST" | python3 -m json.tool

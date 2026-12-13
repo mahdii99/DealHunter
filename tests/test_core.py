@@ -3302,3 +3302,62 @@ def test_catalog_reads_a_store_with_its_own_card_layout():
     html = (Path(__file__).parent / "fixtures" / "elboghdady_search.html").read_text(encoding="utf-8")
     got = catalog.read_listing(html, "https://elboghdadystore.com/d/fridges?page=1")
     assert len(got) >= 15 and all("/p/" in p.url for p in got)
+
+
+def test_store_search_address_found_from_what_the_home_page_says():
+    from app import storesearch
+    base = "https://shop.example/"
+    ld = '<script type="application/ld+json">{"potentialAction":{"@type":"SearchAction","target":{"urlTemplate":' \
+         '"https://shop.example/search?keyword={search_term_string}"},"query-input":"required name=search_term_string"}}</script>'
+    assert storesearch.guesses(ld, base) == ["https://shop.example/search?keyword={q}"]
+    form = '<form action="/shop" method="get"><input type="search" name="q" placeholder="ابحث"></form>'
+    assert storesearch.guesses(form, base) == ["https://shop.example/shop?q={q}"]
+    shop = '<link href="//cdn.shopify.com/s/files/x.css">'
+    assert storesearch.guesses(shop, base)[0].startswith("https://shop.example/search/suggest.json?q={q}")
+    woo = '<body class="woocommerce-page">'
+    assert storesearch.guesses(woo, base) == ["https://shop.example/?s={q}&post_type=product"]
+    other = '<form action="https://other.example/s"><input name="q"></form><form method="post"><input name="q"></form>'
+    assert storesearch.guesses(other, base) == []  # another site's search, a POST form: not this store's search page
+    assert storesearch.test_word(["Sharp Fridge 450L", "Sharp Washer 7kg", "Toshiba TV"]) == "sharp"
+
+
+def test_store_search_read_from_its_answer_and_picked_by_kind(monkeypatch):
+    from app import storesearch
+    html = (Path(__file__).parent / "fixtures" / "elboghdady_search.html").read_text(encoding="utf-8")
+    got = storesearch.read_answer(html, "https://elboghdadystore.com/shop?q=sharp")
+    assert len(got) >= 10 and all(p.price > 100 for p in got)
+    monkeypatch.setitem(storesearch._CACHE, "at", time.time())
+    monkeypatch.setitem(storesearch._CACHE, "rows", {
+        "fridges.example": {"template": "https://fridges.example/s?q={q}", "lang": "ar",
+                            "kinds": ["refrigerator", "ثلاجة", "freezer"], "trust": 70},
+        "phones.example": {"template": "https://phones.example/search?q={q}", "lang": "en",
+                           "kinds": ["smartphone", "موبايل"], "trust": 80},
+        "mixed.example": {"template": "https://mixed.example/?s={q}", "lang": "en",
+                          "kinds": ["tv", "air fryer", "refrigerator"], "trust": 60}})
+    plan = {"request": "ثلاجة شارب نوفروست", "product": {"brand": "Sharp", "kind": "refrigerator"}}
+    urls = storesearch.pick(plan, plan["request"], set(), ["ثلاجة شارب", "Sharp refrigerator"])
+    assert urls == ["https://fridges.example/s?q=%D8%AB%D9%84%D8%A7%D8%AC%D8%A9+%D8%B4%D8%A7%D8%B1%D8%A8",
+                    "https://mixed.example/?s=Sharp+refrigerator"]  # (the phone shop isn't asked)
+    assert storesearch.pick(plan, plan["request"], {"fridges.example"}, ["ثلاجة شارب"]) == [
+        "https://mixed.example/?s=%D8%AB%D9%84%D8%A7%D8%AC%D8%A9+%D8%B4%D8%A7%D8%B1%D8%A8"]
+    assert storesearch.trust_of("fridges.example") == 70
+
+
+def test_store_search_discovery_tries_the_address_and_keeps_it_only_if_it_lists_products(monkeypatch):
+    from app import storesearch, fetchers
+    html = (Path(__file__).parent / "fixtures" / "elboghdady_search.html").read_text(encoding="utf-8")
+    home = '<form action="/shop"><input type="search" name="q"></form>'
+
+    async def allowed(client, url):
+        return True
+
+    def answer(request):
+        return httpx.Response(200, text=home if request.url.path == "/" else html)
+    monkeypatch.setattr(fetchers, "robots_allows", allowed)
+    monkeypatch.setattr(storesearch, "PAUSE", 0)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            return await storesearch.discover(client, "elboghdadystore.com", ["ثلاجة شارب 450 لتر", "غسالة شارب"])
+    got = asyncio.run(go())
+    assert got["template"] == "https://elboghdadystore.com/shop?q={q}" and got["lang"] == "ar"

@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, priceindex, pricechart, problems, query, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -1340,7 +1340,7 @@ def job_freshness(now: float | None = None) -> list[dict]:
 # 750 free hours); KEEP_AWAKE=0 turns that off, CLOCK=0 the whole clock.
 CLOCK_EVERY = 10 * 60
 CLOCK_FIRST = 3 * 60            # after a start: the saved state loads and the first visitors are served first
-CLOCK_DUE_HOURS = {"prices": 13, "deals": deals.REFRESH_HOURS, "pages": 2.5, "watches": 6}
+CLOCK_DUE_HOURS = {"prices": 13, "deals": deals.REFRESH_HOURS, "pages": 2.5, "watches": 6, "storesearch": 24}
 CLOCK_RUNNING_HOURS = 2         # a job started this recently (by GitHub or the clock) is left to finish
 # the price list's stores, read the way scrape-prices.yml reads them: the two big ones alone, the small ones together
 CLOCK_STORE_GROUPS = (["amazon.eg"], ["jumia.com.eg"], None)
@@ -1356,13 +1356,15 @@ def clock_due(runs: dict, now: float | None = None) -> list[str]:
     """The jobs that are overdue, most important first (the price list feeds the deals and the pages)."""
     now = now or time.time()
     out = []
-    for job in ("prices", "stores", "deals", "pages", "watches"):
+    for job in ("prices", "stores", "deals", "pages", "watches", "storesearch"):
         if now - _JOB_STARTED.get(job, 0) < CLOCK_RUNNING_HOURS * 3600:
             continue
         if job == "stores":  # a store that refused its last price-list run ("come back later"), due to be asked again
             if catalog.retry_due(now) and "prices" not in out:
                 out.append(job)
             continue
+        if job == "storesearch" and job not in runs:
+            continue  # (asked only where its last run was looked up: _clock_round)
         at = runs.get(job)
         if job == "watches" and not at:
             continue  # nobody follows a price yet
@@ -1431,7 +1433,20 @@ async def _clock_deals() -> None:
         await _refresh_deals()
 
 
-_CLOCK_JOBS = {"prices": _clock_prices, "stores": _clock_stores, "deals": _clock_deals, "pages": _clock_pages, "watches": _clock_watches}
+async def _clock_storesearch() -> None:
+    """The smaller stores' own search pages found (app/storesearch.py): once a day, a few stores, waiting for
+    shoppers' searches."""
+    _started("storesearch")
+    token = agent.llm.background()
+    try:
+        await storesearch.discover_due()
+    finally:
+        agent.llm.background_end(token)
+        await asyncio.to_thread(give_back_memory)
+
+
+_CLOCK_JOBS = {"prices": _clock_prices, "stores": _clock_stores, "deals": _clock_deals, "pages": _clock_pages,
+               "watches": _clock_watches, "storesearch": _clock_storesearch}
 
 
 async def _clock_round() -> str | None:
@@ -1439,6 +1454,7 @@ async def _clock_round() -> str | None:
     runs = await asyncio.to_thread(db.last_job_runs, market.current().code)
     saved = await asyncio.to_thread(db.cached_search, db.cache_key(deals.KEY, market.current().code), 365 * 86400)
     runs["deals"] = (saved or {}).get("checked_at")
+    runs["storesearch"] = await asyncio.to_thread(storesearch.last_run)
     due = clock_due(runs)
     if not due:
         return None
@@ -2362,6 +2378,19 @@ async def search_probe(request: Request, paid: bool = False, q: str = Query("", 
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
     return await websearch.probe(paid, q)
+
+
+@app.post("/api/cron/store-search")
+async def store_search_learn(request: Request, most: int = Query(storesearch.DISCOVER_PER_RUN, ge=1, le=40)):
+    """Finds the smaller stores' own search pages (app/storesearch.py), the clock's daily job run by hand."""
+    secret = os.getenv("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
+        raise HTTPException(403, "forbidden")
+    token = agent.llm.background()
+    try:
+        return await storesearch.discover_due(most)
+    finally:
+        agent.llm.background_end(token)
 
 
 @app.post("/api/cron/llm-probe")
