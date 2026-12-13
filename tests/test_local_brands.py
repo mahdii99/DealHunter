@@ -215,3 +215,24 @@ def test_filters_change_the_list_brands_take_turns_and_unlabelled_products_take_
     assert all(r["kind"] for r in db.brand_products_find(brands.shown_since()))  # kind unknown: not shown
     page = TestClient(main.app).get("/brands").text
     assert 'select").forEach' in page and "كل البراندات بالدور" in page
+
+
+def test_what_is_typed_in_the_search_box_becomes_filters_and_brand_links_open_straight_away():
+    shops = {"mavin-wear.com": "MavinWear", "ankhegy.com": "ANKHEGY", "dalydress.com": "Dalydress"}
+    got = brands.read_search("تيشيرت حريمي اكس لارج اسود", shops)
+    assert (got["kind"], got["g"], got["size"], got["words"]) == ("tshirt", "women", "XL", ["اسود"])
+    assert brands.read_search("mavin", shops)["brand"] == "mavin-wear.com"  # the first letters of the name
+    assert brands.read_search("جينز رجالي مقاس 32 من dalydress", shops) == {
+        "brand": "dalydress.com", "kind": "jeans", "g": "men", "size": "32", "words": []}
+    db.brand_add("mavin-wear.com", "MavinWear", "active", "owner", "shopify")
+    now = time.time()
+    url = "https://mavin-wear.com/products/h1"
+    db.brand_products_save("mavin-wear.com", [{"url": url, "domain": "mavin-wear.com", "title": "Black Hoodie",
+                                               "kind": "hoodie", "gender": "women", "price": 900, "old_price": None,
+                                               "image": "", "sizes": "|XL|", "all_sizes": "|XL|", "seen_at": now}], now - 1)
+    c = TestClient(main.app)
+    page = c.get("/brands", params={"q": "هودي حريمي XL اسود"}).text
+    assert "Black Hoodie" in page and "مالقيناش" in page  # a word no title has doesn't empty the answer
+    assert '"MavinWear"' in page and 'id="sgl"' in page  # the suggestions know the brand
+    go = c.get("/go", params={"u": url, "src": "brands"}, follow_redirects=False)
+    assert go.status_code == 302 and go.headers["location"].startswith(url)  # not "we aren't sure of this link"

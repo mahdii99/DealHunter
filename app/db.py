@@ -1289,6 +1289,13 @@ def brand_delete(domain: str) -> bool:
     return _db.count("DELETE FROM brands WHERE domain = ?", (domain,)) > 0
 
 
+def brand_product_known(url: str) -> dict | None:
+    """A local brand's product our /brands page lists (its store link goes straight there)."""
+    rows = _db.run("SELECT b.name, p.title, p.price FROM brand_products p LEFT JOIN brands b ON b.domain = p.domain "
+                   "WHERE p.url = ? LIMIT 1", (url,))
+    return {"store": rows[0][0] or "", "title": rows[0][1], "price": rows[0][2]} if rows else None
+
+
 def brand_delete_products(domain: str) -> None:
     _db.run("DELETE FROM brand_products WHERE domain = ?", (domain,))
 
