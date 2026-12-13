@@ -1,0 +1,26 @@
+name: tmp crash probe
+on:
+  push:
+    branches: [fix/server-crashes]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: jumia
+        run: python -X faulthandler scripts/tmp_crash_probe.py jumia.com.eg 2>&1 | awk '!/^\[mem\]/ || NR%5==1' ; echo "exit ${PIPESTATUS[0]}"
+        continue-on-error: true
+        env: {PYTHONUNBUFFERED: "1"}
+      - name: amazon
+        run: python -X faulthandler scripts/tmp_crash_probe.py amazon.eg 2>&1 | awk '!/^\[mem\]/ || NR%5==1' ; echo "exit ${PIPESTATUS[0]}"
+        continue-on-error: true
+        env: {PYTHONUNBUFFERED: "1"}
+      - name: deals
+        run: python -X faulthandler scripts/tmp_crash_probe.py deals 2>&1 | awk '!/^\[mem\]/ || NR%5==1' ; echo "exit ${PIPESTATUS[0]}"
+        continue-on-error: true
+        env: {PYTHONUNBUFFERED: "1"}
