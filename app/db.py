@@ -1305,7 +1305,7 @@ def brand_products_save(domain: str, rows: list[dict], started: float) -> None:
 
 def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
                         max_price: float | None = None, domain: str = "", limit: int = 120,
-                        order: str = "new") -> list[dict]:
+                        order: str = "new", unisex: bool = False) -> list[dict]:
     """Brand products seen since `since` that have all of these title words, the kind, gender (a men's search
     shows unisex too), size for sale, price cap and shop asked for."""
     where, args = ["seen_at > ?"], [since]
@@ -1315,8 +1315,10 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     if kind:
         where.append("kind = ?")
         args.append(kind)
-    if gender:
-        where.append("gender IN (?, '')")
+    else:  # a product we can't tell the kind of is often not clothes at all (a sports shop's cones)
+        where.append("kind <> ''")
+    if gender:  # (a search counts products for both too; the page's filter only that gender's)
+        where.append("gender IN (?, '')" if unisex else "gender = ?")
         args.append(gender)
     if size:
         where.append("sizes LIKE ?")
@@ -1327,14 +1329,21 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     if domain:
         where.append("domain = ?")
         args.append(domain)
-    by = {"cheap": "price ASC", "dear": "price DESC"}.get(order, "seen_at DESC, url")
-    return _rows(f"SELECT {', '.join(_BP_COLS.split())} FROM brand_products WHERE {' AND '.join(where)} "
-                 f"ORDER BY {by} LIMIT ?", (*args, limit), _BP_COLS)
+    cols = ", ".join(_BP_COLS.split())
+    if order in ("cheap", "dear"):
+        return _rows(f"SELECT {cols} FROM brand_products WHERE {' AND '.join(where)} "
+                     f"ORDER BY price {'ASC' if order == 'cheap' else 'DESC'}, url LIMIT ?", (*args, limit), _BP_COLS)
+    # brands in turn (each brand's newest first): newest-first alone filled the page with the brand read last, so
+    # every filter seemed to show the same products (live 2026-12-13)
+    return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY seen_at DESC, url) "
+                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY turn, domain LIMIT ?",
+                 (*args, limit), _BP_COLS)
 
 
 def brand_facets(since: float) -> dict:
     """How many products each shop, kind and size has (the /brands page's filters)."""
-    shops = dict(_db.run("SELECT domain, COUNT(*) FROM brand_products WHERE seen_at > ? GROUP BY domain", (since,)))
+    shops = dict(_db.run("SELECT domain, COUNT(*) FROM brand_products WHERE seen_at > ? AND kind <> '' GROUP BY domain",
+                         (since,)))
     kinds = dict(_db.run("SELECT kind, COUNT(*) FROM brand_products WHERE seen_at > ? GROUP BY kind", (since,)))
     sizes: dict[str, int] = {}
     for (s,) in _db.run("SELECT sizes FROM brand_products WHERE seen_at > ? AND sizes <> ''", (since,)):

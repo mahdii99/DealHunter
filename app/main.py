@@ -2613,7 +2613,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
                     and re.fullmatch(r"\d?X{0,3}[SML]|\d{2}|ONE SIZE", s)], key=brands.size_key)
     shop_opts = sorted(((d, f"{shops[d]['name']} ({n})") for d, n in facets.get("shops", {}).items() if d in shops),
                        key=lambda x: x[1].lower())
-    form = (f'<form class="bf" method="get" action="/brands">'
+    form = (f'<form class="bf" id="bf" method="get" action="/brands">'
             f'<div class="search"><input name="q" value="{e(f["q"])}" placeholder="هودي أوفر سايز، فستان كتان، جينز..." '
             f'aria-label="دوّر في منتجات البراندات"></div><div class="sel">'
             f'<select name="kind" aria-label="النوع"><option value="">كل الأنواع</option>{opts(kinds, f["kind"])}</select>'
@@ -2623,8 +2623,15 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             f'{opts([(s, s) for s in sizes], f["size"])}</select>'
             f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="أقصى سعر" aria-label="أقصى سعر">'
             f'<select name="brand" aria-label="البراند"><option value="">كل البراندات</option>{opts(shop_opts, f["brand"])}</select>'
-            f'<select name="sort" aria-label="الترتيب">{opts([("new", "الأحدث"), ("cheap", "الأرخص"), ("dear", "الأغلى")], f["sort"])}</select>'
+            f'<select name="sort" aria-label="الترتيب">{opts([("new", "كل البراندات بالدور"), ("cheap", "الأرخص"), ("dear", "الأغلى")], f["sort"])}</select>'
             f'<button class="go" type="submit">دوّر</button></div></form>')
+    # a choice applies at once (shoppers pick a size and expect the list to change, live 2026-12-13); the address
+    # keeps only the filters chosen
+    form += ('<script>(function(){var f=document.getElementById("bf");function go(){var q=new URLSearchParams();'
+             'new FormData(f).forEach(function(v,k){if(v&&!(k=="sort"&&v=="new"))q.append(k,v)});'
+             'location.href="/brands"+(q.toString()?"?"+q:"")}'
+             'f.addEventListener("submit",function(e){e.preventDefault();go()});'
+             'f.querySelectorAll("select").forEach(function(s){s.addEventListener("change",go)})})()</script>')
     args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new")}
     pager = (f'<a class="cta" href="/brands?{e(urlencode({**args, "page": page + 1}))}">المنتجات اللي بعدها ←</a>'
              if more else "")
