@@ -180,8 +180,8 @@ def fill_gender(rows: list[dict]) -> None:
 
 def size_name(value: str) -> str:
     """"x-large" -> "XL", "XXL" -> "2XL", "42" -> "42", "S/M" kept as is."""
-    v = " ".join(str(value or "").upper().split())
-    return _SIZE_SAME.get(v, v)[:12]
+    v = " ".join(re.sub(r"\(.*", "", str(value or "")).upper().split()) or " ".join(str(value or "").upper().split())
+    return _SIZE_SAME.get(v, v)[:12]  # (a shop's note on a size, "M (up to 80 kg)", isn't part of it)
 
 
 def sizes_text(sizes) -> str:

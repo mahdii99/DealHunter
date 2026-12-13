@@ -14,6 +14,10 @@ on:
         default: run
         type: choice
         options: [run, discover]
+      add:
+        description: "add one brand and read only it: its shop's link (or instagram.com/<name>)"
+        default: ""
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -28,12 +32,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements.txt
+      - name: Add a brand
+        if: github.event_name == 'workflow_dispatch' && inputs.add != ''
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LINK: ${{ inputs.add }}
+        run: python -m scripts.brands add "$LINK"
       - name: Look for new brands
         if: github.event.schedule == '40 2 * * 1' || inputs.task == 'discover'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m scripts.brands discover
       - name: Read every brand
+        if: github.event_name != 'workflow_dispatch' || inputs.add == ''
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m scripts.brands run
