@@ -746,6 +746,56 @@ async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None
     return report
 
 
+# ---- look-alike fingerprints (app/lookalike.py), made here on GitHub's machines after the brands are read ----
+
+LOOKS_BATCH = 32
+LOOKS_MINUTES = 35  # a run stops after this long (the first runs have ~37k pictures to do; the next ones finish them)
+
+
+def _small_picture(url: str) -> str:
+    """The shop's picture at ~320 px (Shopify's CDN makes any size): a tenth of the download."""
+    if "cdn.shopify.com" in url or "/cdn/shop/" in url:
+        return url + ("&" if "?" in url else "?") + "width=320"
+    return url
+
+
+async def make_looks(limit: int = 60_000, minutes: float = LOOKS_MINUTES, client: httpx.AsyncClient | None = None) -> dict:
+    """A fingerprint for every product picture on the page that has none (or a new picture). Returns counts."""
+    from . import lookalike
+    since, stop = shown_since(), time.time() + minutes * 60
+    todo = await asyncio.to_thread(db.brand_looks_missing, since, limit)
+    own = client is None
+    client = client or httpx.AsyncClient(timeout=20, follow_redirects=True, headers=catalog.BOT_HEADERS)
+    sem = asyncio.Semaphore(12)
+    done = failed = 0
+
+    async def picture(url: str) -> bytes:
+        async with sem:
+            try:
+                r = await client.get(_small_picture(url))
+                return r.content if r.status_code == 200 and len(r.content) < 8_000_000 else b""
+            except httpx.HTTPError:
+                return b""
+    try:
+        for a in range(0, len(todo), LOOKS_BATCH):
+            if time.time() > stop:
+                break
+            batch = todo[a:a + LOOKS_BATCH]
+            pics = await asyncio.gather(*(picture(img) for _, img in batch))
+            vecs = await asyncio.to_thread(lookalike.fingerprints, list(pics))
+            now = time.time()
+            # a picture that couldn't be read is saved as '' (not tried again until the shop changes its picture)
+            rows = [(u, img, lookalike.pack(v) if v is not None else "", now) for (u, img), v in zip(batch, vecs)]
+            await asyncio.to_thread(db.brand_looks_save, rows)
+            done += sum(1 for v in vecs if v is not None)
+            failed += sum(1 for v in vecs if v is None)
+        cleaned = await asyncio.to_thread(db.brand_looks_clean)
+    finally:
+        if own:
+            await client.aclose()
+    return {"todo": len(todo), "made": done, "unreadable": failed, "removed": cleaned}
+
+
 # ---- hearing of new brands ----
 
 # the weekly web search for brand shops: what a shopper or a blog writes about Egyptian local brands

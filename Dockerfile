@@ -5,7 +5,9 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY --chown=user . .
-RUN mkdir -p data && chown user data
+# the look-alike picture model (app/lookalike.py), so the first shopper's photo doesn't wait for a 45 MB download
+# (if Hugging Face doesn't answer now, the server downloads it on first use)
+RUN mkdir -p data && (python -m app.lookalike || echo "look-alike model not fetched") && chown -R user data
 USER user
 # glibc gives each of the 24 worker threads its own memory arena by default: memory freed in one isn't reused by the
 # others and the process only grows (the free server has 512 MB). Two arenas keep it compact.

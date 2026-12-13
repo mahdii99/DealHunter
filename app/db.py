@@ -294,7 +294,13 @@ CREATE TABLE IF NOT EXISTS brand_products (
     all_sizes TEXT NOT NULL,            -- |S|M|L|XL|: every size it comes in
     seen_at {FLOAT} NOT NULL
 );
-CREATE INDEX IF NOT EXISTS brand_products_domain ON brand_products (domain, seen_at)
+CREATE INDEX IF NOT EXISTS brand_products_domain ON brand_products (domain, seen_at);
+CREATE TABLE IF NOT EXISTS brand_looks (
+    url TEXT PRIMARY KEY,               -- a brand_products row
+    image TEXT NOT NULL,                -- the picture the fingerprint is of (a new picture gets a new one)
+    vec TEXT NOT NULL,                  -- app/lookalike.pack: 512 8-bit numbers, base64 ('' = the picture couldn't be read)
+    made_at {FLOAT} NOT NULL
+)
 """
 # columns added after a table first went live (CREATE TABLE IF NOT EXISTS doesn't add them to an existing table)
 _ADDED_COLUMNS = ["ALTER TABLE watches ADD COLUMN wanted TEXT NOT NULL DEFAULT ''",
@@ -1346,6 +1352,41 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY seen_at DESC, url) "
                  f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY turn, seen_at DESC, domain LIMIT ?",
                  (*args, limit), _BP_COLS)
+
+
+def brand_products_by_urls(urls: list[str]) -> list[dict]:
+    """These brand products, in the order given (the ones gone from the list left out)."""
+    if not urls:
+        return []
+    got = {r["url"]: r for r in _rows(f"SELECT {', '.join(_BP_COLS.split())} FROM brand_products WHERE url IN "
+                                      f"({', '.join('?' * len(urls))})", tuple(urls), _BP_COLS)}
+    return [got[u] for u in urls if u in got]
+
+
+def brand_looks_missing(since: float, limit: int) -> list[tuple[str, str]]:
+    """(url, image) of products on the page with no fingerprint of their current picture yet."""
+    return [tuple(r) for r in _db.run(
+        "SELECT p.url, p.image FROM brand_products p LEFT JOIN brand_looks l ON l.url = p.url "
+        "WHERE p.seen_at > ? AND p.kind <> '' AND p.image <> '' AND (l.url IS NULL OR l.image <> p.image) "
+        "ORDER BY p.seen_at DESC LIMIT ?", (since, limit))]
+
+
+def brand_looks_save(rows: list[tuple[str, str, str, float]]) -> None:
+    """(url, image, packed fingerprint, made_at) rows."""
+    _db.run_many("INSERT INTO brand_looks (url, image, vec, made_at) VALUES (?, ?, ?, ?) ON CONFLICT (url) DO UPDATE "
+                 "SET image = excluded.image, vec = excluded.vec, made_at = excluded.made_at", rows)
+
+
+def brand_looks_clean() -> int:
+    """Fingerprints of products no longer listed, removed."""
+    return _db.count("DELETE FROM brand_looks WHERE url NOT IN (SELECT url FROM brand_products)", ())
+
+
+def brand_looks_current(since: float) -> list[tuple[str, str, str, str]]:
+    """(url, packed fingerprint, kind, gender) of the products on the page that have one."""
+    return [tuple(r) for r in _db.run(
+        "SELECT p.url, l.vec, p.kind, p.gender FROM brand_products p JOIN brand_looks l ON l.url = p.url "
+        "AND l.image = p.image WHERE p.seen_at > ? AND p.kind <> '' AND l.vec <> ''", (since,))]
 
 
 def brand_facets(since: float) -> dict:

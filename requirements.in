@@ -8,3 +8,6 @@ pillow>=10
 # uvloop 0.24.0 and psycopg-binary 3.3.10 came in right before the 2026-12-10 segfaults: kept out until a later
 # release has run without crashes
 uvloop<0.24
+# look-alike photos in the local brands (app/lookalike.py): a small picture model run on the CPU
+onnxruntime>=1.20
+numpy>=2

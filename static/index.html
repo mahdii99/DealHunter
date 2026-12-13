@@ -199,6 +199,7 @@
   .composer .mic:disabled { opacity:.5; }
   .u img.snap { display:block; max-width:min(200px, 100%); max-height:200px; border-radius:12px; margin-bottom:6px; }
   .u .saw { font-size:13px; font-weight:400; opacity:.9; margin-top:4px; }
+  .u a.look { display:inline-block; margin-top:6px; color:inherit; font-size:13.5px; font-weight:600; text-decoration:underline; }
   .composer .price-btn { height:44px; flex-shrink:0; padding:0 12px; border-radius:12px; border:1px solid var(--border); background:transparent; color:var(--muted);
                          display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500; white-space:nowrap; }
   .composer .price-btn.on { color:var(--ink); background:var(--soft); border-color:var(--accent); font-weight:600; }
@@ -629,7 +630,7 @@ const T = {
     rangeHint: 'هندورلك ونرشحلك في الرينج ده بس، لحد ما تغيّره.', upTo: n => 'لحد ' + n, from: n => 'من ' + n,
     overBudget: names => 'شلت ' + names.join(' و') + ' لأن سعرها النهارده فوق ميزانيتك.', about: 'حوالي', at: 'في',
     chatsTitle: 'محادثاتك', delChat: 'امسح المحادثة', voice: 'اتكلم بدل ما تكتب', listening: 'سامعك... اتكلم',
-    photo: 'دوّر بصورة المنتج', photoLook: 'بشوف الصورة...', photoSaw: 'شايف في الصورة:', photoWait: 'استنى البحث اللي شغال يخلص، وبعدين ابعت الصورة.',
+    photo: 'دوّر بصورة المنتج', photoLook: 'بشوف الصورة...', photoSaw: 'شايف في الصورة:', photoLike: 'شوف حاجات شبهها من البراندات المصرية ←', photoWait: 'استنى البحث اللي شغال يخلص، وبعدين ابعت الصورة.',
     photoNone: 'مش لاقي منتج واضح في الصورة. صوّر المنتج لوحده وقريب، أو ابعت سكرين شوت لصفحته، أو اكتب اسمه.',
     photoBad: 'مقدرتش أفتح الصورة دي. جرّب صورة JPG أو سكرين شوت.', photoBusy: 'مش قادر أشوف الصور دلوقتي، اكتب اسم المنتج وأنا أدورلك.',
     noMic: 'مقدرناش نسمعك، اسمح للموقع يستخدم المايك وجرب تاني.', searchNow: 'دوّرلي على طول', priceOf: 'شوف سعره', moreStores: 'دوّر في متاجر أكتر', moreBusy: 'بدور في متاجر تانية...',
@@ -668,7 +669,7 @@ const T = {
     rangeHint: 'We’ll search and suggest only in this range until you change it.', upTo: n => 'Up to ' + n, from: n => 'From ' + n,
     overBudget: names => 'I left out ' + names.join(', ') + ': today it costs more than your budget.', about: 'About', at: 'at',
     chatsTitle: 'Your chats', delChat: 'Delete chat', voice: 'Speak instead of typing', listening: 'Listening... speak now',
-    photo: 'Search with a photo', photoLook: 'Looking at the photo...', photoSaw: 'I see:', photoWait: 'Wait for the running search to finish, then send the photo.',
+    photo: 'Search with a photo', photoLook: 'Looking at the photo...', photoSaw: 'I see:', photoLike: 'See look-alikes from Egyptian brands →', photoWait: 'Wait for the running search to finish, then send the photo.',
     photoNone: 'I can’t see a clear product in this photo. Take it close up on its own, send a screenshot of its page, or type its name.',
     photoBad: 'I couldn’t open this picture. Try a JPG photo or a screenshot.', photoBusy: 'I can’t look at photos right now. Type the product’s name and I’ll search.',
     noMic: 'We couldn’t hear you. Allow the microphone for this site and try again.', searchNow: 'Just search now', priceOf: 'See prices', moreStores: 'Search more stores', moreBusy: 'Searching other stores...',
@@ -1332,7 +1333,9 @@ async function searchPhoto(file) {
       return;
     }
     a.remove();
-    u.insertAdjacentHTML('beforeend', `<div class="saw">${esc(t('photoSaw'))} ${esc(d.label || d.query)}</div>`);
+    u.insertAdjacentHTML('beforeend', `<div class="saw">${esc(t('photoSaw'))} ${esc(d.label || d.query)}</div>` +
+      (d.look ? `<a class="look" href="/brands?look=${encodeURIComponent(d.look)}">${esc(t('photoLike'))}</a>` : ''));
+    if (!d.query) return;  // (no words, only look-alike products: the link above is the answer)
     send(d.query, {quiet: true});
   } catch (e) {
     a.innerHTML = `<div class="hint-line">${esc(t('photoBusy'))}</div>`;

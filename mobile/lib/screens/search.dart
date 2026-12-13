@@ -1,6 +1,9 @@
 // The chat search, like the site's: the shopper writes what they want, the agent asks, recommends or searches, and
 // the checked offers appear while the search goes on (POST /api/chat/stream).
 import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:image_picker/image_picker.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -18,6 +21,9 @@ const _slim = ['timings', 'llm_usage', 'store_errors', 'queries', 'requirements'
 class Turn {
   Turn(this.said);
   String said;
+  Uint8List? photo; // a photo search: the picture the shopper sent (shown, never saved)
+  String? saw; // what the photo shows, as the server read it
+  String? look; // look-alike products from the local brands: /brands?look=<this>
   Map<String, dynamic>? d;
   Map<String, dynamic>? early; // first checked offers while the search goes on
   String status = 'بفهم طلبك...';
@@ -125,11 +131,51 @@ class ChatController extends ChangeNotifier {
         .join(' ');
   }
 
-  void send(String text) {
+  /// Search with a photo: the server says what product it shows, then the normal search runs on those words in the
+  /// same bubble (the photo stays on it).
+  Future<void> sendPhoto(Uint8List jpeg, String words) async {
+    if (running != null) return;
+    final turn = Turn(words.trim())
+      ..photo = jpeg
+      ..status = 'بشوف الصورة...';
+    turns.add(turn);
+    running = turn;
+    watch
+      ..reset()
+      ..start();
+    notifyListeners();
+    void stop(String error) {
+      turn.error = error;
+      turn.running = false;
+      running = null;
+      watch.stop();
+      notifyListeners();
+    }
+
+    try {
+      final d = await Api.instance.photo(jpeg, words);
+      turn.look = d['look']?.toString();
+      final query = d['query']?.toString() ?? '';
+      if (d['product'] != true || query.isEmpty) {
+        stop(turn.look != null
+            ? 'مش قادر أوصف الصورة دلوقتي، بس لقيتلك حاجات شبهها من البراندات المصرية.'
+            : 'مش لاقي منتج واضح في الصورة. صوّر المنتج لوحده وقريب، أو ابعت سكرين شوت لصفحته، أو اكتب اسمه.');
+        return;
+      }
+      turn.saw = d['label']?.toString() ?? query;
+      running = null;
+      send(query, into: turn);
+    } on ApiError catch (e) {
+      stop(e.friendly);
+    }
+  }
+
+  void send(String text, {Turn? into}) {
     text = text.trim();
     if (text.isEmpty || running != null) return;
-    final turn = Turn(text);
-    turns.add(turn);
+    final turn = into ?? Turn(text);
+    if (into == null) turns.add(turn);
+    turn.status = 'بفهم طلبك...';
     running = turn;
     history.add({'role': 'user', 'text': text});
     watch
@@ -245,7 +291,7 @@ class ChatController extends ChangeNotifier {
       'turns': [
         for (final t in last)
           {
-            'u': t.said,
+            'u': t.said.isNotEmpty ? t.said : (t.saw ?? ''),
             'd': {
               for (final e in t.d!.entries)
                 if (!_slim.contains(e.key)) e.key: e.value,
@@ -307,6 +353,38 @@ class _SearchScreenState extends State<SearchScreen> {
               duration: const Duration(milliseconds: 300), curve: Curves.easeOut);
         }
       });
+    }
+  }
+
+  Future<void> _photo() async {
+    if (_c.running != null) return;
+    final from = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('صوّر المنتج'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera)),
+          ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('اختار صورة أو سكرين شوت'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery)),
+        ]),
+      ),
+    );
+    if (from == null) return;
+    try {
+      // made small on the phone (like the site does in the browser): the server only passes it on
+      final picked = await ImagePicker().pickImage(source: from, maxWidth: 768, maxHeight: 768, imageQuality: 82);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      final words = _text.text;
+      _text.clear();
+      if (mounted) FocusScope.of(context).unfocus();
+      await _c.sendPhoto(bytes, words);
+    } catch (_) {
+      if (mounted) toast(context, 'مقدرتش أفتح الصورة دي. جرّب صورة تانية.');
     }
   }
 
@@ -390,7 +468,11 @@ class _SearchScreenState extends State<SearchScreen> {
               ),
             ),
           ),
-          const SizedBox(width: 8),
+          IconButton(
+            onPressed: busy ? null : _photo,
+            icon: const Icon(Icons.photo_camera_outlined),
+            tooltip: 'دوّر بصورة المنتج',
+          ),
           IconButton.filled(
             onPressed: busy ? null : _send,
             icon: const Icon(Icons.search_rounded),
@@ -411,7 +493,27 @@ class _SearchScreenState extends State<SearchScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           constraints: const BoxConstraints(maxWidth: 320),
           decoration: BoxDecoration(color: cs.primary, borderRadius: BorderRadius.circular(18)),
-          child: Text(t.said, style: TextStyle(color: cs.onPrimary)),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            if (t.photo != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.memory(t.photo!, height: 180, fit: BoxFit.cover, gaplessPlayback: true)),
+              ),
+            if (t.said.isNotEmpty) Text(t.said, style: TextStyle(color: cs.onPrimary)),
+            if (t.saw != null) Text('شايف في الصورة: ${t.saw}', style: TextStyle(color: cs.onPrimary, fontSize: 13)),
+            if (t.look != null)
+              InkWell(
+                onTap: () => openLink(context, '$apiBase/brands?look=${Uri.encodeQueryComponent(t.look!)}'),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('شوف حاجات شبهها من البراندات المصرية ←',
+                      style: TextStyle(
+                          color: cs.onPrimary, fontWeight: FontWeight.w700, decoration: TextDecoration.underline)),
+                ),
+              ),
+          ]),
         ),
       ),
       if (t.error != null)
