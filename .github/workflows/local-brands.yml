@@ -10,10 +10,10 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "run = read every brand, discover = look for new brands first"
+        description: "run = read every brand, discover = look for new brands first, list = print every brand and why it's out"
         default: run
         type: choice
-        options: [run, discover]
+        options: [run, discover, list]
       add:
         description: "add one brand and read only it: its shop's link (or instagram.com/<name>)"
         default: ""
@@ -25,7 +25,7 @@ concurrency:
 jobs:
   brands:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -43,8 +43,13 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m scripts.brands discover
+      - name: List brands
+        if: inputs.task == 'list'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m scripts.brands list
       - name: Read every brand
-        if: github.event_name != 'workflow_dispatch' || inputs.add == ''
+        if: github.event_name != 'workflow_dispatch' || (inputs.add == '' && inputs.task != 'list')
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m scripts.brands run
