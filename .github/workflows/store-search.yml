@@ -7,6 +7,9 @@ on:
       most:
         description: "Stores to look at"
         default: "8"
+      only:
+        description: "Only these stores, now (domains separated by spaces; empty = the ones due)"
+        default: ""
 jobs:
   learn:
     runs-on: ubuntu-latest
@@ -16,7 +19,9 @@ jobs:
           SITE_URL: ${{ secrets.SITE_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
           MOST: ${{ inputs.most }}
+          ONLY: ${{ inputs.only }}
         run: |
           if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET secrets not set, skipping"; exit 0; fi
           curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 900 -X POST \
-            -H "X-Cron-Secret: $CRON_SECRET" "$SITE_URL/api/cron/store-search?most=$MOST" | python3 -m json.tool
+            -G --data-urlencode "most=$MOST" --data-urlencode "only=$ONLY" \
+            -H "X-Cron-Secret: $CRON_SECRET" "$SITE_URL/api/cron/store-search" | python3 -m json.tool
