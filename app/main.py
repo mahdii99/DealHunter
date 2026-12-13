@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, extract, fetchers, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, extract, fetchers, imagesearch, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -1084,7 +1084,7 @@ class Report(BaseModel):
 
 # Reports and feedback messages per visitor per day: enough for any real shopper, and stops one script from filling
 # the database. Kept in memory (a restart forgets it, which is fine for this).
-SPAM_LIMITS = {"steer": 100, "report": 60, "feedback": 20, "event": 600, "admin": 600, "brand": 10}
+SPAM_LIMITS = {"steer": 100, "report": 60, "feedback": 20, "event": 600, "admin": 600, "brand": 10, "image": 30}
 _sent: dict[tuple[str, str, str], int] = {}
 
 
@@ -1121,6 +1121,32 @@ def feedback(f: Feedback, request: Request):
     db.add_feedback(f.kind, f.message.strip(), f.contact.strip(), f.lang, client_id(request))
     log.info("FEEDBACK %s: %s", f.kind, f.message[:80])
     return {"ok": True}
+
+
+class Photo(BaseModel):
+    image: str = Field(max_length=2_100_000)  # data:image/jpeg;base64,... made small by the page (~768 px)
+    text: str = Field("", max_length=300)     # what the shopper typed with it ("مقاس 42", "أرخص")
+    lang: str = Field("ar", pattern="^(ar|en)$")
+
+
+@app.post("/api/image")
+async def image_search(p: Photo, request: Request):
+    """Search with a photo: a model that sees pictures says what product it shows, as a search request; the page
+    then runs the normal search on those words (prices checked as usual). The photo is not saved."""
+    if _too_many("image", client_id(request)):
+        raise HTTPException(429, "وصلت لحد البحث بالصور النهارده، اكتب اسم المنتج بدل الصورة.")
+    try:
+        mime, b64 = imagesearch.read_upload(p.image)
+    except imagesearch.BadImage:
+        raise HTTPException(400, "الصورة دي مش واضحة أو كبيرة أوي، جرّب صورة تانية.")
+    try:
+        with agent.llm.live():
+            got = await imagesearch.understand(mime, b64, p.text, p.lang)
+    except agent.llm.LLMError as e:
+        log.warning("IMAGE: no model could look at it: %s", e.details)
+        raise HTTPException(503, "مش قادر أشوف الصور دلوقتي، اكتب اسم المنتج وأنا أدورلك.")
+    log.info("IMAGE -> %s", got.get("query") or "no product")
+    return got
 
 
 class Event(BaseModel):
@@ -2650,7 +2676,28 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="أقصى سعر" aria-label="أقصى سعر">'
             f'<select name="brand" aria-label="البراند"><option value="">كل البراندات</option>{opts(shop_opts, f["brand"])}</select>'
             f'<select name="sort" aria-label="الترتيب">{opts([("new", "كل البراندات بالدور"), ("cheap", "الأرخص"), ("dear", "الأغلى")], f["sort"])}</select>'
-            f'<button class="go" type="submit">دوّر</button></div></form>')
+            f'<button class="go" type="submit">دوّر</button>'
+            f'<button class="go cam" id="bcam" type="button" title="دوّر بصورة" aria-label="دوّر بصورة">📷 بصورة</button>'
+            f'<input id="bphoto" type="file" accept="image/*" hidden></div><p class="sz" id="bpmsg" hidden></p></form>')
+    # search by photo (like the chat's camera button): the page makes the picture small, a model says what it shows,
+    # and those words fill the search box (kind, for men/women, color...). Nothing is saved
+    form += ('<script>(function(){var b=document.getElementById("bcam"),i=document.getElementById("bphoto"),'
+             'm=document.getElementById("bpmsg");function say(t){m.textContent=t;m.hidden=!t}'
+             'b.addEventListener("click",function(){i.click()});'
+             'i.addEventListener("change",function(){var f=i.files[0];i.value="";if(!f)return;'
+             'var u=URL.createObjectURL(f),im=new Image();im.onerror=function(){say("مقدرتش أفتح الصورة دي. جرّب JPG أو سكرين شوت.")};'
+             'im.onload=function(){var k=Math.min(1,768/Math.max(im.width,im.height)),c=document.createElement("canvas");'
+             'c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);var g=c.getContext("2d");g.fillStyle="#fff";'
+             'g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);'
+             'say("بشوف الصورة...");b.disabled=true;'
+             'fetch("/api/image",{method:"POST",headers:{"Content-Type":"application/json"},'
+             'body:JSON.stringify({image:c.toDataURL("image/jpeg",0.82),text:"",lang:"ar"})})'
+             '.then(function(r){return r.json().then(function(d){return[r,d]})})'
+             '.then(function(x){var r=x[0],d=x[1];b.disabled=false;'
+             'if(!r.ok){say(typeof d.detail=="string"?d.detail:"مش قادر أشوف الصور دلوقتي.");return}'
+             'if(!d.product){say("مش لاقي منتج واضح في الصورة. صوّره لوحده وقريب، أو اكتب نوعه.");return}'
+             'say("شايف في الصورة: "+d.label);location.href="/brands?q="+encodeURIComponent(d.label)})'
+             '.catch(function(){b.disabled=false;say("مش قادر أشوف الصور دلوقتي.")})};im.src=u})})()</script>')
     # a choice applies at once (shoppers pick a size and expect the list to change, live 2026-12-13); the address
     # keeps only the filters chosen
     form += ('<script>(function(){var f=document.getElementById("bf");function go(){var q=new URLSearchParams();'
@@ -2713,7 +2760,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     style = ('<style>.bf{display:flex;flex-direction:column;gap:6px;margin:6px 0 12px}.bf .sel{display:flex;flex-wrap:wrap;gap:6px}'
              '.bf select,.bf .sel input{height:40px;border:1px solid var(--border);border-radius:10px;background:var(--card);'
              'color:var(--text);font:inherit;font-size:14px;padding:0 10px;min-width:0;flex:1 1 130px}.bf .go{border:0;cursor:pointer;'
-             'font:inherit;font-weight:600;flex:0 0 90px}.sz{font-size:12.5px;color:var(--muted)}.sz b{color:var(--text)}'
+             'font:inherit;font-weight:600;flex:0 0 90px}.bf .cam{background:var(--soft);color:var(--text);border:1px solid var(--border)}.sz{font-size:12.5px;color:var(--muted)}.sz b{color:var(--text)}'
              '.sg{position:relative}#sgl{position:absolute;top:100%;inset-inline:0;z-index:5;list-style:none;margin:4px 0 0;padding:4px;'
              'background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12)}'
              '#sgl li{display:flex;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer}'

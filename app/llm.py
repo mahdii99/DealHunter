@@ -43,6 +43,12 @@ DEEP_STEPS = {"plan", "plan_market", "judge", "check", "widen"}
 # is running, so twice a day the cron jobs don't make shoppers' searches slow or empty (live test 2026-11-24).
 _LIVE = 0
 _BACKGROUND: contextvars.ContextVar = contextvars.ContextVar("llm_background", default=False)
+# A photo sent with the prompt (ask_image_json): (mime type, base64 text). Only models that see pictures are asked.
+_IMAGE: contextvars.ContextVar = contextvars.ContextVar("llm_image", default=None)
+# Model names that take a picture with the prompt, on the OpenAI-style providers (each lists dozens of models and
+# says nothing of what they read; Groq's picture models change often: llama-4-scout, then qwen3.8, docs 2026-12).
+# Every Gemini flash model and the bigger Gemma models see pictures too.
+VISION_NAMES = re.compile(r"llama-4|vision|[-/]vl\b|-vl-|qwen3\.[5-9]|muse|pixtral|mistral-small|mistral-medium|gemma-3")
 BACKGROUND_WAIT = 90  # seconds a background call waits at most for the live searches to end
 
 
@@ -1031,7 +1037,10 @@ async def _gemini(client: httpx.AsyncClient, model: str, prompt: str) -> httpx.R
     first = min(_THINKING.get(model, 0), len(options) - 1)
     for i in range(first, len(options)):
         config = dict(base, **({"thinkingConfig": options[i]} if options[i] else {}))
-        r = await client.post(url, headers=headers, json={"contents": [{"parts": [{"text": text}]}],
+        parts = [{"text": text}]
+        if image := _IMAGE.get():
+            parts.append({"inline_data": {"mime_type": image[0], "data": image[1]}})
+        r = await client.post(url, headers=headers, json={"contents": [{"parts": parts}],
                                                           "generationConfig": config})
         if r.status_code != 400 or i == len(options) - 1:
             if r.status_code != 400:
@@ -1045,6 +1054,9 @@ async def _compat(provider: str, client: httpx.AsyncClient, model: str, prompt: 
     headers = {"Authorization": f"Bearer {os.environ[COMPAT[provider][1]]}"}
     body = {"model": model, "temperature": _TEMPERATURE.get(),
             "messages": [{"role": "user", "content": prompt + "\nReply with JSON only."}]}
+    if image := _IMAGE.get():
+        body["messages"][0]["content"] = [{"type": "text", "text": prompt + "\nReply with JSON only."},
+                                          {"type": "image_url", "image_url": {"url": f"data:{image[0]};base64,{image[1]}"}}]
     if provider != "openrouter":  # not every free OpenRouter model accepts it; the prompt asks for JSON anyway
         body["response_format"] = {"type": "json_object"}
     if provider == "groq" and "gpt-oss" in model and (effort := _EFFORT.get()):
@@ -1186,6 +1198,40 @@ async def _attempts(client: httpx.AsyncClient) -> list[tuple]:
     return attempts
 
 
+def sees_images(provider: str, model: str) -> bool:
+    """This model takes a picture with the prompt."""
+    name = model.lower()
+    if any(x in name for x in ("guard", "embed", "tts", "audio", "whisper", "image-generation")):
+        return False
+    if provider == "gemini":
+        return not gemma(name) or not name.startswith("gemma-2")
+    return bool(VISION_NAMES.search(name))
+
+
+async def _vision_attempts(client: httpx.AsyncClient) -> list[tuple]:
+    """Every (provider, model, caller) that can read a photo: the Gemini key's models (flash ones and Gemma), and
+    the picture models the other providers list (not only the few text models we pick from them)."""
+    load_reported()
+    out = [a for a in await _attempts(client) if a[0] == "gemini" and sees_images(a[0], a[1])]
+    for provider in COMPAT:
+        if provider in ("openrouter", "cloudflare") or not _configured(provider):
+            continue  # (openrouter/free routes to any model, often a text-only one; Cloudflare lists none)
+        names = await _list_models(client, provider)
+        out += [(provider, m, _caller(provider)) for m in names if sees_images(provider, m) and not _gone(m)][:3]
+    return out
+
+
+async def ask_image_json(prompt: str, image_b64: str, mime: str = "image/jpeg", timeout: float = 15,
+                         step: str = "image", budget: float | None = 30) -> dict:
+    """ask_json with a photo (base64 of a small JPEG/PNG/WebP): only the models that see pictures are asked,
+    the strong ones (Gemini) first. Used to understand what product a shopper's photo shows."""
+    token = _IMAGE.set((mime, image_b64))
+    try:
+        return await ask_json(prompt, timeout=timeout, prefer="strong", budget=budget, step=step)
+    finally:
+        _IMAGE.reset(token)
+
+
 async def free_in() -> float | None:
     """Seconds until some model can answer a shopper again (0 = one can now); None = none today (every model is at
     its free daily limit, retired, or there is no key). No model is asked: the cooldowns and daily counts we keep."""
@@ -1235,7 +1281,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
     async with httpx.AsyncClient(timeout=max(timeout, GEMMA_BACKGROUND_TIMEOUT) if behind else timeout) as client:
         # a model whose free daily requests are used up (or, for background work, all but the shoppers' share) is
         # not asked: a 429 would only cost time, and background work must leave the rest of the day to shoppers
-        every = await _attempts(client)
+        every = await (_vision_attempts(client) if _IMAGE.get() else _attempts(client))
         attempts = [a for a in every if not over_budget(a[0], a[1], behind, prefer == "bulk")]
         skipped = {a[1]: "daily limit" for a in every if a not in attempts}
         if not attempts:

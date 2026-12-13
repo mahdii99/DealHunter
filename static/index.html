@@ -196,6 +196,9 @@
   .composer .mic { width:44px; height:44px; flex-shrink:0; border-radius:12px; border:0; background:transparent; color:var(--muted);
                    display:inline-flex; align-items:center; justify-content:center; }
   .composer .mic[hidden] { display:none; }
+  .composer .mic:disabled { opacity:.5; }
+  .u img.snap { display:block; max-width:min(200px, 100%); max-height:200px; border-radius:12px; margin-bottom:6px; }
+  .u .saw { font-size:13px; font-weight:400; opacity:.9; margin-top:4px; }
   .composer .price-btn { height:44px; flex-shrink:0; padding:0 12px; border-radius:12px; border:1px solid var(--border); background:transparent; color:var(--muted);
                          display:inline-flex; align-items:center; gap:6px; font-size:13px; font-weight:500; white-space:nowrap; }
   .composer .price-btn.on { color:var(--ink); background:var(--soft); border-color:var(--accent); font-weight:600; }
@@ -486,6 +489,9 @@
       <div class="box">
         <input id="q" autocomplete="off" required minlength="2" maxlength="300" data-t-ph="placeholder">
         <button class="price-btn" id="priceBtn" type="button" aria-expanded="false" aria-controls="range"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="8" cy="8" r="1.5"/></svg><span class="lbl"></span></button>
+        <button class="mic" id="cam" type="button" data-t-aria="photo" data-t-title="photo">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></svg></button>
+        <input id="photo" type="file" accept="image/*" hidden>
         <button class="mic" id="mic" type="button" hidden aria-pressed="false" data-t-aria="voice">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="send" id="b"><span class="lbl-send" data-t="send"></span>
@@ -623,6 +629,9 @@ const T = {
     rangeHint: 'هندورلك ونرشحلك في الرينج ده بس، لحد ما تغيّره.', upTo: n => 'لحد ' + n, from: n => 'من ' + n,
     overBudget: names => 'شلت ' + names.join(' و') + ' لأن سعرها النهارده فوق ميزانيتك.', about: 'حوالي', at: 'في',
     chatsTitle: 'محادثاتك', delChat: 'امسح المحادثة', voice: 'اتكلم بدل ما تكتب', listening: 'سامعك... اتكلم',
+    photo: 'دوّر بصورة المنتج', photoLook: 'بشوف الصورة...', photoSaw: 'شايف في الصورة:', photoWait: 'استنى البحث اللي شغال يخلص، وبعدين ابعت الصورة.',
+    photoNone: 'مش لاقي منتج واضح في الصورة. صوّر المنتج لوحده وقريب، أو ابعت سكرين شوت لصفحته، أو اكتب اسمه.',
+    photoBad: 'مقدرتش أفتح الصورة دي. جرّب صورة JPG أو سكرين شوت.', photoBusy: 'مش قادر أشوف الصور دلوقتي، اكتب اسم المنتج وأنا أدورلك.',
     noMic: 'مقدرناش نسمعك، اسمح للموقع يستخدم المايك وجرب تاني.', searchNow: 'دوّرلي على طول', priceOf: 'شوف سعره', moreStores: 'دوّر في متاجر أكتر', moreBusy: 'بدور في متاجر تانية...',
     findAll: 'دوّرلي على أسعارهم كلهم', findAllMsg: names => 'دوّرلي على أسعار ' + names.join(' و'), findOneMsg: n => 'دوّرلي على سعر ' + n,
     now: 'دلوقتي', minAgo: n => `من ${n} دقيقة`, hrAgo: n => `من ${n} ساعة`, dayAgo: n => n === 1 ? 'امبارح' : `من ${n} أيام` },
@@ -659,6 +668,9 @@ const T = {
     rangeHint: 'We’ll search and suggest only in this range until you change it.', upTo: n => 'Up to ' + n, from: n => 'From ' + n,
     overBudget: names => 'I left out ' + names.join(', ') + ': today it costs more than your budget.', about: 'About', at: 'at',
     chatsTitle: 'Your chats', delChat: 'Delete chat', voice: 'Speak instead of typing', listening: 'Listening... speak now',
+    photo: 'Search with a photo', photoLook: 'Looking at the photo...', photoSaw: 'I see:', photoWait: 'Wait for the running search to finish, then send the photo.',
+    photoNone: 'I can’t see a clear product in this photo. Take it close up on its own, send a screenshot of its page, or type its name.',
+    photoBad: 'I couldn’t open this picture. Try a JPG photo or a screenshot.', photoBusy: 'I can’t look at photos right now. Type the product’s name and I’ll search.',
     noMic: 'We couldn’t hear you. Allow the microphone for this site and try again.', searchNow: 'Just search now', priceOf: 'See prices', moreStores: 'Search more stores', moreBusy: 'Searching other stores...',
     findAll: 'Find prices for all of them', findAllMsg: names => 'Find prices for ' + names.join(', '), findOneMsg: n => 'Find the price of ' + n,
     now: 'Just now', minAgo: n => `${n} min ago`, hrAgo: n => `${n} h ago`, dayAgo: n => n === 1 ? 'Yesterday' : `${n} days ago` }
@@ -716,6 +728,7 @@ function applyLang() {
   $$('[data-t]').forEach(el => { el.textContent = t(el.dataset.t); });
   $$('[data-t-ph]').forEach(el => { el.placeholder = t(el.dataset.tPh); });
   $$('[data-t-aria]').forEach(el => { el.setAttribute('aria-label', t(el.dataset.tAria)); });
+  $$('[data-t-title]').forEach(el => { el.title = t(el.dataset.tTitle); });
   $$('[data-lang]').forEach(el => el.setAttribute('aria-checked', String(el.dataset.lang === lang)));
   $('#sugs').innerHTML = t('sugs').map(s => `<button class="sug" type="button">${esc(s)}</button>`).join('');
   drawRegion(); drawSide(); fbCount(); drawPrice(); if (me) drawChats();
@@ -1282,6 +1295,56 @@ if (Speech) {
     try { rec.start(); } catch (e) { rec = null; mic.setAttribute('aria-pressed', 'false'); q.placeholder = before; }
   });
 }
+
+// ---------- search with a photo: the picture is made small here (no work for the server), a model says what
+// product it shows, and the normal search runs on those words ----------
+const cam = $('#cam'), photo = $('#photo');
+const PHOTO_SIDE = 768;
+async function shrink(file) {
+  let img;
+  try { img = await createImageBitmap(file, {imageOrientation: 'from-image'}); }
+  catch (e) {
+    img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = bad; i.src = URL.createObjectURL(file); });
+  }
+  const w = img.width, h = img.height, k = Math.min(1, PHOTO_SIDE / Math.max(w, h));
+  if (!w || !h) throw new Error('empty');
+  const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.82);
+}
+async function searchPhoto(file) {
+  if (!file || !/^image\//.test(file.type || 'image/')) return;
+  if (running) { toast(t('photoWait'), 3000); return; }
+  let data;
+  try { data = await shrink(file); } catch (e) { toast(t('photoBad'), 3500); return; }
+  const words = q.value.trim(); q.value = '';
+  chatting(true);
+  chat.querySelectorAll('.a').forEach(x => x.classList.add('past'));
+  const u = add('u', `<img class="snap" src="${data}" alt="">` + (words ? esc(words) : ''));
+  const a = add('a', `<div class="meta live"><span class="step">${t('photoLook')}</span></div>`);
+  cam.disabled = true;
+  try {
+    const r = await fetch('/api/image', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                         body: JSON.stringify({image: data, text: words, lang})});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.product) {
+      a.innerHTML = `<div class="hint-line">${esc(!r.ok ? (typeof d.detail === 'string' ? d.detail : t('photoBusy')) : t('photoNone'))}</div>`;
+      return;
+    }
+    a.remove();
+    u.insertAdjacentHTML('beforeend', `<div class="saw">${esc(t('photoSaw'))} ${esc(d.label || d.query)}</div>`);
+    send(d.query, {quiet: true});
+  } catch (e) {
+    a.innerHTML = `<div class="hint-line">${esc(t('photoBusy'))}</div>`;
+  } finally { cam.disabled = false; }
+}
+cam.addEventListener('click', () => { if (running) toast(t('photoWait'), 3000); else photo.click(); });
+photo.addEventListener('change', () => { const f = photo.files[0]; photo.value = ''; searchPhoto(f); });
+// a screenshot pasted in the search box (Ctrl+V) is searched the same way
+q.addEventListener('paste', e => {
+  const f = Array.from(e.clipboardData?.files || []).find(x => /^image\//.test(x.type));
+  if (f) { e.preventDefault(); searchPhoto(f); }
+});
 
 // ---------- sheets, dialog, toast ----------
 let lastFocus = null;
