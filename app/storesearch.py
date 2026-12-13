@@ -142,19 +142,23 @@ async def discover(client: httpx.AsyncClient, domain: str, titles: list[str]) ->
     if not home or not word:
         found["why"] = "home page not open to us" if not home else "no word to try"
         return found
+    tried = []
     for template in guesses(home, f"https://{domain}/")[:4]:
         await asyncio.sleep(PAUSE)
         await llm.shopper_first()
         url = template.replace("{q}", quote_plus(word))
         try:
             text = await _get(client, url)
-        except httpx.HTTPError:
+        except httpx.HTTPError as e:
+            tried.append(f"{template}: {type(e).__name__}")
             continue
-        if text and len(await asyncio.to_thread(read_answer, text, url)) >= 2:
+        n = len(await asyncio.to_thread(read_answer, text, url)) if text else 0
+        tried.append(f"{template}: {'closed to us' if text is None else f'{n} products'}")
+        if n >= 2:
             found["template"] = template
             break
-    if not found["template"]:
-        found["why"] = "no search page that lists its products"
+    if not found["template"]:  # (what was tried, for the run's answer: a store's layout no reader knows yet)
+        found["why"] = f"no search page that lists its products (word {word!r}; tried: {'; '.join(tried) or 'nothing'})"
     return found
 
 
@@ -182,16 +186,19 @@ def _stores_to_learn(now: float) -> dict[str, dict]:
     return {d: s for d, s in out.items() if len(s["titles"]) >= MIN_OFFERS}
 
 
-async def discover_due(most: int = DISCOVER_PER_RUN) -> dict:
-    """Background job: stores whose search address is unknown or old, looked at one after another."""
+async def discover_due(most: int = DISCOVER_PER_RUN, only: list[str] | None = None) -> dict:
+    """Background job: stores whose search address is unknown or old, looked at one after another. `only`: these
+    stores, now (a run by hand)."""
     now = time.time()
     stores = await asyncio.to_thread(_stores_to_learn, now)
+    if only:
+        stores = {d: s for d, s in stores.items() if d in only}
     due = []
     for d, s in sorted(stores.items(), key=lambda kv: -len(kv[1]["titles"])):
         saved = await asyncio.to_thread(db.cached_search, _key(d), 365 * 86400)
         saved = (saved or {}).get("found") if saved else None
         wait = RECHECK_DAYS if (saved or {}).get("template") else RETRY_DAYS
-        if not saved or now - saved.get("checked_at", 0) > wait * 86400:
+        if only or not saved or now - saved.get("checked_at", 0) > wait * 86400:
             due.append((d, s))
     report = {}
     async with httpx.AsyncClient() as client:
@@ -205,7 +212,8 @@ async def discover_due(most: int = DISCOVER_PER_RUN) -> dict:
             await asyncio.sleep(PAUSE)
     _CACHE["at"] = 0.0
     await asyncio.to_thread(db.save_search, RUN_KEY, market.current().code, {"at": now})
-    return {"looked_at": len(report), "due": len(due), "stores": report}
+    return {"looked_at": len(report), "due": len(due), "in_index": {d: len(s["titles"]) for d, s in stores.items()},
+            "stores": report}
 
 
 def _known() -> dict[str, dict]:

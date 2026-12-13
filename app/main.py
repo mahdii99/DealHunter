@@ -2381,14 +2381,15 @@ async def search_probe(request: Request, paid: bool = False, q: str = Query("", 
 
 
 @app.post("/api/cron/store-search")
-async def store_search_learn(request: Request, most: int = Query(storesearch.DISCOVER_PER_RUN, ge=1, le=40)):
+async def store_search_learn(request: Request, most: int = Query(storesearch.DISCOVER_PER_RUN, ge=1, le=40),
+                             only: str = Query("", max_length=1000)):
     """Finds the smaller stores' own search pages (app/storesearch.py), the clock's daily job run by hand."""
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
     token = agent.llm.background()
     try:
-        return await storesearch.discover_due(most)
+        return await storesearch.discover_due(most, only.split() or None)
     finally:
         agent.llm.background_end(token)
 
