@@ -30,7 +30,7 @@ import httpx
 
 from . import buybox, pricemodel
 from . import cards as cards_mod
-from . import catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, trust, websearch
+from . import catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
@@ -2479,8 +2479,13 @@ async def _store_search(queries: list[str], minp=None, maxp=None,
         for p in products:
             if p.url and p.url not in seen:
                 seen.add(p.url)
-                p.store, p.trusted, p.trust_score, p.trust_signals = (trust.store_name(p.url), True, 100,
-                                                                      ["متجر مشهور"])
+                if trust.is_known(p.url):
+                    p.store, p.trusted, p.trust_score, p.trust_signals = (trust.store_name(p.url), True, 100,
+                                                                          ["متجر مشهور"])
+                else:  # a smaller store's own search (app/storesearch.py): the trust its shop earned before
+                    p.store, p.trusted = trust.store_name(p.url), False
+                    p.trust_score = storesearch.trust_of(trust.domain(p.url)) or MIN_TRUST
+                    p.trust_signals = ["أسعاره اتأكدت في بحث قبل كده"]
                 out.append(p)
     TIMES["store_search"] = round(time.monotonic() - t, 1)
     log.info("stores: %d products from %d search pages in %.1fs, errors=%s", len(out), len(urls),
@@ -4075,7 +4080,12 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # the big stores' own search pages, side by side with the web search: no LLM call, every product they sell
     # (not only the ones on our price list's category pages)
     budget = {"minp": minp, "maxp": maxp} if maxp and _open_budget(plan) else {}
-    if extra := preferred_searches(plan, raw):  # (the stores the owner wants in this kind of request)
+    # the stores the owner wants in this kind of request, and a few smaller stores that sold this kind before: their
+    # own search pages, one each (app/storesearch.py), read side by side with the big stores' own search
+    extra = preferred_searches(plan, raw)
+    extra += await asyncio.to_thread(storesearch.pick, plan, raw, preferred_domains() | direct_domains(["x"]),
+                                     _preferred_queries(plan, raw))
+    if extra:
         budget = {**budget, "extra": extra}
     direct = asyncio.create_task(_store_search(queries + web_queries, **budget)) if websearch.available() else None
     found_direct: dict = {"products": [], "errors": {}}

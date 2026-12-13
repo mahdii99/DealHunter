@@ -435,6 +435,12 @@ def cached_search(key: str, max_age: float) -> dict | None:
     return None
 
 
+def searches_like(prefix: str, limit: int = 2000) -> list[tuple[str, dict]]:
+    """(key, payload) of the saved rows under one key prefix (our own notes, e.g. stores' search addresses)."""
+    return [(k, json.loads(p)) for k, p in _db.run("SELECT key, payload FROM searches WHERE key LIKE ? LIMIT ?",
+                                                    (prefix + "%", limit))]
+
+
 def cached_search_at(key: str, max_age: float) -> tuple[float, dict] | None:
     """Like cached_search, with the time it was saved."""
     row = next(iter(_db.run("SELECT saved_at, payload FROM searches WHERE key = ?", (key,))), None)
