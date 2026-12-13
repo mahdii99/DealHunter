@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       task:
-        description: "run = read every brand, discover = look for new brands first, list = print every brand and why it's out"
+        description: "run = read every brand (+ look-alike fingerprints), discover = look for new brands first, list = print every brand and why it's out"
         default: run
         type: choice
         options: [run, discover, list]
@@ -53,3 +53,14 @@ jobs:
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m scripts.brands run
+      - name: Keep the picture model
+        uses: actions/cache@v4
+        with:
+          path: data/look_model.onnx
+          key: look-model-mobileclip-s0-757d59c
+      - name: Look-alike fingerprints of the product pictures
+        if: inputs.task != 'list'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          LOOK_THREADS: "0"
+        run: python -m scripts.brands looks

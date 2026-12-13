@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, extract, fetchers, imagesearch, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -1127,6 +1127,63 @@ class Photo(BaseModel):
     image: str = Field(max_length=2_100_000)  # data:image/jpeg;base64,... made small by the page (~768 px)
     text: str = Field("", max_length=300)     # what the shopper typed with it ("مقاس 42", "أرخص")
     lang: str = Field("ar", pattern="^(ar|en)$")
+    look: bool = False  # the /brands page's button: look-alike products from the local brands, whatever the photo
+
+
+LOOK_MAX = 60  # look-alike products kept for a photo (the /brands page filters them by size, price, brand)
+
+
+def _look_vec(raw: bytes):
+    vec = lookalike.fingerprints([raw])[0]
+    return None if vec is None else (vec * 127).round()
+
+
+_LOOKS_COMING: dict[str, asyncio.Task] = {}  # look-alike lists still being made (the chat doesn't wait for them)
+
+
+def _look_later(raw: bytes, kind: str, gender: str) -> str:
+    """The name of a look-alike list made in the background: the chat's search starts at once, and /brands?look=
+    waits for the list if the shopper opens it before it's ready."""
+    token = lookalike.new_token()
+
+    async def make():
+        try:
+            urls = await _look_urls(raw, kind, gender)
+            lookalike.keep(token, urls)
+        finally:
+            _LOOKS_COMING.pop(token, None)
+    _LOOKS_COMING[token] = asyncio.ensure_future(make())
+    return token
+
+
+async def _look_alike(raw: bytes, kind: str = "", gender: str = "") -> tuple[str, int]:
+    """(name of the look-alike list for /brands?look=, how many) of the local brands' products like this photo;
+    ('', 0) when off, not ready, or nothing."""
+    urls = await _look_urls(raw, kind, gender)
+    return (lookalike.remember(urls), len(urls)) if urls else ("", 0)
+
+
+async def _look_urls(raw: bytes, kind: str = "", gender: str = "") -> list[str]:
+    """The local brands' products most like this photo, most alike first; [] when off, not ready, or nothing."""
+    if not lookalike.ENABLED:
+        return []
+    try:
+        if lookalike.index_stale():
+            rows = await _db(db.brand_looks_current, brands.shown_since(), default=None)
+            if rows is not None:
+                n = await asyncio.to_thread(lookalike.load_index, rows)
+                log.info("look-alike: %d product fingerprints loaded", n)
+        vec = await asyncio.to_thread(_look_vec, raw)
+    except Exception:  # (the model couldn't be loaded or downloaded): the photo search goes on without it
+        log.exception("look-alike failed")
+        return []
+    finally:  # the model's memory goes back once photos stop coming
+        loop = asyncio.get_running_loop()
+        loop.call_later(lookalike.LOOK_IDLE + 5,
+                        lambda: asyncio.ensure_future(asyncio.to_thread(lookalike.let_go_if_idle)))
+    if vec is None:
+        return []
+    return [u for u, _ in lookalike.similar(vec, kind, gender, LOOK_MAX)]
 
 
 @app.post("/api/image")
@@ -1139,13 +1196,26 @@ async def image_search(p: Photo, request: Request):
         mime, b64 = imagesearch.read_upload(p.image)
     except imagesearch.BadImage:
         raise HTTPException(400, "الصورة دي مش واضحة أو كبيرة أوي، جرّب صورة تانية.")
+    raw = base64.b64decode(b64)
+    # the /brands button: the look-alike list is made at the same time as the model looks (it needs no words)
+    early = asyncio.ensure_future(_look_alike(raw)) if p.look else None
     try:
         with agent.llm.live():
             got = await imagesearch.understand(mime, b64, p.text, p.lang)
     except agent.llm.LLMError as e:
         log.warning("IMAGE: no model could look at it: %s", e.details)
+        look, n = await early if early else ("", 0)
+        if look:  # no words, but the look-alike products are there
+            return {"product": True, "query": "", "label": "", "kind": "", "brand": "", "model": "", "look": look,
+                    "look_n": n}
         raise HTTPException(503, "مش قادر أشوف الصور دلوقتي، اكتب اسم المنتج وأنا أدورلك.")
-    log.info("IMAGE -> %s", got.get("query") or "no product")
+    kind = brands.kind_of(got.get("kind") or "", got.get("label") or "") if got.get("product") else ""
+    if early:
+        got["look"], got["look_n"] = await early
+    elif kind and lookalike.ENABLED and lookalike.has_index():
+        # clothes in the chat: a link to the local brands' look-alikes too ("شوف حاجات شبهها"), made meanwhile
+        got["look"] = _look_later(raw, kind, brands.gender_of(got.get("label") or ""))
+    log.info("IMAGE -> %s%s", got.get("query") or "no product", f" (+{got.get('look_n')} look-alike)" if got.get("look") else "")
     return got
 
 
@@ -2564,7 +2634,7 @@ BRANDS_PER_PAGE = 60
 
 @app.get("/brands")
 async def brands_page(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
-                      brand: str = "", sort: str = "new", page: int = 1):
+                      brand: str = "", sort: str = "new", page: int = 1, look: str = ""):
     """Egyptian local clothing brands in one place: every product with its price and sizes for sale, read from the
     brand's own shop (app/brands.py). Filters are a plain form (works with no script, and search engines read it)."""
     q = " ".join(q.split())[:60]
@@ -2575,10 +2645,16 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     brand = brand if re.fullmatch(r"(ig:)?[a-z0-9._-]{1,80}", brand or "") else ""
     sort = sort if sort in ("new", "cheap", "dear") else "new"
     page = min(max_(1, page), 50)
+    look = look if re.fullmatch(r"[\w-]{6,20}", look or "") else ""
+    if look in _LOOKS_COMING:  # opened before its list was ready (the chat's link): wait for it
+        try:
+            await asyncio.wait_for(asyncio.shield(_LOOKS_COMING[look]), 30)
+        except (asyncio.TimeoutError, Exception):
+            pass
     site = _site(request)
-    key = (q, kind, g, size, top, brand, sort, page, site)
+    key = (q, kind, g, size, top, brand, sort, page, site, look)
     hit = _BRANDS_PAGE.get(key)
-    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS:
+    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
         return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
     since = brands.shown_since()
     said: dict = {}
@@ -2592,6 +2668,22 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
         said.update(brands.read_search(q, {b["domain"]: b["name"] for b in facets[2] if b["platform"] != "instagram"}))
         pick = dict(kind=said["kind"] or kind, gender=said["g"] or g, size=said["size"] or size, domain=said["brand"] or brand)
         words = tuple(said["words"])
+        if look:  # a shopper's photo: its look-alike products, most alike first, with the filters picked on them
+            said.update(pick)
+            urls = lookalike.recall(look)
+            if urls is None:
+                said["look_gone"] = True
+                return [], facets[1], facets[2]
+            rows = [r for r in db.brand_products_by_urls(urls) if r["seen_at"] > since
+                    and (not pick["kind"] or r["kind"] == pick["kind"])
+                    and (not pick["gender"] or r["gender"] in (pick["gender"], ""))
+                    and (not pick["size"] or f'|{pick["size"]}|' in r["sizes"])
+                    and (top is None or r["price"] <= top) and (not pick["domain"] or r["domain"] == pick["domain"])]
+            if sort in ("cheap", "dear"):
+                rows.sort(key=lambda r: r["price"], reverse=sort == "dear")
+            said["hist"] = db.histories([r["url"] for r in rows[:BRANDS_PER_PAGE]],
+                                        time.time() - (brands.DROP_DAYS + 2) * 86400) if rows else {}
+            return rows[:BRANDS_PER_PAGE], facets[1], facets[2]
         rows = db.brand_products_find(since, words, max_price=top, limit=BRANDS_PER_PAGE * page + 1, order=sort, **pick)
         if not rows and words:  # a word no title has (often Arabic, "اسود"): the rest of the search still answers
             said["loose"] = True
@@ -2607,10 +2699,14 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
                                         size=said.get("size", size), max=max if top else "",
                                         brand=said.get("domain", brand), sort=sort,
                                         loose=" ".join(said.get("words") or []) if said.get("loose") else "",
-                                        hist=said.get("hist") or {}), page)
+                                        hist=said.get("hist") or {}, look=look,
+                                        look_gone=bool(said.get("look_gone"))), page)
     if len(_BRANDS_PAGE) > 400:
         _BRANDS_PAGE.clear()
     _BRANDS_PAGE[key] = (time.time(), html)
+    if look:  # one shopper's photo: not a page for search engines, nor for shared caches
+        return Response(html, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})
     return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
@@ -2665,6 +2761,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     shop_opts = sorted(((d, f"{shops[d]['name']} ({n})") for d, n in facets.get("shops", {}).items() if d in shops),
                        key=lambda x: x[1].lower())
     form = (f'<form class="bf" id="bf" method="get" action="/brands">'
+            + (f'<input type="hidden" name="look" value="{e(f["look"])}">' if f.get("look") else "") +
             f'<div class="search sg"><input name="q" value="{e(f["q"])}" placeholder="اسم البراند، أو هودي حريمي XL..." '
             f'aria-label="دوّر في منتجات البراندات" autocomplete="off" role="combobox" aria-autocomplete="list" '
             f'aria-controls="sgl" aria-expanded="false"><ul id="sgl" role="listbox" hidden></ul></div><div class="sel">'
@@ -2679,8 +2776,9 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             f'<button class="go" type="submit">دوّر</button>'
             f'<button class="go cam" id="bcam" type="button" title="دوّر بصورة" aria-label="دوّر بصورة">📷 بصورة</button>'
             f'<input id="bphoto" type="file" accept="image/*" hidden></div><p class="sz" id="bpmsg" hidden></p></form>')
-    # search by photo (like the chat's camera button): the page makes the picture small, a model says what it shows,
-    # and those words fill the search box (kind, for men/women, color...). Nothing is saved
+    # search by photo (like the chat's camera button): the page makes the picture small, and the products that look
+    # most like it are shown (app/lookalike.py); before their fingerprints are ready, a model says what it shows and
+    # those words fill the search box (kind, for men/women, color...). Nothing is saved
     form += ('<script>(function(){var b=document.getElementById("bcam"),i=document.getElementById("bphoto"),'
              'm=document.getElementById("bpmsg");function say(t){m.textContent=t;m.hidden=!t}'
              'b.addEventListener("click",function(){i.click()});'
@@ -2691,11 +2789,12 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'g.fillRect(0,0,c.width,c.height);g.drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);'
              'say("بشوف الصورة...");b.disabled=true;'
              'fetch("/api/image",{method:"POST",headers:{"Content-Type":"application/json"},'
-             'body:JSON.stringify({image:c.toDataURL("image/jpeg",0.82),text:"",lang:"ar"})})'
+             'body:JSON.stringify({image:c.toDataURL("image/jpeg",0.82),text:"",lang:"ar",look:true})})'
              '.then(function(r){return r.json().then(function(d){return[r,d]})})'
              '.then(function(x){var r=x[0],d=x[1];b.disabled=false;'
              'if(!r.ok){say(typeof d.detail=="string"?d.detail:"مش قادر أشوف الصور دلوقتي.");return}'
              'if(!d.product){say("مش لاقي منتج واضح في الصورة. صوّره لوحده وقريب، أو اكتب نوعه.");return}'
+             'if(d.look){say("بجيبلك الحاجات اللي شبهها...");location.href="/brands?look="+encodeURIComponent(d.look);return}'
              'say("شايف في الصورة: "+d.label);location.href="/brands?q="+encodeURIComponent(d.label)})'
              '.catch(function(){b.disabled=false;say("مش قادر أشوف الصور دلوقتي.")})};im.src=u})})()</script>')
     # a choice applies at once (shoppers pick a size and expect the list to change, live 2026-12-13); the address
@@ -2731,13 +2830,23 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'else if(e.key=="Enter"&&cur>=0){e.preventDefault();pick(cur)}else if(e.key=="Escape")u.hidden=true});'
              'u.addEventListener("mousedown",function(e){var li=e.target.closest("li");if(li){e.preventDefault();pick(+li.dataset.n)}});'
              'i.addEventListener("blur",function(){setTimeout(function(){u.hidden=true},150)})})()</script>')
-    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new") and k not in ("loose", "hist")}
+    args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new")
+            and k not in ("loose", "hist", "look_gone")}
     pager = (f'<a class="cta" href="/brands?{e(urlencode({**args, "page": page + 1}))}">المنتجات اللي بعدها ←</a>'
              if more else "")
     loose = (f'<p class="when">مالقيناش "{e(f["loose"])}" في أسماء المنتجات، فدي كل اللي يطابق باقي اختياراتك.</p>'
              if f.get("loose") and cards else "")
+    if f.get("look"):
+        loose = ('<p class="when">📷 دي أقرب المنتجات لصورتك من البراندات المصرية، من الأشبه للأقل. '
+                 'تقدر تختار المقاس أو السعر من فوق. <a href="/brands">ارجع لكل المنتجات</a></p>' if cards else "")
+    if f.get("look_gone"):
+        cards, loose = [], ""
     body = (f'{loose}<div class="grid">{"".join(cards)}</div>{pager}' if cards else
-            '<p class="empty">مفيش منتجات بالفلاتر دي دلوقتي. <a href="/brands">امسح الفلاتر</a>.</p>')
+            ('<p class="empty">الصورة دي قديمة شوية ومبقتش محفوظة عندنا. دوس "📷 بصورة" وابعتها تاني.</p>'
+             if f.get("look_gone") else
+             '<p class="empty">مفيش حاجة شبه الصورة بالفلاتر دي. <a href="/brands?look=' + e(f["look"]) + '">شيل الفلاتر</a> '
+             'أو <a href="/brands">ارجع لكل المنتجات</a>.</p>' if f.get("look") else
+             '<p class="empty">مفيش منتجات بالفلاتر دي دلوقتي. <a href="/brands">امسح الفلاتر</a>.</p>'))
     blist = "".join(f'<li><a href="/brands?brand={e(d)}"><span dir="auto">{e(b["name"])}</span>'
                     f'<b>{facets.get("shops", {}).get(d, 0)} منتج</b></a></li>'
                     for d, b in sorted(shops.items(), key=lambda x: -facets.get("shops", {}).get(x[0], 0))

@@ -5,6 +5,7 @@ PC with DATABASE_URL set), so the free server never reads the shops itself.
   python -m scripts.brands discover             web search for new brand shops (the next run reads them)
   python -m scripts.brands add <link> [name]    add a brand's shop (and read it now) or Instagram (as the owner)
   python -m scripts.brands list                 every brand, its state and products
+  python -m scripts.brands looks                look-alike fingerprints of the product pictures that have none
 """
 import asyncio
 import logging
@@ -37,6 +38,8 @@ def main(args: list[str]) -> int:
         print(got)
         if got.get("kind") == "shop":  # read it now: it's on the page in minutes, not at the next run
             _show(asyncio.run(brands.run([brands.domain_of(args[1])])), time.time() - t)
+    elif what == "looks":
+        print(asyncio.run(brands.make_looks()), f"in {time.time() - t:.0f} s")
     elif what == "list":
         for b in db.brand_list():
             print(f"{b['status']:9} {b['platform'] or '-':9} {b['products']:5}  {b['domain']}  {b['name']}  {b['note']}")

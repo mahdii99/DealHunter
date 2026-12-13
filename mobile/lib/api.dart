@@ -224,6 +224,12 @@ class Api {
 
   // --- pages that need no account ---
   Future<Map<String, dynamic>> deals() => get('/api/deals');
+
+  /// Search with a photo (a small JPEG): what product it shows, as words to search, and for clothes a look-alike
+  /// list of the local brands' products (/brands?look=...).
+  Future<Map<String, dynamic>> photo(List<int> jpeg, String words) async =>
+      (await post('/api/image', {'image': 'data:image/jpeg;base64,${base64Encode(jpeg)}', 'text': words, 'lang': 'ar'}))
+          as Map<String, dynamic>;
   Future<List<dynamic>> coupons() async => (await get('/api/coupons'))['coupons'] as List<dynamic>? ?? [];
   /// Request ideas from what's trending now (the server makes them twice a day); [] = keep the built-in ones.
   Future<List<String>> suggestions() async {

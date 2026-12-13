@@ -6,6 +6,7 @@ to the same server as the site (`app/main.py`), so there is no second backend:
 | Screen | Server API |
 | --- | --- |
 | Search chat: ask, recommend, compare, checked offers as they arrive, "search more stores" | `POST /api/chat/stream`, `POST /api/more/stream`, `GET /api/suggestions` |
+| Search with a photo (camera or gallery, made small on the phone), look-alikes from the local brands | `POST /api/image`, `/brands?look=` |
 | Today's deals (our measured discounts vs the stores' claims, sections, search) | `GET /api/deals` |
 | Promo codes | `GET /api/coupons` |
 | Account: Google sign-in (in the browser), price alerts, followed products, saved chats (shared with the site), delete account | `/app/login`, `/api/auth/app-token`, `/api/me`, `/api/notifications`, `/api/watches`, `/api/chats` |

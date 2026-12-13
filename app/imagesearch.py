@@ -66,12 +66,13 @@ async def understand(mime: str, b64: str, words: str = "", lang: str = "ar") -> 
     data = await llm.ask_image_json(prompt, b64, mime)
     found = bool(data.get("product", True)) and bool(_clean(data.get("query")) or _clean(data.get("query_en")))
     if not found:
-        return {"product": False, "query": "", "label": "", "brand": "", "model": ""}
+        return {"product": False, "query": "", "label": "", "kind": "", "brand": "", "model": ""}
     ar, en = _clean(data.get("query")), _clean(data.get("query_en"))
     query = (en or ar) if lang == "en" else (ar or en)
     label = query
     # the shopper's words must reach the search even when the model left them out
     if words and words.lower() not in query.lower():
         query = f"{query}، {words}"
-    return {"product": True, "query": query, "label": label, "brand": _clean(data.get("brand"))[:60],
+    return {"product": True, "query": query, "label": label, "kind": _clean(data.get("kind"))[:40],
+            "brand": _clean(data.get("brand"))[:60],
             "model": _clean(data.get("model"))[:60], "sure": bool(data.get("sure", True))}
