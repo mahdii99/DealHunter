@@ -157,3 +157,10 @@ def test_brands_button_still_answers_when_no_model_can_look(monkeypatch):
 def test_the_model_is_let_go_when_unused(monkeypatch):
     lookalike._model.update(session=object(), used=time.time() - lookalike.LOOK_IDLE - 1)
     assert lookalike.let_go_if_idle() and lookalike._model["session"] is None
+
+
+def test_an_empty_fingerprint_list_is_read_again_soon():
+    lookalike.load_index([])
+    assert not lookalike.index_stale()
+    lookalike._index["at"] -= lookalike.INDEX_EMPTY_SECONDS + 1
+    assert lookalike.index_stale()  # (not 3 hours later: the first fingerprints were being made)

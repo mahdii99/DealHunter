@@ -143,8 +143,13 @@ def load_index(rows: list[tuple[str, str, str, str]]) -> int:
     return len(good)
 
 
+INDEX_EMPTY_SECONDS = 600  # an empty list (fingerprints not made yet) is read again soon, not after 3 hours
+
+
 def index_stale() -> bool:
-    return _index["mat"] is None or time.time() - _index["at"] > INDEX_SECONDS
+    if _index["mat"] is None:
+        return True
+    return time.time() - _index["at"] > (INDEX_SECONDS if len(_index["mat"]) else INDEX_EMPTY_SECONDS)
 
 
 def similar(vec, kind: str = "", gender: str = "", n: int = 60) -> list[tuple[str, float]]:
@@ -167,8 +172,8 @@ def similar(vec, kind: str = "", gender: str = "", n: int = 60) -> list[tuple[st
 
 
 def has_index() -> bool:
-    """Fingerprints of the products were loaded (or not tried yet): a look-alike list can be made."""
-    return _index["mat"] is None or bool(len(_index["mat"]))
+    """Fingerprints of the products were loaded (or are due to be read again): a look-alike list can be made."""
+    return index_stale() or bool(len(_index["mat"]))
 
 
 def new_token() -> str:
