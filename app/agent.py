@@ -30,7 +30,7 @@ import httpx
 
 from . import buybox, pricemodel
 from . import cards as cards_mod
-from . import catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
+from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
 from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
@@ -4068,6 +4068,11 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if not has_words(codes + shelf) and llm.available():
         shelf = shelf + await _catalog_queries(want)
     stocked = await asyncio.to_thread(_catalog_offers, shelf, codes, plan)
+    # Egyptian local brands' own products (app/brands.py, a database read): a clothes request finds them with the
+    # big stores' (each is checked on its own shop before it's shown, like every offer)
+    local = await asyncio.to_thread(_db_safe, local_brands.search_offers, shelf + codes, plan.get("request") or raw) or []
+    seen_local = {p.url for p in stocked}
+    stocked += [p for p in local if p.url not in seen_local]
     # the index's products with the attributes the shopper asked for: checked and shown in seconds, no LLM call
     indexed = await asyncio.to_thread(_index_offers, plan, minp, maxp)
     have = {p.url for p in stocked}

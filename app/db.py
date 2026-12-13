@@ -267,7 +267,34 @@ CREATE TABLE IF NOT EXISTS quota_state (
     reset_at {FLOAT},                   -- when the provider said it renews
     out_until {FLOAT},                  -- the provider said it's used up: skip it until then (kept across restarts)
     at {FLOAT} NOT NULL
-)
+);
+-- Egyptian local clothing brands (app/brands.py): their own shops are read on GitHub's machines (not the server)
+CREATE TABLE IF NOT EXISTS brands (
+    domain TEXT PRIMARY KEY,            -- the shop's site (www. dropped), or ig:<handle> for a brand on Instagram only
+    name TEXT NOT NULL,
+    platform TEXT NOT NULL,             -- shopify / woo / instagram / '' (not known yet)
+    status TEXT NOT NULL,               -- new / active / rejected / ig_new (an Instagram brand the owner hasn't okayed)
+    source TEXT NOT NULL,               -- where we heard of it: submit / owner / search / seed
+    note TEXT NOT NULL,                 -- why it was turned down, or what the last read said
+    instagram TEXT NOT NULL,
+    products INTEGER NOT NULL,          -- products for sale at the last read
+    checked_at {FLOAT},
+    added_at {FLOAT} NOT NULL
+);
+CREATE TABLE IF NOT EXISTS brand_products (
+    url TEXT PRIMARY KEY,               -- the product page on the brand's own shop
+    domain TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL,                 -- brands.KINDS key, or ''
+    gender TEXT NOT NULL,               -- women / men / kids / ''
+    price {FLOAT} NOT NULL,             -- the cheapest size for sale, as the shop's own data said at seen_at
+    old_price {FLOAT},
+    image TEXT NOT NULL,
+    sizes TEXT NOT NULL,                -- |S|M|L|: the sizes for sale ('' = the shop doesn't say per size)
+    all_sizes TEXT NOT NULL,            -- |S|M|L|XL|: every size it comes in
+    seen_at {FLOAT} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS brand_products_domain ON brand_products (domain, seen_at)
 """
 # columns added after a table first went live (CREATE TABLE IF NOT EXISTS doesn't add them to an existing table)
 _ADDED_COLUMNS = ["ALTER TABLE watches ADD COLUMN wanted TEXT NOT NULL DEFAULT ''",
@@ -1230,3 +1257,89 @@ def all_coupons(market: str) -> list[dict]:
 
 def delete_coupon(coupon_id: int) -> bool:
     return _db.count("DELETE FROM coupons WHERE id = ?", (coupon_id,)) > 0
+
+
+# ---- Egyptian local clothing brands (app/brands.py) ----
+_BRAND_COLS = "domain name platform status source note instagram products checked_at added_at"
+_BP_COLS = "url domain title kind gender price old_price image sizes all_sizes seen_at"
+
+
+def brand_add(domain: str, name: str, status: str, source: str, platform: str = "", instagram: str = "") -> bool:
+    """A brand we heard of (False: we already had it)."""
+    return _db.count("INSERT INTO brands (domain, name, platform, status, source, note, instagram, products, added_at) "
+                     "VALUES (?, ?, ?, ?, ?, '', ?, 0, ?) ON CONFLICT (domain) DO NOTHING",
+                     (domain, name[:80], platform, status, source, instagram[:80], time.time())) > 0
+
+
+def brand_list(statuses: tuple[str, ...] = ()) -> list[dict]:
+    where = f" WHERE status IN ({', '.join('?' * len(statuses))})" if statuses else ""
+    return _rows(f"SELECT {', '.join(_BRAND_COLS.split())} FROM brands{where} ORDER BY products DESC, name",
+                 tuple(statuses), _BRAND_COLS)
+
+
+def brand_set(domain: str, **fields) -> None:
+    keys = [k for k in fields if k in _BRAND_COLS.split() and k != "domain"]
+    if keys:
+        _db.run(f"UPDATE brands SET {', '.join(f'{k} = ?' for k in keys)} WHERE domain = ?",
+                (*[fields[k] for k in keys], domain))
+
+
+def brand_delete(domain: str) -> bool:
+    _db.run("DELETE FROM brand_products WHERE domain = ?", (domain,))
+    return _db.count("DELETE FROM brands WHERE domain = ?", (domain,)) > 0
+
+
+def brand_delete_products(domain: str) -> None:
+    _db.run("DELETE FROM brand_products WHERE domain = ?", (domain,))
+
+
+def brand_products_save(domain: str, rows: list[dict], started: float) -> None:
+    """One brand's products just read: the new ones in, the changed ones updated, the ones gone (sold out, taken
+    off the shop) out."""
+    cols = _BP_COLS.split()
+    _db.run_many(f"INSERT INTO brand_products ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
+                 "ON CONFLICT (url) DO UPDATE SET " + ", ".join(f"{c} = excluded.{c}" for c in cols[1:]),
+                 [tuple(r[c] for c in cols) for r in rows])
+    _db.run("DELETE FROM brand_products WHERE domain = ? AND seen_at < ?", (domain, started))
+
+
+def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
+                        max_price: float | None = None, domain: str = "", limit: int = 120,
+                        order: str = "new") -> list[dict]:
+    """Brand products seen since `since` that have all of these title words, the kind, gender (a men's search
+    shows unisex too), size for sale, price cap and shop asked for."""
+    where, args = ["seen_at > ?"], [since]
+    for w in words[:6]:
+        where.append("LOWER(title) LIKE ?")
+        args.append(f"%{w.lower()}%")
+    if kind:
+        where.append("kind = ?")
+        args.append(kind)
+    if gender:
+        where.append("gender IN (?, '')")
+        args.append(gender)
+    if size:
+        where.append("sizes LIKE ?")
+        args.append(f"%|{size}|%")
+    if max_price:
+        where.append("price <= ?")
+        args.append(float(max_price))
+    if domain:
+        where.append("domain = ?")
+        args.append(domain)
+    by = {"cheap": "price ASC", "dear": "price DESC"}.get(order, "seen_at DESC, url")
+    return _rows(f"SELECT {', '.join(_BP_COLS.split())} FROM brand_products WHERE {' AND '.join(where)} "
+                 f"ORDER BY {by} LIMIT ?", (*args, limit), _BP_COLS)
+
+
+def brand_facets(since: float) -> dict:
+    """How many products each shop, kind and size has (the /brands page's filters)."""
+    shops = dict(_db.run("SELECT domain, COUNT(*) FROM brand_products WHERE seen_at > ? GROUP BY domain", (since,)))
+    kinds = dict(_db.run("SELECT kind, COUNT(*) FROM brand_products WHERE seen_at > ? GROUP BY kind", (since,)))
+    sizes: dict[str, int] = {}
+    for (s,) in _db.run("SELECT sizes FROM brand_products WHERE seen_at > ? AND sizes <> ''", (since,)):
+        for x in s.strip("|").split("|"):
+            if x:
+                sizes[x] = sizes.get(x, 0) + 1
+    return {"shops": shops, "kinds": kinds, "sizes": sizes}
+

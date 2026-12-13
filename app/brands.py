@@ -1,0 +1,426 @@
+"""Egyptian local clothing brands, all in one place (mahdy 2026-12-13).
+
+Many small brands aren't on Google's search console, so a web search rarely brings them, and a few sell on Instagram
+only. What we do, all of it legitimately (each shop's robots.txt, no way around any refusal):
+  - hear of a brand: the brand or a shopper sends its link (/brands form), the owner adds it (/admin), or a weekly web
+    search for local brand shops (discover);
+  - check it's an Egyptian shop that sells clothes: Shopify's /meta.json says the shop's country and currency,
+    WooCommerce's public store data says the currency; most products must be clothes, shoes or bags;
+  - read every product with its price, each size and whether that size is for sale, from the shop's own public
+    product data (Shopify /products.json, WooCommerce /wp-json/wc/store/v1/products): no page to parse, no LLM;
+  - a brand on Instagram only goes on the page as a link to its account, with no price (we can't check one:
+    Instagram's terms forbid reading it, and its prices are mostly "in the DM").
+
+The reading runs twice a day on GitHub's machines (workflow "local brands", python -m scripts.brands), which write
+the database directly: the free server (0.1 CPU) only shows the page and answers searches from the table.
+"""
+import asyncio
+import json
+import logging
+import re
+import time
+from urllib.parse import urlparse
+
+import httpx
+
+from . import catalog, db, fetchers, query
+
+log = logging.getLogger("uvicorn.error")
+
+SHOW_HOURS = 30       # a product read longer ago than this isn't shown (its brand's last reads failed)
+MAX_PAGES = 12        # 250 products a page: 3,000 products a brand at most
+PAUSE = 1.5           # seconds between two pages of the same shop
+TIMEOUT = 30
+CLOTHES_SHARE = 0.4   # at least this share of a shop's products must be clothes, shoes or bags
+SEARCH_MAX = 12       # brand products added to a clothes search's first offers
+PER_BRAND = 3         # of one brand
+
+# what kind of thing a product is, from its title and the shop's own product type: the first that matches. The
+# page's filter names them in Arabic
+KINDS = [
+    ("set", "أطقم", r"\bsets?\b|\bco-?ords?\b|\btwo[- ]piece\b|طقم"),
+    ("pajamas", "بيجامات", r"pajama|pyjama|sleepwear|lounge ?wear|nightwear|night ?gown|بيجام"),
+    ("tracksuit", "ترينجات", r"tracksuit|track suit|jogging suit|ترينج"),
+    ("hoodie", "هوديز وسويتشيرت", r"hood(ie|y)|sweat ?shirt|zip[- ]?up|هودي|سويت"),
+    ("jacket", "جواكت وبالطو", r"jacket|coat|blazer|parka|puffer|bomber|gilet|vest|جاكيت|جاكت|بالطو|بليزر"),
+    ("sweater", "بلوفرات وتريكو", r"sweater|pullover|cardigan|knit|jumper|بلوفر|تريكو|كارديجان"),
+    ("dress", "فساتين", r"dress|gown|kaftan|caftan|فستان|فساتين|قفطان"),
+    ("abaya", "عبايات وطرح", r"abaya|hijab|scarf|scarves|shawl|niqab|عباي|طرح|حجاب|اسكارف|شال"),
+    ("jeans", "جينز", r"jeans?|denim|جينز"),
+    ("shorts", "شورتات", r"shorts?\b|bermuda|شورت"),
+    ("skirt", "جيبات", r"skirt|skort|جيب[ةه]?\b|جيبات"),
+    ("pants", "بناطيل", r"pants|trousers?|joggers?|sweatpants|leggings?|cargo|chinos?|culottes?|بنطلون|بنطال|بناطيل|ليجن"),
+    ("tshirt", "تيشيرتات وتوبات", r"t-?shirts?|\btees?\b|\btops?\b|\btank|polo|\bcrop|bodysuit|camisole|تيشيرت|تي شيرت|توب|بولو"),
+    ("shirt", "قمصان", r"\bshirts?\b|blouse|قميص|قمصان|بلوز"),
+    ("underwear", "ملابس داخلية", r"underwear|lingerie|\bbra\b|bralette|panty|panties|boxers?|briefs?|socks?|داخلي|شراب"),
+    ("swim", "مايوهات", r"swim|bikini|burkini|مايوه|بوركيني"),
+    ("shoes", "أحذية", r"shoes?|sneakers?|boots?|sandals?|slippers?|heels|loafers?|flip[- ]?flops?|mules?|كوتشي|حذاء|جزم|صندل|شبشب|بوت"),
+    ("bag", "شنط", r"\bbags?\b|backpack|tote|purse|wallet|clutch|crossbody|شنط|شنطة|محفظ"),
+    ("accessory", "إكسسوارات", r"\bcaps?\b|\bhats?\b|beanie|belt|gloves?|sunglasses|jewel|necklace|bracelet|earrings?|rings?\b|watch|كاب|حزام|اكسسوار|سلسل|انسيال|حلق|خاتم"),
+]
+_KIND_RX = [(k, re.compile(rx, re.I)) for k, _, rx in KINDS]
+KIND_NAMES = {k: ar for k, ar, _ in KINDS}
+KIDS = re.compile(r"\bkids?\b|\bchildren\b|\bboys?\b|\bgirls?\b|\bbaby\b|toddler|junior|اطفال|أطفال|ولادي|بناتي|بيبي", re.I)
+UNISEX = re.compile(r"unisex|يونيسكس", re.I)
+GENDER_NAMES = {"women": "حريمي", "men": "رجالي", "kids": "أطفال"}
+# the size option's name in a shop's data ("Size", "Kids Size", "مقاس"...), and the size words written one way
+SIZE_OPTION = re.compile(r"size|مقاس|المقاس|taille", re.I)
+_SIZE_SAME = {"XXS": "2XS", "XXL": "2XL", "XXXL": "3XL", "XXXXL": "4XL", "X-SMALL": "XS", "EXTRA SMALL": "XS",
+              "SMALL": "S", "MEDIUM": "M", "LARGE": "L", "X-LARGE": "XL", "EXTRA LARGE": "XL", "XX-LARGE": "2XL",
+              "2X-LARGE": "2XL", "XXX-LARGE": "3XL", "ONE SIZE": "ONE SIZE", "FREE SIZE": "ONE SIZE", "FREESIZE": "ONE SIZE"}
+SIZE_ORDER = ["2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "ONE SIZE"]
+
+
+def kind_of(*texts: str) -> str:
+    """The product's kind (a KINDS key), from its title first, then the shop's product type; '' when none says."""
+    for text in texts:
+        for k, rx in _KIND_RX:
+            if text and rx.search(text):
+                return k
+    return ""
+
+
+def gender_of(text: str) -> str:
+    if KIDS.search(text or ""):
+        return "kids"
+    if UNISEX.search(text or ""):
+        return ""
+    t = (text or "").lower()
+    women, men = re.search(query.GENDERS["women"], t), re.search(query.GENDERS["men"], t)
+    return "women" if women and not men else "men" if men and not women else ""
+
+
+def size_name(value: str) -> str:
+    """"x-large" -> "XL", "XXL" -> "2XL", "42" -> "42", "S/M" kept as is."""
+    v = " ".join(str(value or "").upper().split())
+    return _SIZE_SAME.get(v, v)[:12]
+
+
+def sizes_text(sizes) -> str:
+    """|S|M|L|: sizes in shop order, for a LIKE '%|M|%' filter."""
+    out = []
+    for s in sizes:
+        if s and s not in out:
+            out.append(s)
+    return "|" + "|".join(out) + "|" if out else ""
+
+
+def size_key(s: str):
+    if s in SIZE_ORDER:
+        return (0, SIZE_ORDER.index(s), s)
+    n = re.match(r"\d+(\.\d+)?", s)
+    return (1, float(n.group()), s) if n else (2, 0, s)
+
+
+def domain_of(link: str) -> str:
+    """"https://www.Brand.com/x" -> "brand.com"; '' when it isn't a web address."""
+    link = (link or "").strip()
+    host = (urlparse(link if "//" in link else "//" + link).hostname or "").lower()
+    host = host.removeprefix("www.")
+    return host if re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host) else ""
+
+
+INSTAGRAM = re.compile(r"(?:instagram\.com/|^@)([A-Za-z0-9._]{2,30})", re.I)
+
+
+def instagram_of(link: str) -> str:
+    """The account name in an Instagram link or "@name"; ''."""
+    m = INSTAGRAM.search((link or "").strip())
+    name = m.group(1).strip(".").lower() if m else ""
+    return "" if name in {"p", "reel", "reels", "explore", "stories", "accounts"} else name
+
+
+# ---- reading one shop (on GitHub's machines) ----
+
+def _shopify_rows(items: list, base: str, domain: str, now: float) -> list[dict]:
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or not it.get("title") or not it.get("handle"):
+            continue
+        variants = [v for v in it.get("variants") or [] if isinstance(v, dict)]
+        options = [o for o in it.get("options") or [] if isinstance(o, dict)]
+        at = next((i for i, o in enumerate(options) if SIZE_OPTION.search(str(o.get("name") or ""))), None)
+        size = (lambda v: size_name(v.get(f"option{at + 1}") or "")) if at is not None and at < 3 else (lambda v: "")
+        sale = [v for v in variants if v.get("available") is True]
+        prices = [(p, v) for v in sale if (p := _price(v.get("price")))]
+        if not prices:  # nothing for sale: not shown (it comes back when the shop has it again)
+            continue
+        price, cheapest = min(prices, key=lambda x: x[0])
+        old = _price(cheapest.get("compare_at_price"))
+        imgs = [i for i in it.get("images") or [] if isinstance(i, dict) and i.get("src")]
+        title = " ".join(str(it["title"]).split())[:200]
+        about = " ".join([title, str(it.get("product_type") or ""), " ".join(it.get("tags") or [])
+                          if isinstance(it.get("tags"), list) else str(it.get("tags") or "")])
+        out.append({"url": f"{base}/products/{it['handle']}", "domain": domain, "title": title,
+                    "kind": kind_of(title, str(it.get("product_type") or "")), "gender": gender_of(about),
+                    "price": price, "old_price": old if old and old > price else None,
+                    "image": str(imgs[0]["src"])[:1000] if imgs else "",
+                    "sizes": sizes_text(size(v) for v in sale), "all_sizes": sizes_text(size(v) for v in variants),
+                    "seen_at": now})
+    return out
+
+
+def _price(v) -> float | None:
+    try:
+        p = float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+    return round(p, 2) if p >= 5 else None
+
+
+def _woo_rows(items: list, domain: str, now: float) -> list[dict]:
+    """WooCommerce's public data says a product's sizes but not which are for sale (that's one more call per
+    product): the sizes it comes in are kept, its sizes for sale stay '' (a size filter doesn't find it)."""
+    out = []
+    for it in items:
+        if not isinstance(it, dict) or not it.get("name") or not it.get("permalink") or it.get("is_in_stock") is False:
+            continue
+        pr = it.get("prices") if isinstance(it.get("prices"), dict) else {}
+        unit = 10 ** int(pr.get("currency_minor_unit") or 0)
+        price = _price((int(pr["price"]) / unit) if str(pr.get("price") or "").isdigit() else None)
+        if not price:
+            continue
+        old = _price((int(pr["regular_price"]) / unit) if str(pr.get("regular_price") or "").isdigit() else None)
+        sizes = [size_name(t.get("name") or "") for a in it.get("attributes") or [] if isinstance(a, dict)
+                 and SIZE_OPTION.search(str(a.get("name") or "")) for t in a.get("terms") or [] if isinstance(t, dict)]
+        cats = " ".join(str(c.get("name") or "") for c in it.get("categories") or [] if isinstance(c, dict))
+        title = " ".join(re.sub(r"<[^<>]*>", " ", str(it["name"])).split())[:200]
+        imgs = [i for i in it.get("images") or [] if isinstance(i, dict) and i.get("src")]
+        out.append({"url": str(it["permalink"])[:1000], "domain": domain, "title": title,
+                    "kind": kind_of(title, cats), "gender": gender_of(f"{title} {cats}"), "price": price,
+                    "old_price": old if old and old > price else None,
+                    "image": str(imgs[0]["src"])[:1000] if imgs else "", "sizes": "",
+                    "all_sizes": sizes_text(sizes), "seen_at": now})
+    return out
+
+
+class NotABrand(Exception):
+    """Why a shop isn't on the page (it isn't Egyptian, doesn't sell clothes, robots.txt closes its data...)."""
+
+
+async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response | None:
+    if not await fetchers.robots_allows(client, url):
+        raise NotABrand("robots.txt مقفول على بيانات المنتجات")
+    try:
+        return await client.get(url, headers={**catalog.BOT_HEADERS, "Accept": "application/json"},
+                                follow_redirects=True, timeout=TIMEOUT)
+    except httpx.HTTPError as e:
+        log.info("brands: %s: %s", url, type(e).__name__)
+        return None
+
+
+def _json(r: httpx.Response | None):
+    if r is None or r.status_code != 200:
+        return None
+    try:
+        return r.json()
+    except ValueError:
+        return None
+
+
+async def read_shop(client: httpx.AsyncClient, domain: str, platform: str = "") -> dict:
+    """Every product of one brand's shop: {"platform", "name", "rows"}. NotABrand when it isn't an Egyptian clothes
+    shop we can read; an empty rows list when the shop didn't answer this time."""
+    base, now = f"https://{domain}", time.time()
+    name = ""
+    if platform in ("", "shopify"):
+        meta = _json(await _get(client, f"{base}/meta.json"))
+        if isinstance(meta, dict) and meta.get("myshopify_domain"):
+            if (meta.get("currency") or "EGP") != "EGP":  # (some Egyptian brands register the shop abroad)
+                raise NotABrand(f"مش متجر مصري ({meta.get('country')}, {meta.get('currency')})")
+            name, rows = " ".join(str(meta.get("name") or "").split()), []
+            for n in range(1, MAX_PAGES + 1):
+                if n > 1:
+                    await asyncio.sleep(PAUSE)
+                got = _json(await _get(client, f"{base}/products.json?limit=250&page={n}"))
+                items = got.get("products") if isinstance(got, dict) else None
+                if not items:
+                    break
+                rows += _shopify_rows(items, base, domain, now)
+            return {"platform": "shopify", "name": name, "rows": _clothes(rows)}
+        if platform == "shopify":
+            return {"platform": "shopify", "name": "", "rows": []}
+    rows = []
+    for n in range(1, MAX_PAGES + 1):
+        if n > 1:
+            await asyncio.sleep(PAUSE)
+        got = _json(await _get(client, f"{base}/wp-json/wc/store/v1/products?per_page=100&page={n}"))
+        if not isinstance(got, list) or not got:
+            break
+        cur = next((x.get("prices", {}).get("currency_code") for x in got if isinstance(x, dict)
+                    and isinstance(x.get("prices"), dict)), "EGP")
+        if cur != "EGP":
+            raise NotABrand(f"مش متجر مصري ({cur})")
+        rows += _woo_rows(got, domain, now)
+    if not rows and not platform:
+        raise NotABrand("مش Shopify ولا WooCommerce (مفيش بيانات منتجات عامة نقراها)")
+    return {"platform": "woo", "name": name, "rows": _clothes(rows)}
+
+
+def _clothes(rows: list[dict]) -> list[dict]:
+    if rows and sum(1 for r in rows if r["kind"]) / len(rows) < CLOTHES_SHARE:
+        raise NotABrand("أغلب منتجاته مش لبس")
+    return rows
+
+
+async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None = None) -> dict:
+    """Reads every brand (new ones checked first) or these, three shops at a time. Returns what happened per shop."""
+    rows = await asyncio.to_thread(db.brand_list, ("new", "active"))
+    if domains:
+        rows = [b for b in rows if b["domain"] in domains]
+    report: dict[str, str] = {}
+    own = client is None
+    client = client or httpx.AsyncClient()
+    sem = asyncio.Semaphore(3)
+
+    async def one(b: dict):
+        d, started = b["domain"], time.time()
+        async with sem:
+            try:
+                got = await read_shop(client, d, b["platform"] if b["status"] == "active" else "")
+            except NotABrand as e:
+                await asyncio.to_thread(db.brand_set, d, status="rejected", note=str(e)[:200],
+                                        checked_at=time.time(), products=0)
+                await asyncio.to_thread(db.brand_delete_products, d)
+                report[d] = f"rejected: {e}"
+                return
+            except Exception as e:  # one shop's surprise mustn't stop the others
+                report[d] = f"error: {type(e).__name__}: {e}"[:200]
+                await asyncio.to_thread(db.brand_set, d, note=report[d], checked_at=time.time())
+                return
+        if not got["rows"]:  # didn't answer this time: its products stay until they're SHOW_HOURS old
+            report[d] = "no answer"
+            await asyncio.to_thread(db.brand_set, d, note="الموقع مردّش المرة دي", checked_at=time.time())
+            return
+        await asyncio.to_thread(db.brand_products_save, d, got["rows"], started)
+        fields = {"status": "active", "platform": got["platform"], "products": len(got["rows"]), "note": "",
+                  "checked_at": time.time()}
+        if got["name"] and b["name"] in ("", d):
+            fields["name"] = got["name"][:80]
+        await asyncio.to_thread(lambda: db.brand_set(d, **fields))
+        report[d] = f"{len(got['rows'])} products"
+
+    try:
+        await asyncio.gather(*(one(b) for b in sorted(rows, key=lambda b: b["status"] != "new")))
+    finally:
+        if own:
+            await client.aclose()
+    return report
+
+
+# ---- hearing of new brands ----
+
+# the weekly web search for brand shops: what a shopper or a blog writes about Egyptian local brands
+DISCOVER_QUERIES = [
+    "Egyptian local brand clothing online store", "local brand Egypt streetwear shop", "local brand Egypt hoodies",
+    "Egyptian local brand women dresses shop online", "Egyptian modest wear local brand", "local brand Egypt t-shirts",
+    "Egyptian local brand men's clothing", "local brand Egypt sneakers shoes", "Egyptian local brand bags",
+    "Egyptian local brand kids clothing", "Egyptian local brand activewear", "Egyptian local brand abaya",
+    "Egyptian local brand pajamas loungewear", "Egyptian local brand denim jeans", "Egyptian local brand swimwear",
+    "براند مصري ملابس اونلاين", "لوكال براند مصري هوديز", "لوكال براند مصري فساتين", "براند مصري ملابس رجالي",
+    "لوكال براند مصري ملابس محجبات", "براند مصري ملابس اطفال", "براند مصري احذية", "لوكال براند مصري شنط",
+]
+# sites that are never one brand's own shop
+NOT_SHOPS = ("instagram.com", "facebook.com", "tiktok.com", "youtube.com", "twitter.com", "x.com", "pinterest.com",
+             "linkedin.com", "wikipedia.org", "amazon.eg", "amazon.com", "noon.com", "jumia.com.eg", "reddit.com",
+             "google.com", "medium.com", "blogspot.com", "wordpress.com", "cairo360.com", "egyptianstreets.com",
+             "scoopempire.com", "storecensus.com", "shopify.com", "myshopify.com", "dnb.com", "linktr.ee",
+             "namshi.com", "shein.com", "trendyol.com", "6thstreet.com", "ounass.com", "zara.com", "hm.com",
+             "defacto.com", "lcwaikiki.com", "max-fashion.com", "centrepointstores.com", "aliexpress.com")
+
+
+def _not_shop(d: str) -> bool:
+    return any(d == x or d.endswith("." + x) for x in NOT_SHOPS) or d.endswith((".gov.eg", ".edu.eg", ".gov", ".edu"))
+
+
+async def discover(client: httpx.AsyncClient | None = None, queries: list[str] | None = None) -> list[str]:
+    """Shops the web search names for local brand queries, added as new (the next read checks each one: Egyptian,
+    clothes, readable). Returns the new ones."""
+    from . import websearch  # (not needed by the reading)
+    own = client is None
+    client = client or httpx.AsyncClient()
+    known = {b["domain"] for b in await asyncio.to_thread(db.brand_list)}
+    new: list[str] = []
+    try:
+        for q in queries or DISCOVER_QUERIES:
+            try:
+                hits = await websearch.search(client, q, max_results=30)
+            except Exception as e:
+                log.info("brands: search %r: %s", q, e)
+                continue
+            for h in hits:
+                d = domain_of(h.get("url") or "")
+                if d and d not in known and not _not_shop(d):
+                    known.add(d)
+                    if await asyncio.to_thread(db.brand_add, d, d, "new", "search"):
+                        new.append(d)
+            await asyncio.sleep(1)
+    finally:
+        if own:
+            await client.aclose()
+    return new
+
+
+def submit(link: str, name: str = "", source: str = "submit") -> dict:
+    """A brand someone sent us: its shop's link (read and checked by the next run) or its Instagram (on the page
+    once the owner okays it in /admin). {"ok", "kind": "shop" / "instagram", "new"} or {"ok": False, "why"}."""
+    name = " ".join((name or "").split())[:80]
+    ig = instagram_of(link)
+    if ig:
+        status = "active" if source == "owner" else "ig_new"
+        new = db.brand_add(f"ig:{ig}", name or ig, status, source, "instagram", ig)
+        if not new and source == "owner":
+            db.brand_set(f"ig:{ig}", status="active")
+        return {"ok": True, "kind": "instagram", "new": new}
+    d = domain_of(link)
+    if not d:
+        return {"ok": False, "why": "اكتب لينك موقع البراند أو أكونت الانستجرام"}
+    if _not_shop(d):
+        return {"ok": False, "why": "ده مش موقع البراند نفسه: ابعت لينك موقعه أو أكونت الانستجرام"}
+    new = db.brand_add(d, name or d, "new", source)
+    if not new and source == "owner":  # the owner adds again a shop turned down earlier: read it again
+        db.brand_set(d, status="new", note="")
+    return {"ok": True, "kind": "shop", "new": new}
+
+
+# ---- on the server: the page and the searches (database reads only) ----
+
+def shown_since() -> float:
+    return time.time() - SHOW_HOURS * 3600
+
+
+def search_offers(texts: list[str], request: str) -> list:
+    """Brand products for a clothes search: titles with the request's English words, of the kind it asks for,
+    PER_BRAND each so many brands show. Each is still checked on its own shop before it's shown."""
+    from .models import Product
+    from .stores import shopify
+    if not query.kinds_in(" ".join(texts + [request])) & query.WEAR_KINDS and not kind_of(" ".join(texts + [request])):
+        return []
+    kind = kind_of(" ".join(texts + [request]))
+    gender = ""
+    for g in ("women", "men"):
+        if re.search(query.GENDERS[g], query._folded(request + " " + " ".join(texts))):
+            gender = gender or g
+    size = next((size_name(m) for m in re.findall(r"\b(XXX?L|XX?S|XL|[SML]|[2-5]XL)\b", request + " " + " ".join(texts))), "")
+    rows = db.brand_products_find(shown_since(), (), kind, gender, "", None, "", 400, "new") if kind else []
+    words = [w for w in re.findall(r"[a-z0-9]{3,}", " ".join(texts).lower())
+             if w not in {"egypt", "price", "for", "with", "and", "the", "local", "brand", "men", "women", "size"}]
+    def fit(r):  # the request's other words in the title, and the size for sale, first
+        t = r["title"].lower()
+        return (-(size and f"|{size}|" in r["sizes"]), -sum(w in t for w in words))
+    rows.sort(key=fit)
+    names = {b["domain"]: b["name"] for b in db.brand_list(("active",))} if rows else {}
+    out, per = [], {}
+    for r in rows:
+        if per.get(r["domain"], 0) >= PER_BRAND:
+            continue
+        per[r["domain"]] = per.get(r["domain"], 0) + 1
+        p = Product(store=names.get(r["domain"]) or r["domain"], title=r["title"], price=r["price"], url=r["url"], image=r["image"] or None,
+                    old_price=r["old_price"], in_stock=True)
+        p.trusted, p.trust_score, p.trust_signals = False, 60, ["براند مصري"]
+        if r["url"].split("/products/")[0].count("/") == 2 and "/products/" in r["url"]:
+            shopify.remember(r["url"])  # its stock and size are checked on its small live data, not its page
+        out.append(p)
+        if len(out) >= SEARCH_MAX:
+            break
+    return out

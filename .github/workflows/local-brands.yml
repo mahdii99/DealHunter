@@ -1,0 +1,39 @@
+# Egyptian local clothing brands (app/brands.py): reads every brand's products (price, sizes for sale) from its own
+# shop's public data twice a day, and once a week looks for new brand shops on the web. Runs here, not on the site's
+# free server, and writes the same database (DATABASE_URL secret). By hand: Actions -> local brands -> Run workflow.
+name: local brands
+on:
+  schedule:
+    - cron: "10 4 * * *"   # 06:10 Cairo
+    - cron: "10 15 * * *"  # 17:10 Cairo
+    - cron: "40 2 * * 1"   # Mondays 04:40 Cairo: new brands from the web search
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "run = read every brand, discover = look for new brands first"
+        default: run
+        type: choice
+        options: [run, discover]
+permissions:
+  contents: read
+concurrency:
+  group: local-brands
+jobs:
+  brands:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - name: Look for new brands
+        if: github.event.schedule == '40 2 * * 1' || inputs.task == 'discover'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m scripts.brands discover
+      - name: Read every brand
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python -m scripts.brands run

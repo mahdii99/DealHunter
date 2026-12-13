@@ -153,6 +153,17 @@
         <p class="err" id="couponErr"></p>
         <div class="scroll" id="couponList"></div>
       </section>
+      <section class="card wide" id="brandsCard"><h2>البراندات المصرية (صفحة <a href="/brands" target="_blank">/brands</a>)</h2>
+        <p class="muted">ضيف لينك موقع البراند (بيتقري في المراجعة الجاية، مرتين في اليوم على GitHub، ولو مش متجر لبس مصري بيترفض لوحده) أو أكونت الانستجرام (بيظهر على طول، لينك من غير سعر).
+          اللي الناس بتبعته من الصفحة: المواقع بتتقري لوحدها، والانستجرام بيستنى "وافق" هنا.</p>
+        <form id="brandForm" class="cform">
+          <input name="link" placeholder="لينك الموقع أو instagram.com/..." required maxlength="300" dir="ltr" class="w2">
+          <input name="name" placeholder="اسم البراند" maxlength="80">
+          <button class="btn primary" type="submit">ضيف البراند</button>
+        </form>
+        <p class="err" id="brandErr"></p>
+        <div class="scroll" id="brandList"></div>
+      </section>
       <section class="card wide note">
         <b>هتعرف إزاي إن حد اشترى؟</b> الموقع بيشوف لحد ما الزائر يضغط على لينك المتجر بس، وده اللي في الجداول فوق.
         الشرا نفسه بيحصل في موقع المتجر، فالمتجر بس هو اللي يعرفه. الحل إنك تشترك في برنامج التسويق بالعمولة
@@ -434,6 +445,7 @@ async function load() {
   $('#login').hidden = true; $('#dash').hidden = false;
   draw();
   loadCoupons();
+  loadBrands();
   loadTraffic();
 }
 
@@ -518,6 +530,35 @@ $('#couponList').addEventListener('click', async e => {
   b.disabled = true;
   await fetch('/api/admin/coupons/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
   loadCoupons();
+});
+const BRAND_STATUS = {active: 'ظاهر', new: 'جديد (بيتقري المرة الجاية)', rejected: 'مرفوض', ig_new: 'انستجرام مستني موافقتك'};
+async function loadBrands() {
+  const r = await fetch('/api/admin/brands').catch(() => null);
+  if (!r || !r.ok) return;
+  const {brands} = await r.json();
+  brands.sort((a, b) => (a.status === 'ig_new' ? -1 : 0) - (b.status === 'ig_new' ? -1 : 0));
+  $('#brandList').innerHTML = table(brands, [
+    ['البراند', b => `<td dir="auto">${b.platform === 'instagram' ? `<a href="https://www.instagram.com/${esc(b.instagram)}/" target="_blank" rel="noopener noreferrer">${esc(b.name)}</a>` : `<a href="https://${esc(b.domain)}" target="_blank" rel="noopener noreferrer">${esc(b.name)}</a>`}</td>`],
+    ['الحالة', b => `<td><span class="pill${b.status === 'rejected' ? ' warn' : ''}">${BRAND_STATUS[b.status] || esc(b.status)}</span> <span class="muted">${esc(b.note || '')}</span></td>`],
+    ['منتجات', b => `<td class="n">${b.platform === 'instagram' ? '—' : num(b.products)}</td>`],
+    ['منين', b => `<td class="muted">${esc(b.source)}</td>`],
+    ['', b => `<td>${b.status === 'ig_new' || b.status === 'rejected' ? `<button class="btn" type="button" data-b="${esc(b.domain)}" data-a="ok">وافق</button> ` : ''}${b.status === 'active' || b.status === 'ig_new' ? `<button class="btn" type="button" data-b="${esc(b.domain)}" data-a="hide">شيله</button> ` : ''}<button class="btn" type="button" data-b="${esc(b.domain)}" data-a="delete">امسح</button></td>`]], 'مفيش براندات لسه.');
+}
+$('#brandForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#brandErr').textContent = '';
+  const body = Object.fromEntries(new FormData(e.target));
+  const r = await fetch('/api/admin/brands', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => null);
+  if (r && r.ok) { e.target.reset(); return loadBrands(); }
+  const why = r ? (await r.json().catch(() => ({}))).detail : 'مفيش اتصال';
+  $('#brandErr').textContent = 'متضافش: ' + (typeof why === 'string' ? why : 'اتأكد من اللينك');
+});
+$('#brandList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-b]');
+  if (!b) return;
+  b.disabled = true;
+  await fetch(`/api/admin/brands/${encodeURIComponent(b.dataset.b)}/${b.dataset.a}`, {method: 'POST'}).catch(() => {});
+  loadBrands();
 });
 let resizeT; addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (data) drawChart(); }, 150); });
 $('#metricTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { metric = b.dataset.m; drawChart(); } });
