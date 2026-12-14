@@ -90,10 +90,23 @@ def test_a_known_shopify_shop_is_checked_with_its_small_data_not_its_huge_page(m
     assert shown[0].image == "https://cdn.shopify.com/a.jpg"
 
 
-def test_a_new_shopify_shop_is_learned_from_its_page(monkeypatch):
+def test_a_new_shopify_shop_is_learned_from_its_data(monkeypatch):
+    """Small clothes shops' big pages often don't open in time on the free server (live 2026-12-14: 13 of 16): a
+    "/products/" page of a shop not known either way is asked for its small ".js" data first."""
     url = "https://newshop.example/products/anker-soundcore-c30i"
     monkeypatch.setattr(shopify, "_HOSTS", set(shopify._HOSTS))
+    monkeypatch.setattr(shopify, "_NOT_HOSTS", set())
     assert not shopify.known(url)
     (shown, _, _), asked = _count(monkeypatch, _data(("White", 258000, True)), url)
-    assert "/products/anker-soundcore-c30i" in asked and shown  # page first, then its live data
+    assert asked == ["/products/anker-soundcore-c30i.js"] and shown  # the page itself never opened
     assert shopify.known(url) and not shopify.known("https://newshop.example/collections/all")
+
+
+def test_a_shop_whose_data_isnt_shopify_is_opened_and_remembered(monkeypatch):
+    url = "https://other.example/products/anker-soundcore-c30i"
+    monkeypatch.setattr(shopify, "_HOSTS", set(shopify._HOSTS))
+    monkeypatch.setattr(shopify, "_NOT_HOSTS", set())
+    page = PAGE.replace("https://dreamstores-eg.com/cdn/shop/t/1/x.css", "/x.css").replace(URL, url)
+    (shown, _, _), asked = _count(monkeypatch, "<html>not found</html>", url, page=page)
+    assert asked == ["/products/anker-soundcore-c30i.js", "/products/anker-soundcore-c30i"]
+    assert not shopify.maybe(url)  # next time its page straight away

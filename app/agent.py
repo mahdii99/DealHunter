@@ -5189,6 +5189,7 @@ VERIFY_LLM_DEADLINE = 18  # those LLM reads
 VERIFY_TOTAL = 18     # the whole check of a search's results (pages, reader, LLM reads), seconds
 VERIFY_LLM_MIN = 5     # ... the LLM reads always get at least this
 VERIFY_LLM_PARALLEL = 6   # read at once (each on another model)
+SHOP_DATA_TRY_TIMEOUT = 4  # a shop's ".js" product data tried before its page, when we don't know if it's Shopify
 
 
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
@@ -5405,23 +5406,28 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
 
         checks: dict[int, asyncio.Future] = {}
 
-        async def shop_data(p: Product):
-            """A known Shopify shop's product: its small live data (address + ".js"), not its huge page. None when
-            that didn't answer (the page is opened instead)."""
+        async def shop_data(p: Product, trying: bool = False):
+            """A Shopify shop's product: its small live data (address + ".js"), not its huge page. None when that
+            didn't answer (the page is opened instead). `trying`: a shop not known to run on Shopify yet: a short
+            wait, and what it answered is remembered either way."""
             url = shopify.product_data_url(p.url)
+            wait = SHOP_DATA_TRY_TIMEOUT if trying else PAGE_TIMEOUT
             try:
                 if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
                     return None
                 async with _host_sem(url), sem:
-                    r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+                    r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=wait)
             except Exception as e:
                 log.info("agent: %s data: %s", p.store, type(e).__name__)
                 return None
             got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
+            if trying:
+                (shopify.remember if got else shopify.forget)(p.url)
             return (got, shopify.live_html(r.text)) if got else None
 
         async def fetch(i: int, p: Product):
-            if shopify.known(p.url) and (res := await shop_data(p)) is not None:
+            if (shopify.known(p.url) and (res := await shop_data(p)) is not None
+                    or shopify.maybe(p.url) and (res := await shop_data(p, trying=True)) is not None):
                 checks[i] = asyncio.ensure_future(check(p, res))
                 return res
             if woo.known(p.url):  # a WooCommerce shop's product: its own live data (price, stock), not its page

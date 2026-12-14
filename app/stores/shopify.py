@@ -139,6 +139,22 @@ def remember(url: str) -> None:
     _HOSTS.add((urlparse(url).hostname or "").lower())
 
 
+_NOT_HOSTS: set[str] = set()  # shops whose "/products/<handle>.js" wasn't Shopify's data: their pages are opened
+
+
+def forget(url: str) -> None:
+    _NOT_HOSTS.add((urlparse(url).hostname or "").lower())
+
+
+def maybe(url: str) -> bool:
+    """A "/products/<handle>" page of a shop not yet known either way: most small Egyptian clothes and beauty shops
+    run on Shopify, and their small ".js" data arrives where their big page times out on the free server (live
+    2026-12-09/14: 13 of 16 result pages of small clothes shops didn't open in time)."""
+    parts = urlparse(url)
+    host = (parts.hostname or "").lower()
+    return "/products/" in parts.path and host not in _HOSTS and host not in _NOT_HOSTS
+
+
 def known(url: str) -> bool:
     """A product page (/products/<handle>) of a shop we know runs on Shopify."""
     parts = urlparse(url)
