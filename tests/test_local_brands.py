@@ -438,3 +438,25 @@ def test_the_phone_app_gets_the_brands_page_as_data():
     # the page still shows the same products after sharing its code with the app
     page = c.get("/brands").text
     assert "Zip Hoodie" in page and "M · L" in page and "بييجي مقاسات" in page
+
+
+def test_a_shop_that_sorts_its_products_in_gender_collections_gives_them_that_gender():
+    # live 2026-12-14: Stem & Stitch writes no gender on its jackets but lists them under "Winter Men"/"Winter Women"
+    items = [_product("heritage", "The heritage jacket", "Casual", [("L", True)]),
+             _product("wool", "Women Wool Jacket", "Casual", [("L", True)]),
+             _product("cardi", "Crochet Cardigan", "Casual", [("M", True)]),
+             _product("both", "Basic Hoodie", "", [("M", True)])]
+    client, seen = _shop({
+        "/meta.json": META, "/products.json?limit=250&page=1": {"products": items}, "/products.json": {"products": []},
+        "/collections.json": {"collections": [{"handle": "winter-men", "title": "Winter Men", "products_count": 2},
+                                              {"handle": "winter-women", "title": "Winter Women", "products_count": 3},
+                                              {"handle": "sweater", "title": "Winter Collection"}]},
+        "/collections/winter-men/products.json": {"products": [{"handle": "heritage"}, {"handle": "both"}]},
+        "/collections/winter-women/products.json": {"products": [{"handle": "cardi"}, {"handle": "both"},
+                                                                 {"handle": "wool"}]},
+    })
+    got = asyncio.run(brands.read_shop(client, "mavin.com"))
+    genders = {r["title"]: r["gender"] for r in got["rows"]}
+    assert genders == {"The heritage jacket": "men", "Women Wool Jacket": "women", "Crochet Cardigan": "women",
+                       "Basic Hoodie": ""}
+    assert not any(p.startswith("/collections/sweater/") for p in seen)  # no gender in its name: not read
