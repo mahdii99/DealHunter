@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -207,15 +207,19 @@ async def sitemap(request: Request):
     urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact",
                                                                      "/privacy", "/terms"))
     listed = await _db(pages.listed, default=[]) or []
+    urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url>"
     for p in listed:
-        urls += (f"<url><loc>{site}/p/{p['slug']}</loc>"
-                 f"<lastmod>{strftime('%Y-%m-%d', gmtime(p['checked_at']))}</lastmod></url>")
+        day = strftime('%Y-%m-%d', gmtime(p['checked_at']))
+        for lang in ("", "/en"):  # each product page in Arabic and English (they name each other: hreflang)
+            urls += f"<url><loc>{site}{lang}/p/{p['slug']}</loc><lastmod>{day}</lastmod></url>"
     index = await _price_index(listed)
     if index:
-        urls += f"<url><loc>{site}/prices</loc></url>"
+        urls += f"<url><loc>{site}/prices</loc></url><url><loc>{site}/en/prices</loc></url>"
     for g in index.values():
         when = max((i.get("checked_at") or 0) for i in g["items"]) or time.time()
-        urls += f"<url><loc>{site}/prices/{g['path']}</loc><lastmod>{strftime('%Y-%m-%d', gmtime(when))}</lastmod></url>"
+        for lang in ("", "/en"):
+            urls += (f"<url><loc>{site}{lang}/prices/{g['path']}</loc>"
+                     f"<lastmod>{strftime('%Y-%m-%d', gmtime(when))}</lastmod></url>")
     return Response('<?xml version="1.0" encoding="UTF-8"?>'
                     f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>',
                     media_type="application/xml")
@@ -3833,6 +3837,10 @@ def _shell(page: str, site: str, head: str = "") -> str:
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
                    for k, t in (("deals", "🔥 العروض"), ("brands", "👕 براندات مصرية"), ("p", "📱 الأسعار"),
                                 ("prices", "📊 مؤشر الأسعار"), ("coupons", "🏷️ أكواد الخصم")))
+    en = english.twin(page)
+    if en:  # the page's English twin: Google shows each to searches in its language (hreflang), visitors switch here
+        head = english.alternates(site, page, en) + head
+        tabs += f'<a href="/{en}" hreflang="en" lang="en">English</a>'
     return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
             .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", _aff_note()).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
@@ -4078,3 +4086,342 @@ async def health():
     # async: answered on the event loop itself, never queued behind the worker threads (Render's health check
     # gives 5 s before it counts the server as down)
     return {"ok": True}
+
+
+# ---- English pages (/en ...): the same checked prices for searches in English (app/english.py) ----
+
+def _money_en(n: float) -> str:
+    return f"EGP {n:,.0f}"
+
+
+def _shell_en(page: str, site: str, head: str = "", ar_page: str | None = None) -> str:
+    """The site's page frame in English: left to right, English tabs (price pages in English, the rest Arabic-only for
+    now), its Arabic twin named for search engines (hreflang) and one tap away."""
+    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
+                   for k, t in (("en/p", "📱 Prices"), ("en/prices", "📊 Price index"), ("deals", "🔥 Deals"),
+                                ("brands", "👕 Egyptian brands")))
+    if ar_page is not None:
+        head = english.alternates(site, ar_page, page) + head
+        tabs += f'<a href="/{ar_page}" hreflang="ar" lang="ar">عربي</a>'
+    rules = affiliate.rules()
+    aff = (f'<p class="aff">{english.AFF_NOTE}{english.AMAZON_NOTE if any("amazon." in d for d in rules) else ""}</p>'
+           if rules else "")
+    page_html = (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
+                 .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", aff)
+                 .replace("{CHART_STYLE}", pricechart.STYLE))
+    return english.translate(page_html, english.FRAME)
+
+
+def _fill(shell: str, title: str, desc: str, h1: str, lead: str, body: str) -> str:
+    from html import escape as e
+    return (shell.replace("{TITLE}", e(title)).replace("{DESC}", e(desc)).replace("{H1}", e(h1))
+            .replace("{LEAD}", lead).replace("{BODY}", body))
+
+
+def _html(page: str, cache: str = "public, max-age=600") -> Response:
+    return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
+
+
+EN_HOME_STYLE = """<style>
+.hero form{display:flex;gap:8px;margin:8px 0 6px}.hero input{flex:1;min-width:0;font:inherit;padding:12px 14px;border-radius:24px;
+border:1px solid var(--border);background:var(--card);color:var(--text)}.hero button{font:inherit;font-weight:600;padding:0 20px;
+border-radius:24px;border:0;background:var(--accent);color:var(--on);cursor:pointer}
+.how{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px;margin:8px 0}
+.how div{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:12px 14px}.how b{display:block}
+</style>"""
+
+
+@app.get("/en")
+async def english_home(request: Request):
+    """Catchna in English: what it does, the search box (the shopper can type in English), and the price pages."""
+    from html import escape as e
+    site = _site(request)
+    listed = await _db(pages.listed, default=[]) or []
+    index = await _price_index(listed)
+    secs = priceindex.sections(index)
+    ld = {"@context": "https://schema.org", "@type": "WebSite", "@id": f"{site}/#site", "url": f"{site}/en",
+          "name": "Catchna", "alternateName": "كاتشنا", "inLanguage": "en",
+          "potentialAction": {"@type": "SearchAction", "target": {"@type": "EntryPoint",
+                                                                   "urlTemplate": f"{site}/?q={{search_term_string}}"},
+                              "query-input": "required name=search_term_string"}}
+    head = (EN_HOME_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
+            + "</script>")
+    links = "".join(f'<li><a href="/en/prices/{e(g["path"])}"><span>{e(english.label(g))} prices</span>'
+                    f'<b>avg {_money_en(g["avg"])}</b></a></li>' for g in secs)
+    body = ('<div class="hero"><form action="/" method="get" role="search">'
+            '<input type="search" name="q" placeholder="iPhone 16 128GB, Samsung 55-inch TV, Nike Air Force size 43…" '
+            'aria-label="What are you looking for?" required enterkeyhint="search">'
+            '<input type="hidden" name="lang" value="en"><button type="submit">Search</button></form>'
+            '<p class="when">Type in English or Arabic. Catchna opens each store\'s page and only shows prices it saw '
+            'there.</p></div>'
+            '<h2>How it works</h2><div class="how">'
+            '<div><b>1. Say what you need</b>A model, a budget, a size: "a phone under EGP 10,000 with a good camera".</div>'
+            '<div><b>2. We check every store</b>Amazon, noon, Jumia, B.TECH, 2B, Egyptian brands and more, from the '
+            'store page itself.</div>'
+            '<div><b>3. Cheapest real price</b>In stock, in your size, with its price history, so you know if a '
+            'discount is real.</div></div>'
+            + (f'<h2>Today\'s prices in Egypt</h2><ul class="plist">{links}</ul>' if links else "")
+            + '<p><a href="/en/p">All product prices →</a> · <a href="/deals">Today\'s deals (Arabic)</a> · '
+              '<a href="/brands">Egyptian clothing brands (Arabic)</a></p>')
+    page = _fill(_shell_en("en", site, head, ""), "Catchna | Cheapest price of anything in Egyptian online stores",
+                 "Catchna compares prices across Amazon, noon, Jumia, B.TECH and more stores in Egypt. Every price is "
+                 "checked on the store's own page, with price history to tell real discounts from fake ones.",
+                 "The cheapest price in Egypt, checked in every store",
+                 "Catchna (<bdi lang=\"ar\">كاتشنا</bdi>) searches Egypt's online stores for you and compares real, checked prices.", body)
+    return _html(page)
+
+
+@app.get("/en/p")
+async def english_products(request: Request):
+    """Every product page with checked offers, in English."""
+    from html import escape as e
+    site = _site(request)
+    rows = await _db(pages.listed, default=[]) or []
+    by: dict[str, list[tuple]] = {}
+    for p in pages.distinct(rows):
+        offers = sorted(pages.fresh_offers(p), key=lambda o: o["price"])
+        best = offers[0]
+        doms = {coupons.domain_of(o["url"]) for o in offers}
+        bname = english.store(best["url"], best["store"])
+        pic = next((o["image"] for o in offers if str(o.get("image") or "").startswith("https://")), "")
+        img = _pic(pic, p["name"], _CATEGORY_ICON.get(p["category"], "🛒"))
+        where = f'at <b>{e(bname)}</b>' + (f' · compare {len(doms)} stores' if len(doms) > 1 else "")
+        q = " ".join([p["name"], p.get("brand") or "", english.category(p["category"]), bname]).lower()
+        by.setdefault(p["category"], []).append((-len(doms), best["price"], (
+            f'<a class="prod" href="/en/p/{e(p["slug"])}" data-q="{e(q)}" data-price="{best["price"]:.0f}" '
+            f'data-n="{len(doms)}"><span class="pic">{img}</span><span class="t" dir="auto">{e(p["name"])}</span>'
+            f'<span class="from">Cheapest price</span><span class="p">{_money_en(best["price"])}</span>'
+            f'<span class="st">{where}</span><span class="cmp">Compare prices and history →</span></a>')))
+    order = {c: i for i, c in enumerate(pages.CATEGORY_ORDER)}
+    cats = sorted(by, key=lambda c: (order.get(c, 99), c))
+    sections = "".join(
+        f'<section class="psec" data-cat="{e(c)}"><h2>{e(english.category(c))}<small>{len(by[c])} products</small></h2>'
+        f'<div class="pgrid">{"".join(x[2] for x in sorted(by[c], key=lambda x: (x[0], x[1])))}</div></section>'
+        for c in cats)
+    if not sections:
+        body = '<p class="empty">We\'re still preparing the product pages. <a href="/en">Search for what you need</a>.</p>'
+    else:
+        chips = "".join(f'<button type="button" data-v="{e(c)}" aria-pressed="false">{e(english.category(c))}</button>'
+                        for c in cats)
+        tools = ('<div class="ptools" id="prodUI"><label class="search"><span aria-hidden="true">🔍</span>'
+                 '<input type="search" id="pq" placeholder="Search a phone or appliance: Samsung, A56, TV…" '
+                 'aria-label="Search the prices" autocomplete="off" enterkeyhint="search"></label>'
+                 + (f'<div class="pchips chips" role="group" aria-label="Section"><button type="button" data-v="" '
+                    f'aria-pressed="true">All</button>{chips}</div>' if len(cats) > 1 else "")
+                 + '<div class="more"><label>Sort<select id="psort"><option value="">Most stores</option>'
+                 '<option value="low">Cheapest first</option><option value="high">Most expensive first</option></select>'
+                 '</label></div></div>')
+        body = (tools + sections + '<div class="empty" id="pnone" hidden>No product by that name here. '
+                '<a id="pask" href="/">Search for it in every store</a>.</div>'
+                '<p class="when">We opened each store\'s page and read the price there. Tap a product to see its price '
+                'in every store and its price history.</p>' + PRODUCTS_JS)
+    page = _fill(_shell_en("en/p", site, PRODUCTS_STYLE, "p"), "Mobile phone and appliance prices in Egypt today | Catchna",
+                 "Prices of phones, TVs, washing machines and laptops on Amazon, noon, Jumia and more, each checked on "
+                 "the store's page.", "Today's prices in Egypt",
+                 "The cheapest checked price of each product in Egypt's big stores. Tap a product to compare stores "
+                 "and see how its price changed.", body)
+    return _html(page)
+
+
+@app.get("/en/p/{slug}")
+async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9-]+$"), request: Request = None):
+    """"<product> price in Egypt": one product's checked prices in every store, in English."""
+    from html import escape as e
+    from urllib.parse import quote
+    page = await _db(pages.get, slug)
+    if not page:
+        raise HTTPException(404, "No page for this product")
+    page = await pages.refresh(page)
+    offers = pages.fresh_offers(page)
+    hist = (await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}) or {}
+    site, name = _site(request), page["name"]
+    links = priceindex.for_product(_PRICE_INDEX.get("index") or {}, page)
+
+    def shop(o: dict) -> str:
+        return english.store(o["url"], o["store"])
+    rows = []
+    for i, o in enumerate(offers):
+        sname = shop(o)
+        img = _pic(o.get("image"), "", _CATEGORY_ICON.get(page.get("category"), "🛒"))
+        was = (f'<s title="Price before the discount, as the store writes it">{_money_en(o["old_price"])}</s>'
+               if o.get("old_price") and o["old_price"] > o["price"] else "")
+        points = hist.get(o["url"]) or []
+        v = pricechart.verdict(points, o["price"], o.get("old_price"))
+        label = (f'<span class="why{" real" if v["kind"] == "real" else ""}">{e(english.verdict(v, _money_en))}</span>'
+                 if v else "")
+        chart = english.chart(pricechart.svg(points, height=90, title=f"{sname} price history", style=False))
+        rows.append(
+            f'<li class="offer{" best" if i == 0 else ""}"><span class="pic">{img}</span><div class="od">'
+            f'<span class="st">{e(sname)}{" · cheapest" if i == 0 and len(offers) > 1 else ""}</span>'
+            f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money_en(o["price"])} {was}</span>{label}'
+            f'<span class="ok2">✓ This price was on the store\'s page <span data-ts="{o["checked_at"]:.0f}"></span></span></div>'
+            f'<div class="oa"><a class="go" {_store_href(o["url"], "p")} target="_blank" rel="noopener nofollow sponsored">'
+            f'Open at {e(sname)}</a><button type="button" class="follow" data-url="{e(o["url"])}" data-title="{e(o["title"])}" '
+            f'data-store="{e(o["store"])}" data-image="{e(o.get("image") or "")}" data-price="{o["price"]}">'
+            f'🔔 <span>Follow the price</span></button></div>'
+            + (f'<div class="hist">{chart}</div>' if chart else "") + '</li>')
+    cat = english.category(page["category"])
+    sec_link = next((g for g in links if g["facet"] is None), None)
+    crumbs = ('<nav class="crumbs" aria-label="You are here"><a href="/en">Catchna</a> › <a href="/en/p">Prices</a> › '
+              + (f'<a href="/en/prices/{e(sec_link["path"])}">{e(cat)}</a>' if sec_link else f'<span>{e(cat)}</span>')
+              + '</nav>')
+    more = "".join(f'<li><a href="/en/prices/{e(g["path"])}"><span>{e(english.label(g))} prices</span>'
+                   f'<b>{g["count"]} products</b></a></li>' for g in links)
+    search = f'/?q={quote(name)}'
+    if offers:
+        stores = {coupons.domain_of(o["url"]) for o in offers}
+        lo, hi = offers[0]["price"], offers[-1]["price"]
+        lead = (f"Cheapest checked price: {_money_en(lo)} at {e(shop(offers[0]))}"
+                + (f", from {len(offers)} offers in {len(stores)} stores." if len(offers) > 1 else "."))
+        body = (f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
+                'read the price there. Prices change, so check the store\'s page before you order. Tap "Follow the price" '
+                'and we\'ll tell you when it drops.</p>')
+        ld = {"@context": "https://schema.org", "@type": "Product", "name": name,
+              **({"brand": {"@type": "Brand", "name": page["brand"]}} if page.get("brand") else {}),
+              **({"image": [o["image"] for o in offers if str(o.get("image") or "").startswith("https://")][:3]}
+                 if any(str(o.get("image") or "").startswith("https://") for o in offers) else {}),
+              "offers": {"@type": "AggregateOffer", "priceCurrency": "EGP", "lowPrice": lo, "highPrice": hi,
+                         "offerCount": len(offers),
+                         "offers": [{"@type": "Offer", "url": o["url"], "price": o["price"], "priceCurrency": "EGP",
+                                     "availability": "https://schema.org/InStock",
+                                     "itemCondition": "https://schema.org/NewCondition",
+                                     "seller": {"@type": "Organization", "name": o["store"]}} for o in offers]}}
+        head = '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+        desc = (f"{name} price in Egypt today: from {_money_en(lo)}"
+                + (f" to {_money_en(hi)} in {len(stores)} stores" if len(offers) > 1 else f" at {shop(offers[0])}")
+                + ". Prices checked on each store's page.")
+    else:
+        lead = "No checked price for this product right now."
+        body = (f'<p class="empty">We check prices on the store pages every two hours and only show a price we saw '
+                f'there. Come back soon or <a href="{e(search)}">search for it in every store now</a>.</p>')
+        head = '<meta name="robots" content="noindex">'
+        desc = f"{name} price in Egypt on Amazon, Jumia, noon and more."
+    body = (crumbs + body + (f'<h2>Compare with market prices</h2><ul class="plist">{more}</ul>' if more else "")
+            + f'<a class="cta" href="{e(search)}">Search {e(name)} in every store now →</a>'
+            + english.translate(FOLLOW_JS, english.FOLLOW))
+    html = _fill(_shell_en(f"en/p/{slug}", site, head, f"p/{slug}"), f"{name} price in Egypt today | Catchna", desc,
+                 f"{name} price in Egypt", lead, body)
+    return _html(html)
+
+
+@app.get("/en/prices")
+async def english_price_index_home(request: Request):
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    return _html(await asyncio.to_thread(_index_html_en, index, None, _site(request)))
+
+
+@app.get("/en/prices/{section}")
+@app.get("/en/prices/{section}/{facet}")
+async def english_price_index(request: Request, section: str = UrlPart(..., max_length=40, pattern="^[a-z0-9_-]+$"),
+                              facet: str | None = None):
+    if facet is not None and not re.fullmatch(r"[a-z0-9-]{1,40}", facet):
+        raise HTTPException(404)
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    path = section + (f"/{facet}" if facet else "")
+    if path not in index:
+        raise HTTPException(404, "No price page by that name right now")
+    return _html(await asyncio.to_thread(_index_html_en, index, path, _site(request)))
+
+
+def _pct_en(change: float | None) -> str:
+    if change is None:
+        return '<span class="muted">—</span>'
+    if abs(change) < 0.005:
+        return "steady"
+    cls, arrow = ("up", "▲") if change > 0 else ("down", "▼")
+    return f'<span class="{cls}">{arrow} {abs(change) * 100:.0f}%</span>'
+
+
+def _in_stores_en(item: dict) -> str:
+    return f" · in {item['stores']} stores" if item["stores"] > 1 else ""
+
+
+def _index_links_en(groups: list[dict]) -> str:
+    from html import escape as e
+    return '<ul class="plist">' + "".join(
+        f'<li><a href="/en/prices/{e(g["path"])}"><span>{e(english.label(g))} prices<small>{g["count"]} products'
+        + (f' · {_pct_en(g["advice"]["change"])}' if g.get("advice") else "") + '</small></span>'
+        f'<b>avg {_money_en(g["avg"])}</b></a></li>' for g in groups) + "</ul>"
+
+
+def _index_html_en(index: dict, path: str | None, site: str) -> str:
+    """priceindex pages in English (same numbers as _index_html)."""
+    from html import escape as e
+    if path is None:
+        secs = priceindex.sections(index)
+        body = "".join(f'<h2><a href="/en/prices/{e(g["path"])}">{e(english.label(g))} prices</a></h2>'
+                       + _index_links_en([g] + priceindex.children(index, g["section"], "size")
+                                         + priceindex.children(index, g["section"], "brand")) for g in secs)
+        if not secs:
+            body = '<p class="empty">We\'re still collecting prices. <a href="/en/p">See today\'s prices</a>.</p>'
+        ld = {"@context": "https://schema.org", "@type": "ItemList", "name": "Price index in Egypt",
+              "itemListElement": [{"@type": "ListItem", "position": n + 1, "url": f"{site}/en/prices/{g['path']}",
+                                   "name": f"{english.label(g)} prices"} for n, g in enumerate(secs)]}
+        head = INDEX_STYLE + '<script type="application/ld+json">' + json.dumps(ld).replace("</", "<\\/") + "</script>"
+        crumbs = ('<nav class="crumbs" aria-label="You are here"><a href="/en">Catchna</a> › <a href="/en/p">Prices</a> › '
+                  '<span>Price index</span></nav>')
+        return _fill(_shell_en("en/prices", site, head, "prices"),
+                     "Price index in Egypt: average prices of phones and appliances | Catchna",
+                     "Average prices of phones, TVs and appliances in Egypt by size and brand, and whether prices are "
+                     "going up or down, from prices checked on the store pages.", "Price index",
+                     "The market average for each kind, size and brand, and where prices went in the last 30 days.",
+                     crumbs + body)
+    g = index[path]
+    sec = index.get(g["section"])
+    label, cheap, adv = english.label(g), g["cheapest"], g["advice"]
+    basis = f"from the price history of {adv['known']} products" if adv else "we need a longer history"
+    tiles = (f'<div class="tiles"><div class="tile"><small>Average price</small><b>{_money_en(g["avg"])}</b>'
+             f'<i>{g["count"]} products</i></div>'
+             f'<div class="tile"><small>Lowest price</small><b>{_money_en(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
+             f'<div class="tile"><small>Range</small><b>{_money_en(g["low"])} – {_money_en(g["high"])}</b></div>'
+             f'<div class="tile"><small>Change, last {adv["days"] if adv else priceindex.DAYS} days</small>'
+             f'<b>{_pct_en(adv["change"]) if adv else "collecting"}</b><i>{basis}</i></div></div>')
+    advice = (f'<div class="advice"><b>Buy now or wait?</b>{e(english.advice(adv))}</div>' if adv else
+              '<div class="advice"><b>Buy now or wait?</b>We\'re still recording the price history here and won\'t '
+              'guess without enough numbers. You can follow any product\'s price and we\'ll tell you when it drops.</div>')
+    rows = "".join(
+        f'<tr><td><a href="/en/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money_en(i["price"])}</td>'
+        f'<td>{e(english.store(i["url"], i["store"]))}{_in_stores_en(i)}</td>'
+        f'<td class="n">{_pct_en(i["change"])}</td></tr>' for i in g["items"])
+    table = ('<h2>Products, cheapest first</h2><table class="itable"><thead><tr><th>Product</th><th>Lowest price</th>'
+             f'<th>Where</th><th>Last {priceindex.DAYS} days</th></tr></thead><tbody>{rows}</tbody></table>')
+    if g["facet"] is None:
+        sizes = priceindex.children(index, g["section"], "size")
+        brands = priceindex.children(index, g["section"], "brand")
+        more = ((f'<h2>By size</h2>{_index_links_en(sizes)}' if sizes else "")
+                + (f'<h2>By brand</h2>{_index_links_en(brands)}' if brands else ""))
+    else:
+        sibs = [s for s in priceindex.children(index, g["section"], g["facet"]) if s["path"] != path]
+        more = ((f'<h2>Other {"sizes" if g["facet"] == "size" else "brands"}</h2>{_index_links_en(sibs)}' if sibs else "")
+                + (f'<h2>All {e(english.label(sec))}</h2>{_index_links_en([sec])}' if sec else ""))
+    note = ('<p class="when">Every price here was on the store\'s page in the last few hours (we check every two hours). '
+            'The average uses each product\'s cheapest price; the change comes from the price history we record for '
+            f'each product over {priceindex.DAYS} days. Prices change, so check the store\'s page before you order.</p>')
+    crumbs = ('<nav class="crumbs" aria-label="You are here"><a href="/en">Catchna</a> › <a href="/en/prices">Price index</a> › '
+              + (f'<a href="/en/prices/{e(sec["path"])}">{e(english.label(sec))}</a> › ' if g["facet"] and sec else "")
+              + f'<span>{e(label)}</span></nav>')
+    body = (crumbs + tiles + advice + table + more + note
+            + f'<a class="cta" href="/?q={e(quote_plus(label))}">Search {e(label)} in every store now →</a>')
+    crumb_ld = [("Price index", "/en/prices")] + ([(english.label(sec), f"/en/prices/{sec['path']}")]
+                                                  if g["facet"] and sec else []) + [(label, f"/en/prices/{path}")]
+    ld = [{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+              {"@type": "ListItem", "position": n + 1, "name": nm, "item": site + u} for n, (nm, u) in enumerate(crumb_ld)]},
+          {"@context": "https://schema.org", "@type": "ItemList", "name": f"{label} prices in Egypt",
+           "numberOfItems": g["count"], "itemListOrder": "https://schema.org/ItemListOrderAscending",
+           "itemListElement": [
+               {"@type": "ListItem", "position": n + 1, "url": f"{site}/en/p/{i['slug']}",
+                "item": {"@type": "Product", "name": i["name"], "url": f"{site}/en/p/{i['slug']}",
+                         **({"brand": {"@type": "Brand", "name": i["brand"]}} if i["brand"] else {}),
+                         **({"image": i["image"]} if i["image"] else {}),
+                         "offers": {"@type": "AggregateOffer", "priceCurrency": "EGP", "lowPrice": i["price"],
+                                    "highPrice": i["high"], "offerCount": i["offers"]}}}
+               for n, i in enumerate(g["items"])]}]
+    head = INDEX_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+    trend = (f", prices {'going up' if adv['change'] >= priceindex.FLAT else 'going down' if adv['change'] <= -priceindex.FLAT else 'steady'}"
+             f" over the last {adv['days']} days" if adv else "")
+    desc = (f"{label} prices in Egypt today: {g['count']} products from {_money_en(g['low'])} to {_money_en(g['high'])}, "
+            f"average {_money_en(g['avg'])}{trend}. Prices checked on the store pages.")
+    lead = (f"{g['count']} products with prices checked on the store's page. The cheapest is {e(cheap['name'])} at "
+            f"{_money_en(cheap['price'])} at {e(english.store(cheap['url'], cheap['store']))}.")
+    return _fill(_shell_en(f"en/prices/{path}", site, head, f"prices/{path}"), f"{label} prices in Egypt today | Catchna",
+                 desc, f"{label} prices in Egypt", lead, body)
