@@ -33,6 +33,7 @@ from . import buybox, pricemodel
 from . import cards as cards_mod
 from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
 from . import extract as extract_mod
+from . import places as places_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
 from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
@@ -254,6 +255,9 @@ Reply JSON (in this order):
   "pick_options": ["the options the shopper named that a store page makes them pick for this product (size, color,
      storage, capacity...), in short Egyptian Arabic, e.g. 'مقاس 46', 'لون أسود', '256 جيجا'; [] if none. Each offer's
      own page is checked for these: offered, in stock, and its price"],
+  "places": ["the cities or areas where the shopper wants the store, its showroom or branch to be, as they wrote them
+     (e.g. 'دمياط', 'الزقازيق'); [] if none. A place is about the store, never the product: never put it in
+     requirements, preferences, queries or product (keep it in the Arabic web query: it finds the shops there)"],
   "avoid": ["things that must NOT be returned, e.g. 'cases/covers', 'bundles with other products', 'used items'"],
   "max_price": number or null,   // ONLY when the shopper clearly states a price/budget ("تحت 8000", "بحدود 5000 جنيه",
                                  // "budget 3000"). A bare number is a spec or model ("مكواه 650", "2200 وات"): put it
@@ -633,6 +637,10 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["suggested_products"] = [_PRICE_TAIL.sub("", x).strip() for x in plan.get("suggested_products") or []
                                   if isinstance(x, str) and x.strip()]
     plan["kinds"] = set_kinds(plan)
+    # where the shopper wants the store to be: a fact about stores (their branches), never a word in a product's title
+    plan["places"] = places_mod.places_in(" ".join([*_strs(plan.get("places"), 4, 60), str(plan.get("request") or ""),
+                                                    last]))
+    places_mod.drop_places(plan, plan["places"])
     if plan["kinds"]:
         plan["need_based"] = True  # a set of kinds: the shopper's choice across them, never one item
     if plan.get("action") in ("search", "recommend"):
@@ -2645,6 +2653,31 @@ async def _store_search(queries: list[str], minp=None, maxp=None,
     return out, errors
 
 
+async def _branches_first(picks: list[Product], wanted: list[str]) -> tuple[list[Product], str]:
+    """The shopper wants a store in a place ("معرض في دمياط او الزقازيق"): the offers of stores with a branch or
+    showroom there (read from each store's own pages once, app/places.py) are marked on their card, and the page
+    shows them first. The others stay after them: they may deliver there."""
+    try:
+        known = await asyncio.wait_for(places_mod.branches([p.url for p in picks], HEADERS), PLACES_SECONDS)
+    except Exception as e:  # (never holds the answer back)
+        log.info("agent: store places not read: %s: %s", type(e).__name__, e)
+        return picks, ""
+    there = []
+    for p in picks:
+        if hit := [x for x in wanted if x in known.get(trust.domain(p.url), [])]:
+            p.branch = places_mod.label(hit)
+            there.append(p)
+    where = " أو ".join(wanted)
+    if not there:
+        return picks, (f"ملقيناش محل من دول متأكدين إن ليه فرع أو معرض في {where} من صفحاته، فدي العروض اللي لقيناها "
+                       "(اتأكد من التوصيل لعندك).") if picks else ""
+    # (the order stays the agent's, cheapest first: the page shows the stores there first, so "الأرخص" stays true)
+    return picks, f"اللي مكتوب عليهم \"فرع في ...\" ليهم فرع أو معرض في {where} حسب موقعهم."
+
+
+PLACES_SECONDS = 10  # reading the stores' branches for one answer (each store once a month)
+
+
 SHOP_TRUST_PREFIX = "__shoptrust__:"  # `searches` rows: a shop's real-shop signals read from its home page
 SHOP_TRUST_DAYS = 7
 
@@ -4638,6 +4671,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     await asyncio.to_thread(_flag_copies, picks, list(pool) + list(products))
     picks, over = _keep_budget(picks, minp, maxp)
     picks = _shown_varied(_ordered(picks, options), plan)
+    if wanted_places := [x for x in plan.get("places") or [] if isinstance(x, str)]:
+        picks, place_line = await _branches_first(picks, wanted_places)
+        summary = f"{summary} {place_line}".strip() if place_line and place_line not in (summary or "") else summary
     if (line := _budget_line(picks)) and line not in (summary or ""):
         summary = (summary or "") + line
     stretch = []

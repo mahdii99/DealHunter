@@ -46,6 +46,9 @@ class Product:
     variant: Optional[str] = None  # what makes this offer differ from others of the same name, shown on its card,
     # e.g. a perfume's concentration "EDT" / "EDP" when the results mix them
 
+    branch: Optional[str] = None  # the shopper wants a store in a place and this store has a branch there:
+    # "فرع في دمياط" (app/places.py)
+
     def to_dict(self):
         return asdict(self)
 

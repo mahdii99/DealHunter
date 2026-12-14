@@ -50,6 +50,7 @@ class OfferCard extends StatelessWidget {
       if (p['above_budget'] != null) const Badge2('أغلى شوية من ميزانيتك', kind: BadgeKind.warn),
       if (disc != null && disc > 0 && !(old != null && price != null && old > price))
         Badge2('خصم ${pct(disc)}', kind: BadgeKind.deal),
+      if ((p['branch'] ?? '').toString().isNotEmpty) Badge2('📍 ${p['branch']}', kind: BadgeKind.ok),
       if (p['best_deal'] == true) const Badge2('أحسن عرض', kind: BadgeKind.deal),
       if ((p['variant'] ?? '').toString().isNotEmpty) Badge2(p['variant'].toString()),
       if (p['condition'] != null) Badge2(_cond[p['condition']] ?? p['condition'].toString(), kind: BadgeKind.warn),
