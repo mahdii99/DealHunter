@@ -275,6 +275,9 @@ AR_PHRASES = {
     "إم إس آي": "msi", "ون بلس": "oneplus", "وان بلس": "oneplus", "لاب توب": "لابتوب", "نو فروست": "نوفروست",
     "مكبر صوت": "speaker", "هيد فون": "هيدفون", "سمارت واتش": "smartwatch", "ساعة ذكية": "smartwatch",
     "ساعه ذكيه": "smartwatch",
+    # a kind named in two words whose first word alone is another kind ("غسالة" is a washing machine)
+    "غسالة اطباق": "dishwasher", "غسالة أطباق": "dishwasher", "غساله اطباق": "dishwasher", "غساله أطباق": "dishwasher",
+    "غسالة الاطباق": "dishwasher", "غسالة الأطباق": "dishwasher", "غسالة صحون": "dishwasher", "غساله صحون": "dishwasher",
     # beauty and personal care
     "مكواة شعر": "hair straightener", "مكواه شعر": "hair straightener", "مكواة الشعر": "hair straightener",
     "مكواه الشعر": "hair straightener", "مكوة شعر": "hair straightener", "فير شعر": "hair straightener",
@@ -409,6 +412,7 @@ KIND_WORDS = {
     "tv": ("tv", "television", "شاشه", "تلفزيون", "تليفزيون"),
     "refrigerator": ("refrigerator", "fridge", "ثلاجه", "تلاجه", "ثلاجات", "تلاجات"),
     "washing machine": ("washing machine", "washer", "غساله"),
+    "dishwasher": ("dishwasher", "dishwashers", "dish washer", "غساله اطباق", "غساله صحون"),
     "air conditioner": ("air conditioner", "air conditioners", "split", "تكييف", "مكيف"),
     "microwave": ("microwave", "ميكروويف"),
     "water heater": ("water heater", "heater", "سخان"),
@@ -498,7 +502,8 @@ _FOLD = str.maketrans({"أ": "ا", "إ": "ا", "آ": "ا", "ة": "ه", "ى": "ي
 def _folded(text: str) -> str:
     """Lower case, Arabic spelling variants made one (ة->ه, أ->ا), accents and curly apostrophes plain ("L’Oréal" ->
     "l'oreal")."""
-    text = unicodedata.normalize("NFKD", (text or "").replace("’", "'").replace("`", "'"))
+    # folded before NFKD: NFKD splits "أ" into "ا" + a hamza mark that was kept, so "أطباق" never matched "اطباق"
+    text = unicodedata.normalize("NFKD", (text or "").replace("’", "'").replace("`", "'").translate(_FOLD))
     return "".join(c for c in text if not unicodedata.combining(c) or "\u0600" <= c <= "\u06ff").lower().translate(_FOLD)
 
 

@@ -230,3 +230,31 @@ def test_a_described_need_is_not_searched_word_for_word():
         queries = list(plan["web_queries"])
         agent.own_words_query(plan, said)
         assert plan["web_queries"] == queries, said
+
+
+def test_a_followup_condition_the_planner_dropped_is_searched():
+    """Live 2026-12-14: "ساعة ذكية" then "تكون بتقيس الضغط" planned as "ساعة ذكية" again: the old answer and a question."""
+    plan = {"action": "search", "request": "ساعة ذكية", "web_queries": ["ساعة ذكية سعر"], "queries": ["smart watch"],
+            "requirements": [], "asked_while_searching": True}
+    agent.keep_followup_words(plan, "تكون بتقيس الضغط", "ساعة ذكية")
+    assert plan["request"] == "ساعة ذكية تكون بتقيس الضغط"
+    assert "تكون بتقيس الضغط" in plan["requirements"] and "الضغط" in plan["web_queries"][0]
+    assert not plan.get("asked_while_searching")
+
+
+def test_a_followup_the_planner_already_read_is_left_alone():
+    for newest, plan in [("تكون بتقيس الضغط", {"action": "search", "request": "ساعة ذكية بتقيس ضغط الدم",
+                                                "web_queries": ["ساعة ذكية ضغط"]}),
+                         ("ايه احسن واحدة فيهم؟", {"action": "search", "request": "ساعة ذكية", "web_queries": ["ساعة ذكية"]}),
+                         ("دورلي على طول", {"action": "search", "request": "ساعة ذكية", "web_queries": ["ساعة ذكية"]})]:
+        before = dict(plan)
+        agent.keep_followup_words(plan, newest, "ساعة ذكية")
+        assert plan["request"] == before["request"], newest
+
+
+def test_dishwashers_are_not_washing_machines():
+    from app import query
+    assert query.kinds_in("غسالة أطباق بيكو 13 فرد") == {"dishwasher"} == query.kinds_in("غسالة اطباق")
+    assert not query.same_kind("Fresh Top Load washing Machine , 8 kg", {"dishwasher"})
+    assert query.english_words("غسالة أطباق تحت 15 الف").startswith("dishwasher")
+    assert query.kinds_in("أحمر شفاه") == {"lipstick"}  # hamza letters fold like their plain alef
