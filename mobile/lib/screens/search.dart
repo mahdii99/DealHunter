@@ -662,7 +662,13 @@ class _SearchScreenState extends State<SearchScreen> {
     final all = (d['results'] as List? ?? []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
     final indexed = [for (var i = 0; i < all.length; i++) (i, all[i])];
     // alternatives (another model than the one asked for) always after the exact offers
-    final ordered = [...indexed.where((x) => x.$2['alternative'] != true), ...indexed.where((x) => x.$2['alternative'] == true)];
+    // the stores with a branch where the shopper asked ("فرع في دمياط") first, alternatives last (like the site)
+    final exact = indexed.where((x) => x.$2['alternative'] != true);
+    final ordered = [
+      ...exact.where((x) => (x.$2['branch'] ?? '').toString().isNotEmpty),
+      ...exact.where((x) => (x.$2['branch'] ?? '').toString().isEmpty),
+      ...indexed.where((x) => x.$2['alternative'] == true)
+    ];
     final alts = all.where((p) => p['alternative'] == true).length;
     final onlyAlts = alts > 0 && alts == all.length;
     final pending = d['pending'] == true;

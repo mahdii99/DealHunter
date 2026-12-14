@@ -855,6 +855,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
             ${i === 0 && !p.alternative ? `<span class="badge ok">${t('cheap')}</span>` : ''}
             ${p.above_budget ? `<span class="badge warn" title="${L(`ميزانيتك في حدود ${fmt(p.above_budget)}، وده أغلى منها بـ ${fmt((p.coupon_price || p.price) - p.above_budget)}`, `Your budget is about ${fmt(p.above_budget)}; this costs ${fmt((p.coupon_price || p.price) - p.above_budget)} more`)}">${L('أغلى شوية من ميزانيتك', 'A bit over your budget')}</span>` : ''}
             ${p.discount_pct && !(p.old_price > p.price) ? `<span class="badge deal">${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}</span>` : ''}
+            ${p.branch ? `<span class="badge ok" title="${L('حسب صفحات المتجر نفسه', 'As the store\'s own pages say')}">📍 ${esc(p.branch)}</span>` : ''}
             ${p.best_deal ? `<span class="badge deal">${L('أحسن عرض', 'Best deal')}</span>` : ''}
             ${p.variant ? `<span class="badge" title="${L('النوع ده مكتوب في اسم المنتج على المتجر', 'As the store names this product')}">${esc(p.variant)}</span>` : ''}
             ${p.condition ? `<span class="badge warn">${esc((COND[p.condition] || [p.condition, p.condition])[lang === 'ar' ? 0 : 1])}</span>` : ''}
@@ -892,8 +893,10 @@ function ordered(d) {  // the results as the chosen sort shows them, each with i
   if (d.sort === 'cheap' && fitFirst(d)) list.sort((x, y) => ((x.p.coupon_price || x.p.price) - (y.p.coupon_price || y.p.price)) || (x.i - y.i));
   if (d.sort === 'trust') list.sort((x, y) => (y.p.trusted - x.p.trusted) || ((y.p.trust_score ?? 0) - (x.p.trust_score ?? 0)) || (x.i - y.i));
   const shown = d.sort === 'deals' ? list.filter(x => x.p.discount_pct || (x.p.old_price && x.p.old_price > x.p.price)) : list;
-  // alternatives (another model than the one asked for) always after the exact offers, whatever the sort
-  return shown.filter(x => !x.p.alternative).concat(shown.filter(x => x.p.alternative));
+  // alternatives (another model than the one asked for) always after the exact offers, whatever the sort; the stores
+  // with a branch where the shopper asked ("فرع في دمياط") first
+  const exact = shown.filter(x => !x.p.alternative);
+  return exact.filter(x => x.p.branch).concat(exact.filter(x => !x.p.branch), shown.filter(x => x.p.alternative));
 }
 // quick next messages under an answer: tapping one sends it, like typing it
 const nexts = list => list && list.length ? `<div class="chips">${list.map(o => `<button class="chip next" type="button">${esc(o)}</button>`).join('')}</div>` : '';
