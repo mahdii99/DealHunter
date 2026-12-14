@@ -39,7 +39,7 @@ from .stores import ALL_STORES, platforms, shopify
 
 log = logging.getLogger("uvicorn.error")
 
-SITE = os.getenv("SITE_URL", "https://dealhunter-opk9.onrender.com").rstrip("/")
+SITE = os.getenv("SITE_URL", "https://catchna.com").rstrip("/")
 BOT_HEADERS = {
     "User-Agent": f"DealHunterBot/1.0 (+{SITE}/bot)",
     "Accept": "text/html,application/xhtml+xml",

@@ -1,6 +1,6 @@
 """Times real searches on the live site, the way the chat page sees them (the streamed /api/chat/stream answer).
 
-    SITE_URL=https://dealhunter-opk9.onrender.com python -m scripts.live_site "غسالة توشيبا 10 كيلو" "ريلمي 12 برو"
+    SITE_URL=https://catchna.com python -m scripts.live_site "غسالة توشيبا 10 كيلو" "ريلمي 12 برو"
 
 For each request it prints when the first checked offers came, when the 25-second answer came, when the full
 answer came, the results, the LLM calls per step, the time per step and the stores that failed. Only the standard
@@ -134,7 +134,7 @@ def report(text: str, got: dict) -> str:
 
 
 def main(argv: list[str]) -> int:
-    site = os.environ.get("SITE_URL") or "https://dealhunter-opk9.onrender.com"
+    site = os.environ.get("SITE_URL") or "https://catchna.com"
     no_llm = os.environ.get("NO_LLM") == "1" or "--no-llm" in argv
     texts = [t for t in argv if t.strip() and t != "--no-llm"]
     if not texts:

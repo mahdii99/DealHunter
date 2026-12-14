@@ -431,6 +431,10 @@ def test_the_phone_app_signs_in_through_the_browser_with_a_secret_only_it_holds(
     page = c.get(f"/app/login?challenge={challenge}")
     assert page.status_code == 200 and challenge in page.text and "test-client.apps" in page.text
     assert c.get("/app/login?challenge=short").status_code == 422
+    # the renamed app (com.catchna.app) comes back on catchna://, test installs from before the rename on scoutmm://
+    assert "location.href = 'scoutmm://login'" in page.text
+    assert "location.href = 'catchna://login'" in c.get(f"/app/login?challenge={challenge}&app=catchna").text
+    assert "scoutmm://login" in c.get(f"/app/login?challenge={challenge}&app=other").text
     # the app asks before the shopper finished on Google's page: still waiting, no session
     app = TestClient(main.app)
     r = app.post("/api/auth/app-token", json={"verifier": verifier})

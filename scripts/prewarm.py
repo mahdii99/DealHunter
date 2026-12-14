@@ -3,7 +3,7 @@ to type, one after another, the way the chat page sends them. The next shopper w
 plan (24 h) and answer (CACHE_HOURS, 6 h by default; prices are still checked again on the store pages), with no
 LLM call for the plan and no web search.
 
-    SITE_URL=https://dealhunter-opk9.onrender.com CRON_SECRET=... python -m scripts.prewarm
+    SITE_URL=https://catchna.com CRON_SECRET=... python -m scripts.prewarm
     python -m scripts.prewarm "سخان غاز 10 لتر" "آيفون 13"      (your own list)
 
 Run it 1-3 hours before the posts go out (the answers last 6 hours). Each new request uses part of the free daily
@@ -42,7 +42,7 @@ def warm(site: str, text: str, secret: str) -> tuple[float, int, bool]:
 
 
 def main(argv: list[str]) -> int:
-    site = os.environ.get("SITE_URL") or "https://dealhunter-opk9.onrender.com"
+    site = os.environ.get("SITE_URL") or "https://catchna.com"
     secret = os.environ.get("CRON_SECRET", "")
     if not secret:
         print("note: no CRON_SECRET: these searches count toward this computer's daily limit")
