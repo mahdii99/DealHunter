@@ -54,6 +54,7 @@ MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = mor
 PER_MODEL_FIRST = 3  # for a need: each model's cheapest offers reach the judge before more colors of one model
 PER_BRAND_SHOWN = 3  # ... and at most this many of one brand when other brands were found
 PER_MODEL_SHOWN = 2  # ... and are shown before a third color/store of the same model
+FEW_STORES = 2  # checked offers from this many stores or fewer: one more round in other stores while there's time
 PER_STORE_FIRST = 8  # candidates from one store before other stores get their turn (more stores reach the judge)
 JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all marked "check it"
 MAX_PAGES = 20          # store pages opened per search
@@ -4460,8 +4461,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         # enough checked offers, but every one from one store: the shopper wants a choice of stores (mahdy
         # 2026-12-10), so the round in other stores runs by itself while there's time for it, else it's the button
         # (with only 1-3 offers it stays the button: that round costs ~1 min and ~10 LLM calls, PR #36)
-        one_store = not few and bool(picks) and len({trust.domain(p.url) for p in picks}) == 1 and source == "web" \
-            and llm.available()
+        # (two stores too: furniture answers came from 2 shops while the web had many more, mahdy 2026-12-14)
+        one_store = not few and bool(picks) and len({trust.domain(p.url) for p in picks}) <= FEW_STORES \
+            and source == "web" and llm.available()
         varied_now = one_store and SEARCH_TARGET - (time.monotonic() - t0) >= WIDEN_MIN
         seen_urls = {_page_id(p.url) or p.url for p in pool}
         if (few or one_store) and picks and not varied_now:
@@ -4472,7 +4474,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                     "seen": sorted(seen_urls)[:300], "found": [p.to_dict() for p in picks]}
         if few and not picks and not shelf_all or varied_now:
             if varied_now:
-                log.info("agent: every offer is from %s: one more round in other stores", trust.domain(picks[0].url))
+                log.info("agent: every offer is from %s: one more round in other stores",
+                         sorted({trust.domain(p.url) for p in picks}))
             # nothing at all to show (and no checked price page in the budget either): a shopper with an empty page leaves, so look in other stores before answering
             tw, times = time.monotonic(), dict(TIMES)
             try:
@@ -5049,8 +5052,8 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
     shops = sorted({p.store or trust.domain(p.url) for p in found})
     prompt = WIDEN_PROMPT.format(
         request=plan.get("request") or raw, n=len(found),
-        stores_note=(f" All of them are from {shops[0]}: the shopper wants a choice of stores, so look for OTHER "
-                     f"stores (not {shops[0]})." if len(shops) == 1 else ""),
+        stores_note=(f" All of them are from {' and '.join(shops)}: the shopper wants a choice of stores, so look for "
+                     f"OTHER stores (not {' or '.join(shops)})." if 0 < len(shops) <= FEW_STORES else ""),
         queries=json.dumps(plan.get("web_queries", []), ensure_ascii=False),
         option_note=f" (with {options} in stock)" if options else "",
         found="; ".join(f"{p.title[:60]} at {p.store}" for p in found) or "none")
