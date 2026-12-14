@@ -207,7 +207,7 @@ async def sitemap(request: Request):
     urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact",
                                                                      "/privacy", "/terms"))
     listed = await _db(pages.listed, default=[]) or []
-    urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url>"
+    urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url><url><loc>{site}/en/deals</loc></url>"
     for p in listed:
         day = strftime('%Y-%m-%d', gmtime(p['checked_at']))
         for lang in ("", "/en"):  # each product page in Arabic and English (they name each other: hreflang)
@@ -3671,14 +3671,14 @@ def _money(n: float) -> str:
     return f"{n:,.0f} ج.م"
 
 
-def _chips(name: str, label: str, options: list[tuple[str, str]]) -> str:
+def _chips(name: str, label: str, options: list[tuple[str, str]], everything: str = "الكل") -> str:
     """A row of filter buttons (the page works without them: every card is shown until one is pressed)."""
     from html import escape as e
     if len(options) < 2:
         return ""
     buttons = "".join(f'<button type="button" data-v="{e(v)}" aria-pressed="false">{e(t)}</button>' for v, t in options)
     return (f'<div class="chips" data-f="{name}" role="group" aria-label="{e(label)}">'
-            f'<button type="button" data-v="" aria-pressed="true">الكل</button>{buttons}</div>')
+            f'<button type="button" data-v="" aria-pressed="true">{e(everything)}</button>{buttons}</div>')
 
 
 def _dropped_today(d: dict, now: float | None = None) -> bool:
@@ -3700,9 +3700,15 @@ MIN_PROVEN_SHOWN = 12  # fewer deals we measured ourselves than this: the page o
                        # alone look like a broken page to a shopper)
 
 
-def _deals_html(got: dict, site: str) -> str:
+def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
+    """Today's deals page; lang "en": the same cards in English (/en/deals)."""
     from html import escape as e
     from urllib.parse import quote
+    ar = lang != "en"
+    money = _money if ar else _money_en
+
+    def L(arabic: str, eng: str) -> str:
+        return arabic if ar else eng
     cards, stores, cats = [], {}, {}
     now = time.time()
     # the deals we are sure of first (shoes and cosmetics first among them): the page's promise
@@ -3710,8 +3716,9 @@ def _deals_html(got: dict, site: str) -> str:
     n_store = n_sure = 0
     for i, (d, f) in enumerate(zip(rows, deals.facets(rows))):
         dom = coupons.domain_of(d["url"])
-        stores[dom] = coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]
-        cats[d["category"]] = deals.category_name(d["category"])
+        stores[dom] = ((coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]) if ar
+                       else english.store(d["url"], d["store"]))
+        cats[d["category"]] = deals.category_name(d["category"]) if ar else english.category(d["category"])
         held = deals.sure(d, now)
         if held:  # what we saw ourselves on this page, never the store's crossed-out number
             n_sure += 1
@@ -3719,13 +3726,18 @@ def _deals_html(got: dict, site: str) -> str:
         ours = d.get("was_from") == "ours"  # the store shows no "before" price: ours isn't crossed out as if it were
         sure = bool(held) or deals.proven(d)  # we measured it: only then the big "-N%", the crossed-out price and "you save X"
         days = round((held["dropped"] - held["since"]) / 86400) if held else 0
-        why = (f"💯 عرض حقيقي: شفناه بنفسنا بـ {_money(d['was'])} أو أكتر في نفس الصفحة {days} يوم قبل ما ينزل"
+        why = (L(f"💯 عرض حقيقي: شفناه بنفسنا بـ {_money(d['was'])} أو أكتر في نفس الصفحة {days} يوم قبل ما ينزل",
+                 f"💯 Real deal: we saw it at {money(d['was'])} or more on the same page {days} days before it dropped")
                if held else
-               f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)" if ours else
-               "أرخص سعر ليه في 30 يوم" if d["kind"] == "drop" else
-               "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else
-               "المتجر كاتب سعره قبل الخصم وشفناه بيطلبه" if sure else
-               f"المتجر بيقول خصم {d['pct']}% (من سعر ماشفناهوش)")
+               L(f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)",
+                 f"Lowest price in 30 days (we saw {money(d['was'])})") if ours else
+               L("أرخص سعر ليه في 30 يوم", "Lowest price in 30 days") if d["kind"] == "drop" else
+               L("خصم حقيقي: أقل من سعره في آخر 30 يوم", "Real discount: lower than its price in the last 30 days")
+               if d.get("real") else
+               L("المتجر كاتب سعره قبل الخصم وشفناه بيطلبه", "The store's price before the discount, and we saw it charge that")
+               if sure else
+               L(f"المتجر بيقول خصم {d['pct']}% (من سعر ماشفناهوش)",
+                 f"The store says {d['pct']}% off (from a price we never saw)"))
         if not sure:
             n_store += 1
         save = max(0, d["was"] - d["price"])
@@ -3735,23 +3747,31 @@ def _deals_html(got: dict, site: str) -> str:
         good = bool(held or d.get("real") or d["kind"] == "drop")
         # the store's own "before" price we never saw: shown crossed out but faded and labelled as the store's word,
         # so it never reads as a discount we vouch for (mahdy 2026-12-09)
-        strike = ("" if ours or d["was"] <= d["price"] else f"<s>{_money(d['was'])}</s>" if sure else
-                  f'<span class="claim"><s>{_money(d["was"])}</s> حسب المتجر</span>')
+        strike = ("" if ours or d["was"] <= d["price"] else f"<s>{money(d['was'])}</s>" if sure else
+                  f'<span class="claim"><s>{money(d["was"])}</s> {L("حسب المتجر", "says the store")}</span>')
         badge = f'<b class="pct">-{d["pct"]}%</b>' if sure else ""
         fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
                 f'data-o="{d["was"]:.0f}" data-s="{e(d["store"])}" data-img="{e(d.get("image") or "")}">'
-                f'📈 تاريخ السعر</button>')
+                f'📈 {L("تاريخ السعر", "Price history")}</button>')
         # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
         words = " ".join(d["title"].split()[:5])
-        was_said = (f'كان {_money(d["was"])} أو أكتر في نفس المتجر {days} يوم قبل ما ينزل (-{d["pct"]}%) ' if held else
-                    f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
-                    f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
-        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
-               f'{site}/deals?q={quote(words)}')
+        if ar:
+            was_said = (f'كان {_money(d["was"])} أو أكتر في نفس المتجر {days} يوم قبل ما ينزل (-{d["pct"]}%) ' if held else
+                        f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
+                        f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
+            msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
+                   f'{site}/deals?q={quote(words)}')
+        else:
+            was_said = (f'was {money(d["was"])} or more at the same store {days} days before (-{d["pct"]}%) ' if held else
+                        f'lowest in 30 days ({money(d["was"])}) (-{d["pct"]}%) ' if ours else
+                        f'instead of {money(d["was"])} (-{d["pct"]}%) ' if sure else "")
+            msg = (f'{d["title"][:90]}\n{money(d["price"])} {was_said}at {stores[dom]}\n'
+                   f'{site}/en/deals?q={quote(words)}')
         hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/?text={quote(msg)}" target="_blank" '
-                f'rel="noopener" aria-label="ابعته لحد على واتساب" title="ابعته على واتساب">{WA_ICON}</a></div>')
+                f'rel="noopener" aria-label="{L("ابعته لحد على واتساب", "Send it on WhatsApp")}" '
+                f'title="{L("ابعته على واتساب", "Send on WhatsApp")}">{WA_ICON}</a></div>')
         cards.append(
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
@@ -3761,20 +3781,26 @@ def _deals_html(got: dict, site: str) -> str:
             f'<a class="dl" {_store_href(d["url"], "deals")} '
             f'target="_blank" rel="noopener nofollow sponsored"><span class="pic">{img}'
             f'{badge}'
-            f'{"<b class=nw>📉 نزل النهارده</b>" if fresh else "<b class=nw>💯 عرض حقيقي</b>" if held else ""}'
-            f'<span class="ok">✓ السعر متأكد منه</span></span>'
+            + (f'<b class=nw>{L("📉 نزل النهارده", "📉 Dropped today")}</b>' if fresh else
+               f'<b class=nw>{L("💯 عرض حقيقي", "💯 Real deal")}</b>' if held else "") +
+            f'<span class="ok">{L("✓ السعر متأكد منه", "✓ Price checked")}</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
-            f'<span class="p">{_money(d["price"])}</span>{strike}'
-            f'{f"<span class=save>توفّر {_money(save)}</span>" if save >= 1 and sure else ""}'
+            f'<span class="p">{money(d["price"])}</span>{strike}'
+            + (f'<span class=save>{L("توفّر", "You save")} {money(save)}</span>' if save >= 1 and sure else "") +
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
     when = got.get("checked_at")
     body = (f'<div class="grid" id="grid">{"".join(cards)}</div>'
             '<button type="button" class="moredeals" id="moredeals" hidden></button>'
-            '<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
-            'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>' if cards else
-            '<p class="empty">لسه مفيش عروض متأكدين منها النهارده. بنراجع الأسعار مرتين في اليوم، ارجع كمان شوية '
-            'أو <a href="/">دوّر على اللي انت عايزه</a>.</p>')
+            + L('<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
+                'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>',
+                '<div class="empty" id="none" hidden>No deals with these filters. <button type="button" class="reset">'
+                'Clear the filters</button> or <a href="/?lang=en">search for what you need in every store</a>.</div>')
+            if cards else
+            L('<p class="empty">لسه مفيش عروض متأكدين منها النهارده. بنراجع الأسعار مرتين في اليوم، ارجع كمان شوية '
+              'أو <a href="/">دوّر على اللي انت عايزه</a>.</p>',
+              '<p class="empty">No checked deals yet today. We check prices twice a day: come back soon or '
+              '<a href="/?lang=en">search for what you need</a>.</p>'))
     tools = ""
     if cards:
         store_opts = "".join(f'<option value="{e(k)}">{e(v)}</option>'
@@ -3785,31 +3811,47 @@ def _deals_html(got: dict, site: str) -> str:
         # one tab for every discount we measured ourselves, the real ones (💯) first in it (mahdy 2026-12-14: the
         # "real deals" and "measured" tabs were two names for the same promise); the stores' own claims on their tab
         kdef = "ok" if n_store and (n_ok >= MIN_PROVEN_SHOWN or n_sure >= MIN_SURE_SHOWN) else "all"
-        kinds = ('<div class="chips kinds" data-f="kind" role="group" aria-label="نوع الخصم">'
-                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">{SURE_TAB} '
-                 f'<span>({n_ok})</span></button>'
-                 f'<button type="button" data-v="store" aria-pressed="false">{STORE_TAB} <span>({n_store})</span></button>'
-                 f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">الكل</button></div>'
+        kinds = (f'<div class="chips kinds" data-f="kind" role="group" aria-label="{L("نوع الخصم", "Kind of discount")}">'
+                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">'
+                 f'{L(SURE_TAB, "💯 Confirmed discounts")} <span>({n_ok})</span></button>'
+                 f'<button type="button" data-v="store" aria-pressed="false">{L(STORE_TAB, "🏷️ Store discounts")} '
+                 f'<span>({n_store})</span></button>'
+                 f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">{L("الكل", "All")}</button></div>'
                  if n_ok and n_store else "")
         tools = (f'<div class="tools" id="dealsUI" data-kdef="{kdef}"><label class="search"><span aria-hidden="true">🔍</span>'
-                 '<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
-                 'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' + kinds +
-                 _chips("cat", "القسم", sorted(cats.items(), key=lambda x: x[1])) +
+                 + L('<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
+                     'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>',
+                     '<input type="search" id="q" placeholder="Search the deals: Samsung, washing machine, perfume…" '
+                     'aria-label="Search the deals" autocomplete="off" enterkeyhint="search"></label>') + kinds +
+                 _chips("cat", L("القسم", "Section"), sorted(cats.items(), key=lambda x: x[1]), L("الكل", "All")) +
                  '<div id="sub"></div><div class="more"><button type="button" id="newbtn" class="newbtn" '
-                 'aria-pressed="false" hidden>🆕 الجديد <span></span></button>'
-                 '<select id="sort" aria-label="رتّب"><option value="">الأحسن الأول</option>'
-                 '<option value="pct">أكبر خصم</option><option value="low">الأرخص الأول</option>'
-                 '<option value="high">الأغلى الأول</option></select>'
-                 + (f'<select id="store" aria-label="المتجر"><option value="">كل المتاجر</option>{store_opts}</select>'
-                    if len(stores) > 1 else '<select id="store" hidden></select>') +
+                 f'aria-pressed="false" hidden>{L("🆕 الجديد", "🆕 New")} <span></span></button>'
+                 f'<select id="sort" aria-label="{L("رتّب", "Sort")}"><option value="">{L("الأحسن الأول", "Best first")}</option>'
+                 f'<option value="pct">{L("أكبر خصم", "Biggest discount")}</option>'
+                 f'<option value="low">{L("الأرخص الأول", "Cheapest first")}</option>'
+                 f'<option value="high">{L("الأغلى الأول", "Most expensive first")}</option></select>'
+                 + (f'<select id="store" aria-label="{L("المتجر", "Store")}"><option value="">{L("كل المتاجر", "All stores")}'
+                    f'</option>{store_opts}</select>' if len(stores) > 1 else '<select id="store" hidden></select>') +
                  '<span class="count" aria-live="polite"><span id="count"></span> '
-                 '<button type="button" class="reset" hidden>امسح</button></span></div></div>'
-                 '<dialog id="hs" aria-labelledby="hst"><div class="hsh"><b id="hst">تاريخ السعر</b>'
-                 '<button type="button" class="x" aria-label="اقفل">✕</button></div><div id="hsb"></div>'
-                 '<button type="button" class="follow" id="hfollow" hidden>🔔 <span>نبّهني لما السعر ينزل</span></button>'
-                 + FOLLOW_JS + '</dialog>')
-    stamp = (f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
-             'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>' if when else "")
+                 f'<button type="button" class="reset" hidden>{L("امسح", "Clear")}</button></span></div></div>'
+                 f'<dialog id="hs" aria-labelledby="hst"><div class="hsh"><b id="hst">{L("تاريخ السعر", "Price history")}</b>'
+                 f'<button type="button" class="x" aria-label="{L("اقفل", "Close")}">✕</button></div><div id="hsb"></div>'
+                 f'<button type="button" class="follow" id="hfollow" hidden>🔔 <span>{L("نبّهني لما السعر ينزل", "Tell me when the price drops")}</span></button>'
+                 + (FOLLOW_JS if ar else english.translate(FOLLOW_JS, english.FOLLOW)) + '</dialog>')
+    stamp = (L(f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
+               'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>',
+               f'<p class="when">We opened each deal\'s page in the store and checked its price and stock '
+               f'<span data-ts="{when:.0f}"></span>. Prices change, so check the store\'s page before you order.</p>')
+             if when else "")
+    if not ar:
+        return _fill(_shell_en("en/deals", site, "", "deals"),
+                     "Today's best deals in Egypt: phones and appliances that dropped in price | Catchna",
+                     "Today's deals from Amazon, Jumia, B.TECH, Cairo Sales and more: phones, TVs and appliances whose "
+                     "price dropped below the last 30 days by our own measure, and store discounts marked as the "
+                     "store's number. Every price checked on the store's page.", "Today's best deals in Egypt",
+                     "💯 Real deals first: we saw on the same store page that the price was higher for a week or more "
+                     "before it dropped. Then products below the lowest price we saw in 30 days, and a tab for the "
+                     "stores' own discounts (the store's number, not our measure).", stamp + tools + body)
     return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | Catchna")
             .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
                                "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
@@ -4118,7 +4160,7 @@ def _shell_en(page: str, site: str, head: str = "", ar_page: str | None = None) 
     """The site's page frame in English: left to right, English tabs (price pages in English, the rest Arabic-only for
     now), its Arabic twin named for search engines (hreflang) and one tap away."""
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
-                   for k, t in (("en/p", "📱 Prices"), ("en/prices", "📊 Price index"), ("deals", "🔥 Deals"),
+                   for k, t in (("en/p", "📱 Prices"), ("en/prices", "📊 Price index"), ("en/deals", "🔥 Deals"),
                                 ("brands", "👕 Egyptian brands")))
     if ar_page is not None:
         head = english.alternates(site, ar_page, page) + head
@@ -4181,7 +4223,7 @@ async def english_home(request: Request):
             '<div><b>3. Cheapest real price</b>In stock, in your size, with its price history, so you know if a '
             'discount is real.</div></div>'
             + (f'<h2>Today\'s prices in Egypt</h2><ul class="plist">{links}</ul>' if links else "")
-            + '<p><a href="/en/p">All product prices →</a> · <a href="/deals">Today\'s deals (Arabic)</a> · '
+            + '<p><a href="/en/p">All product prices →</a> · <a href="/en/deals">Today\'s deals</a> · '
               '<a href="/brands">Egyptian clothing brands (Arabic)</a></p>')
     page = _fill(_shell_en("en", site, head, ""), "Catchna | Cheapest price of anything in Egyptian online stores",
                  "Catchna compares prices across Amazon, noon, Jumia, B.TECH and more stores in Egypt. Every price is "
@@ -4189,6 +4231,23 @@ async def english_home(request: Request):
                  "The cheapest price in Egypt, checked in every store",
                  "Catchna (<bdi lang=\"ar\">كاتشنا</bdi>) searches Egypt's online stores for you and compares real, checked prices.", body)
     return _html(page)
+
+
+_DEALS_PAGE_EN: dict = {}
+
+
+@app.get("/en/deals")
+async def english_deals(request: Request):
+    """Today's deals in English: the same list and cards as /deals."""
+    got = await _deals_now()
+    site = _site(request)
+    if got is None:
+        raise HTTPException(503, "Getting the deals ready, try again in a moment", headers={"Retry-After": "15"})
+    _deals_later(got)
+    key = (got.get("checked_at"), len(got.get("deals") or []), site)
+    if _DEALS_PAGE_EN.get("key") != key:
+        _DEALS_PAGE_EN.update(key=key, html=await asyncio.to_thread(_deals_html, got, site, "en"))
+    return _html(_DEALS_PAGE_EN["html"], "public, max-age=600" if got.get("deals") else "no-store")
 
 
 @app.get("/en/p")
