@@ -344,7 +344,7 @@ BRAND_ALIASES = {
     "esteelauder": ("estee lauder", "esteelauder"), "ordinary": ("the ordinary",), "johnsons": ("johnson's",
     "johnsons", "johnson"), "tresemme": ("tresemme",), "lancome": ("lancome",), "kerastase": ("kerastase",),
 }
-_AR_UNITS = {"inch": "بوص|بوصه|بوصة|انش", "kg": "كيلو|كجم|كغ", "gb": "جيجا|جيجابايت", "tb": "تيرا", "hp": "حصان",
+_AR_UNITS = {"inch": "بوص|بوصه|بوصة|انش", "kg": "كيلو|كجم|كغ", "gb": "جيجا|جيجابايت", "tb": "تيرا", "hp": "حصان|horse\\s*power",
              "liter": "لتر", "ml": "مل|ملي|مللي|ملل|milliliters?|millilitres?|ml",
              "gram": "grams?|gms?|gr|g|جرام|جم|غرام", "ft": "قدم|اقدام|أقدام|feet|foot|ft|cu\\.?\\s*ft|cubic\\s*feet",
              "w": "w|watts?|وات|واط"}
