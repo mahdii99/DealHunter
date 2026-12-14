@@ -5778,6 +5778,11 @@ _FOUND_CLAIM = re.compile(r"(?<!ما)(?<!م)لقي(?:نا|ت|تلك|نالك|ت�
 _OUR_LINES = ("مالقيناش", "مفيش", "اتأكدنا", "اتشيّك", "ميزانيتك", "ضفتلك", "شلت", "دورت")  # our own fixed lines: never dropped here
 
 
+def claims_found(text: str) -> bool:
+    """The text says it found or picked products for the shopper ("لقيتلك كذا موديل")."""
+    return bool(_FOUND_CLAIM.search(text or ""))
+
+
 def _card_prices(r: dict) -> set[int]:
     return {round(float(r[k])) for k in ("price", "old_price", "coupon_price", "other_sellers_from", "above_budget")
             if isinstance(r.get(k), (int, float))}
