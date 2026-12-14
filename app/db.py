@@ -1111,7 +1111,8 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
     devices = _rows("SELECT action, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND at > ? "
                     "GROUP BY action", (since,), "device people")
     recent = _rows("SELECT at, kind, client, member, detail, request, store, title, price, action, results, cached "
-                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm', 'job') AND at > ? ORDER BY at DESC LIMIT 80",
+                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm', 'job', 'chat_error') AND at > ? "
+                   "ORDER BY at DESC LIMIT 80",
                    (since,),
                    "at kind client member detail request store title price action results cached")
     for r in recent:
@@ -1144,6 +1145,25 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
                      "ORDER BY 3 DESC", (since,), "kind n last")
     problem_log = _rows("SELECT at, action, detail, request FROM events WHERE kind = 'problem' AND at > ? "
                         "ORDER BY at DESC LIMIT 40", (since,), "at kind detail request")
+    # errors shoppers saw in the chat, site and app (app/chaterrors.py): counts per kind and per place, the latest ones
+    chat_errors = {
+        "by_kind": _rows("SELECT action, COUNT(*), COUNT(DISTINCT client), MAX(at) FROM events WHERE kind = 'chat_error' "
+                         "AND at > ? GROUP BY action ORDER BY 2 DESC", (since,), "kind n people last"),
+        "by_place": _rows("SELECT title, COUNT(*) FROM events WHERE kind = 'chat_error' AND at > ? GROUP BY title "
+                          "ORDER BY 2 DESC", (since,), "place n"),
+        "by_store": _rows("SELECT store, COUNT(*) FROM events WHERE kind = 'chat_error' AND store <> '' AND at > ? "
+                          "GROUP BY store ORDER BY 2 DESC LIMIT 10", (since,), "store n"),
+        "today": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'chat_error' AND at > ?", (now - 86400,))[0][0],
+        "log": _rows("SELECT at, action, title, request, store, results, detail, client, member FROM events "
+                     "WHERE kind = 'chat_error' AND at > ? ORDER BY at DESC LIMIT 60", (since,),
+                     "at kind place request store status detail client member"),
+    }
+    for r in chat_errors["log"]:
+        r["client"] = r["client"][:6]
+        try:
+            r.update({k: v for k, v in json.loads(r.pop("detail") or "{}").items() if k in ("step", "error", "code")})
+        except ValueError:
+            pass
     # LLM calls per step (main._track_llm): one 'turn' row per chat turn with its total, one row per step
     llm_steps = _rows("SELECT action, COUNT(*), SUM(results), SUM(price) FROM events WHERE kind = 'llm' AND at > ? "
                       "GROUP BY action ORDER BY 3 DESC", (since,), "step turns calls tokens")
@@ -1165,7 +1185,7 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
             "actions": actions, "searches": searches, "empty_searches": empty, "stores": stores,
             "products": products, "ranks": ranks, "sources": sources, "devices": devices, "recent": recent,
             "accounts": accounts, "feedback": feedback, "reports": reports,
-            "problems": problems, "problem_log": problem_log,
+            "problems": problems, "problem_log": problem_log, "chat_errors": chat_errors,
             "people": people, "chat_without_visit": no_visit, "click_sources": click_sources, "first_at": first_at,
             "llm": {"steps": llm_steps, "by_action": llm_by_action, "daily": llm_daily, "models": llm_models},
             "blocked_sites": _db.run("SELECT COUNT(*) FROM blocked_sites WHERE blocked = 1")[0][0]}

@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -448,15 +448,22 @@ async def more_stream(turn: MoreTurn, request: Request):
         agent.new_search()
         agent.NO_LLM.set(no_llm)
         token = market.use(user and user["market"])
-        progress = agent.PROGRESS.set(lambda text: queue.put_nowait({"type": "status", "text": text}))
+        step = [""]  # the last progress line the shopper read: where it broke, for /admin
+
+        def status(text: str) -> None:
+            step[0] = text
+            queue.put_nowait({"type": "status", "text": text})
+        progress = agent.PROGRESS.set(status)
         try:
             with agent.llm.live():
                 queue.put_nowait({"type": "done", "data": await _more_stores(turn.request, client, user)})
         except HTTPException as e:
+            await _chat_error(request, client, user, "more", turn.request, step[0], e)
             queue.put_nowait({"type": "error", "status": e.status_code})
         except Exception as e:
             log.exception("more stores failed")
             problems.note("server_error", f"more stores: {type(e).__name__}: {e}"[:300], request=turn.request)
+            await _chat_error(request, client, user, "more", turn.request, step[0], e)
             queue.put_nowait({"type": "error", "status": 500})
         finally:
             agent.PROGRESS.reset(progress)
@@ -620,7 +627,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
         agent.new_search()
         agent.NO_LLM.set(no_llm)
         agent.STEER.set(steer)
-        token = agent.PROGRESS.set(lambda text: queue.put_nowait({"type": "status", "text": text}))
+        step = [""]  # the last progress line the shopper read: where it broke, for /admin
+
+        def status(text: str) -> None:
+            step[0] = text
+            queue.put_nowait({"type": "status", "text": text})
+        token = agent.PROGRESS.set(status)
         said = agent.REPLY.set(lambda text: queue.put_nowait({"type": "reply", "text": text}))  # typed as it comes
         early = agent.PARTIAL.set(lambda data: queue.put_nowait({"type": "partial", "data": data}))  # first results
         try:
@@ -632,10 +644,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
             # background job doesn't start from this one's peak on the 512 MB server
             _later(asyncio.to_thread(give_back_memory))
         except HTTPException as e:
+            await _chat_error(request, client, user, "chat", turn.messages[-1].text, step[0], e)
             queue.put_nowait({"type": "error", "status": e.status_code})
         except Exception as e:  # the page shows a friendly error; the details are in the server log and /admin
             log.exception("chat stream failed")
             problems.note("server_error", f"chat: {type(e).__name__}: {e}"[:300], request=turn.messages[-1].text)
+            await _chat_error(request, client, user, "chat", turn.messages[-1].text, step[0], e)
             queue.put_nowait({"type": "error", "status": 500})
         finally:
             agent.PARTIAL.reset(early)
@@ -691,6 +705,49 @@ async def chat_stream(turn: ChatTurn, request: Request):
                 task.cancel()
 
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+
+async def _chat_error(request: Request, client: str | None, user: dict | None, where: str, text: str, step: str,
+                      e: BaseException) -> None:
+    """An error the shopper is about to see in the chat, for /admin "أخطاء شات العملاء" (app/chaterrors.py).
+    Our own scheduled checks (CRON_SECRET) aren't shoppers: not saved."""
+    if _from_cron(request):
+        return
+    source = chaterrors.source_of(request.headers.get("user-agent", ""))
+    if isinstance(e, HTTPException):
+        kind = "limit" if e.status_code == 429 else "refused"
+        saving = chaterrors.note(client, bool(user), kind=kind, where=where, source=source, request=text,
+                                 status=e.status_code, error=str(e.detail or ""), step=step)
+    else:
+        saving = chaterrors.note(client, bool(user), kind="server", where=where, source=source, request=text,
+                                 status=500, error=chaterrors.short_error(e), step=step, code=chaterrors.code_line(e))
+    if saving is not None:
+        await saving  # (a quick insert off the event loop; _save never raises)
+
+
+class ChatErrorReport(BaseModel):
+    """Sent by the page or the app when the shopper saw an error the server couldn't see itself: the connection
+    dropped, the host answered for a server that was restarting (502/503), or the answer never came."""
+    where: str = Field("chat", pattern="^(chat|more|image)$")
+    kind: str = Field(pattern="^(network|http|no_answer)$")
+    status: int | None = Field(None, ge=0, le=999)
+    step: str = Field("", max_length=300)       # the last progress line on screen
+    request: str = Field("", max_length=600)    # the shopper's message
+    error: str = Field("", max_length=300)      # the browser's / app's own short error text
+
+
+@app.post("/api/chat/error", status_code=204)
+async def chat_error_report(r: ChatErrorReport, request: Request):
+    """For /admin only (nothing is shown back). A device sends at most a few per 10 minutes."""
+    client = client_id(request)
+    if not _from_cron(request) and chaterrors.allow_client(client):
+        member = bool(request.cookies.get(accounts.COOKIE))  # signed in (no database call for a count)
+        saving = chaterrors.note(client, member, kind=r.kind, where=r.where,
+                                 source=chaterrors.source_of(request.headers.get("user-agent", "")), request=r.request,
+                                 status=r.status, error=r.error, step=r.step)
+        if saving is not None:
+            await saving
+    return Response(status_code=204)
 
 
 # the searches running now that the shopper can still add to, by the page's run_id (one server: kept in memory)

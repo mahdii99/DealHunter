@@ -1129,7 +1129,7 @@ async function send(text, opts = {}) {
           else if (ev.type === 'partial') { if (!interimShown) showEarly(ev.data); }
           else if (ev.type === 'done' && ev.data.pending) showAnswer(ev.data, true);  // the rest keeps coming
           else if (ev.type === 'done' || ev.type === 'update') return ev.data;
-          else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status});
+          else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status, server: true});
         }
       }
       throw new Error('no answer');
@@ -1164,6 +1164,7 @@ async function send(text, opts = {}) {
       return;
     }
     if (interimShown) return;
+    reportError('chat', err, step.textContent, text);
     const at = history.map(m => m.role === 'user' && m.text).lastIndexOf(text);
     if (!run.inHistory && !run.steered.length && at >= 0) history.splice(at, 1);
     if (earlyIdx !== null) {  // the first offers stay on screen (their prices were checked): only the rest failed
@@ -1239,7 +1240,7 @@ async function moreStores(btn) {
         const ev = JSON.parse(line);
         if (ev.type === 'status') btn.textContent = ev.text + ' ' + Math.round((Date.now() - t0) / 1000) + ' ' + t('sec');
         else if (ev.type === 'done') { got = ev.data; break; }
-        else if (ev.type === 'error') throw new Error(ev.status);
+        else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status, server: true});
       }
     }
     if (!got) throw new Error('no answer');
@@ -1252,7 +1253,19 @@ async function moreStores(btn) {
     if (kept) kept.d = {...d, pending: false};
     saveChat();
     a.innerHTML = render(d, idx);
-  } catch (e) { btn.disabled = false; btn.textContent = t('moreStores'); toast(t('error')); }
+  } catch (e) { reportError('more', e, btn.textContent, d.request || ''); btn.disabled = false; btn.textContent = t('moreStores'); toast(t('error')); }
+}
+// an error the shopper saw that the server couldn't see itself (the connection dropped, the host answered while the
+// server restarted, no answer came): sent for the owner's /admin page, with the request and the step on screen only
+function reportError(where, e, step, request) {
+  if (!e || e.server || e.name === 'AbortError') return;  // the server saved its own errors already
+  const status = Number(e.status) || null;
+  const kind = status ? 'http' : e.message === 'no answer' ? 'no_answer' : 'network';
+  try {
+    fetch('/api/chat/error', {method: 'POST', headers: {'Content-Type': 'application/json'}, keepalive: true,
+      body: JSON.stringify({where, kind, status, step: String(step || '').slice(0, 300), request: String(request || '').slice(0, 600),
+                            error: String(`${e.name || ''}: ${e.message || ''}`).slice(0, 300)})}).catch(() => {});
+  } catch (x) {}
 }
 function newChat() {
   if (running) { running.aborted = true; running.ctrl.abort(); running = null; q.placeholder = t('placeholder'); }
@@ -1337,6 +1350,7 @@ async function searchPhoto(file) {
     const r = await fetch('/api/image', {method: 'POST', headers: {'Content-Type': 'application/json'},
                                          body: JSON.stringify({image: data, text: words, lang})});
     const d = await r.json().catch(() => ({}));
+    if (r.status >= 500 && !(typeof d.detail === 'string' && d.detail)) reportError('image', {status: r.status, name: 'HTTP', message: String(r.status)}, t('photoLook'), words);
     if (!r.ok || !d.product) {
       a.innerHTML = `<div class="hint-line">${esc(!r.ok ? (typeof d.detail === 'string' ? d.detail : t('photoBusy')) : t('photoNone'))}</div>`;
       return;
@@ -1347,6 +1361,7 @@ async function searchPhoto(file) {
     if (!d.query) return;  // (no words, only look-alike products: the link above is the answer)
     send(d.query, {quiet: true});
   } catch (e) {
+    reportError('image', e, t('photoLook'), words);
     a.innerHTML = `<div class="hint-line">${esc(t('photoBusy'))}</div>`;
   } finally { cam.disabled = false; }
 }
