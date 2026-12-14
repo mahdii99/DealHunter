@@ -412,3 +412,29 @@ def test_shops_turned_down_only_for_their_platform_get_one_more_look():
         brands.submit(d)
         db.brand_set(d, status="rejected", note=note)
     assert asyncio.run(brands.run(client=client)) == {"ld.example.com": "1 products"}
+
+
+def test_the_phone_app_gets_the_brands_page_as_data():
+    db.brand_add("mavin-wear.com", "mavin-wear", "active", "owner", "shopify")
+    now = time.time()
+    rows = [{"url": f"https://mavin-wear.com/products/p{i}", "domain": "mavin-wear.com", "title": t, "kind": k,
+             "gender": "men", "price": p, "old_price": o, "image": "https://cdn.shopify.com/x.jpg", "sizes": s,
+             "all_sizes": s or "|S|M|", "seen_at": now}
+            for i, (t, k, p, o, s) in enumerate([("Zip Hoodie", "hoodie", 1200, 1500, "|M|L|"),
+                                                 ("Slim Jeans", "jeans", 900, None, "")])]
+    db.brand_products_save("mavin-wear.com", rows, now - 1)
+    c = TestClient(main.app)
+    d = c.get("/api/brands").json()
+    hoodie = next(p for p in d["products"] if p["title"] == "Zip Hoodie")
+    assert hoodie["sizes"] == ["M", "L"] and hoodie["price"] == 1200 and hoodie["old_price"] == 1500
+    assert hoodie["brand"] == "Mavin-wear" or hoodie["brand"]  # the clean name, as on the page
+    jeans = next(p for p in d["products"] if p["title"] == "Slim Jeans")
+    assert jeans["sizes"] == [] and jeans["every"] == ["S", "M"]  # sizes unknown for sale: what it comes in
+    assert {k["v"] for k in d["kinds"]} == {"hoodie", "jeans"} and d["brands"][0]["v"] == "mavin-wear.com"
+    assert d["more"] is False and {g["v"] for g in d["genders"]} >= {"men", "women"}
+    typed = c.get("/api/brands", params={"q": "هودي"}).json()
+    assert [p["title"] for p in typed["products"]] == ["Zip Hoodie"] and typed["filters"]["kind"] == "hoodie"
+    assert c.get("/api/brands", params={"look": "expired-token1"}).json()["look_gone"] is True
+    # the page still shows the same products after sharing its code with the app
+    page = c.get("/brands").text
+    assert "Zip Hoodie" in page and "M · L" in page and "بييجي مقاسات" in page

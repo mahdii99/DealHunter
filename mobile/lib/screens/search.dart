@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../session.dart';
+import 'brands.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 
@@ -505,7 +506,7 @@ class _SearchScreenState extends State<SearchScreen> {
             if (t.saw != null) Text('شايف في الصورة: ${t.saw}', style: TextStyle(color: cs.onPrimary, fontSize: 13)),
             if (t.look != null)
               InkWell(
-                onTap: () => openLink(context, '$apiBase/brands?look=${Uri.encodeQueryComponent(t.look!)}'),
+                onTap: () => openBrandsLook.value = t.look, // the app's own brands tab
                 child: Padding(
                   padding: const EdgeInsets.only(top: 6),
                   child: Text('شوف حاجات شبهها من البراندات المصرية ←',

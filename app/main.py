@@ -2635,11 +2635,10 @@ BRANDS_PAGE_SECONDS = 600  # the products change twice a day: one page per filte
 BRANDS_PER_PAGE = 60
 
 
-@app.get("/brands")
-async def brands_page(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
-                      brand: str = "", sort: str = "new", page: int = 1, look: str = ""):
-    """Egyptian local clothing brands in one place: every product with its price and sizes for sale, read from the
-    brand's own shop (app/brands.py). Filters are a plain form (works with no script, and search engines read it)."""
+async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: str, sort: str, page: int,
+                       look: str) -> tuple[list[dict], dict, list[dict], dict]:
+    """The products the /brands page (and the app's brands tab, /api/brands) shows for these filters: (rows, facets,
+    brands listed, the filters as applied). What's typed in the search box counts as filters too."""
     q = " ".join(q.split())[:60]
     kind = kind if kind in brands.KIND_NAMES else ""
     g = g if g in brands.GENDER_NAMES else ""
@@ -2654,11 +2653,6 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
             await asyncio.wait_for(asyncio.shield(_LOOKS_COMING[look]), 30)
         except (asyncio.TimeoutError, Exception):
             pass
-    site = _site(request)
-    key = (q, kind, g, size, top, brand, sort, page, site, look)
-    hit = _BRANDS_PAGE.get(key)
-    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
     since = brands.shown_since()
     said: dict = {}
 
@@ -2697,13 +2691,26 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
         return rows, facets[1], facets[2]
     rows, facets, listed = await _db(load, default=([], {"shops": {}, "kinds": {}, "sizes": {}}, [])) or \
         ([], {"shops": {}, "kinds": {}, "sizes": {}}, [])
-    html = await asyncio.to_thread(_brands_html, rows, facets, listed, site,
-                                   dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g),
-                                        size=said.get("size", size), max=max if top else "",
-                                        brand=said.get("domain", brand), sort=sort,
-                                        loose=" ".join(said.get("words") or []) if said.get("loose") else "",
-                                        hist=said.get("hist") or {}, look=look,
-                                        look_gone=bool(said.get("look_gone"))), page)
+    f = dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g), size=said.get("size", size),
+             max=max if top else "", brand=said.get("domain", brand), sort=sort,
+             loose=" ".join(said.get("words") or []) if said.get("loose") else "",
+             hist=said.get("hist") or {}, look=look, look_gone=bool(said.get("look_gone")), page=page)
+    return rows, facets, listed, f
+
+
+@app.get("/brands")
+async def brands_page(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
+                      brand: str = "", sort: str = "new", page: int = 1, look: str = ""):
+    """Egyptian local clothing brands in one place: every product with its price and sizes for sale, read from the
+    brand's own shop (app/brands.py). Filters are a plain form (works with no script, and search engines read it)."""
+    site = _site(request)
+    key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look)
+    hit = _BRANDS_PAGE.get(key)
+    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
+        return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look)
+    page = f.pop("page")
+    html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page)
     if len(_BRANDS_PAGE) > 400:
         _BRANDS_PAGE.clear()
     _BRANDS_PAGE[key] = (time.time(), html)
@@ -2713,46 +2720,26 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
+@app.get("/api/brands")
+async def brands_api(q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "", brand: str = "",
+                     sort: str = "new", page: int = 1, look: str = ""):
+    """The /brands page as data, for the phone app's brands tab: the same products, filters and choices."""
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look)
+    page = f.pop("page")
+    got = await asyncio.to_thread(_brands_data, rows, facets, listed, f, page)
+    return JSONResponse(got, headers={"Cache-Control": "private, max-age=300" if look else "public, max-age=300"})
+
+
 max_ = max  # (the /brands page's "max" price filter shadows max() inside it)
 
 BRAND_SIZES_MIN = 15  # a size goes in the size filter once this many products have it for sale
 
 
-def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int) -> str:
-    from html import escape as e
-    from urllib.parse import urlencode
+def _brands_choices(facets: dict, listed: list[dict]) -> tuple[dict, list[dict], list, list[str], list]:
+    """What the brands filters offer: (shops by domain, Instagram brands, kinds with counts, sizes, shop choices)."""
     shops = {b["domain"]: {**b, "name": brands.clean_name(b["name"], b["domain"])} for b in listed
              if b["platform"] != "instagram"}
     insta = [b for b in listed if b["platform"] == "instagram"]
-    more = len(rows) > BRANDS_PER_PAGE * page
-    rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
-    now = time.time()
-    cards = []
-    for r in rows:
-        b = shops.get(r["domain"]) or {}
-        name = b.get("name") or r["domain"]
-        # only sizes from our one dictionary (XS-6XL, numbers, children's ages): a shop's raw words aren't shown
-        kids = r.get("gender") == "kids"
-        sizes = [brands.size_label(x) for x in brands.clean_sizes(r["sizes"], kids)]
-        every = [brands.size_label(x) for x in brands.clean_sizes(r["all_sizes"], kids)]
-        sz = (f'<span class="sz">المقاسات المتاحة: <b dir="auto">{e(" · ".join(sizes[:10]))}</b></span>' if sizes else
-              f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
-              if every and not r["sizes"] else "")
-        drop = brands.real_drop(r["price"], (f.get("hist") or {}).get(r["url"], []), now)
-        # a drop we measured ourselves is said plainly; the brand's own crossed-out price stays faded as its word
-        strike = (f'<span class="save">📉 أقل {drop["pct"]}% من أقل سعر شفناه في 30 يوم ({_money(drop["was"])})</span>'
-                  if drop else
-                  f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
-        hours = max_(1, round((now - r["seen_at"]) / 3600))
-        cards.append(
-            f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
-            f'<span class="pic">{_pic(r.get("image"), "", "👕")}</span>'
-            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{_money(r["price"])}</span>{strike}'
-            f'{sz}<span class="chk">السعر والمقاسات من موقع البراند من {hours} ساعة</span>'
-            f'<span class="st">{e(name)}</span></a></div>')
-
-    def opts(pairs, chosen):
-        return "".join(f'<option value="{e(v)}"{" selected" if v == chosen else ""}>{e(t)}</option>' for v, t in pairs)
     kinds = [(k, f"{brands.KIND_NAMES[k]} ({n})") for k, n in sorted(facets.get("kinds", {}).items(),
                                                                       key=lambda x: -x[1]) if k in brands.KIND_NAMES]
     counted: dict[str, int] = {}
@@ -2763,6 +2750,71 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
                     and re.fullmatch(r"\d?X{0,3}[SML]|\d{2}(\.5)?|ONE SIZE", z)], key=brands.size_key)
     shop_opts = sorted(((d, f"{shops[d]['name']} ({n})") for d, n in facets.get("shops", {}).items() if d in shops),
                        key=lambda x: x[1].lower())
+    return shops, insta, kinds, sizes, shop_opts
+
+
+def _brand_card(r: dict, shops: dict, hist: dict, now: float) -> dict:
+    """One product as both the page and the app show it: sizes from our one dictionary (XS-6XL, numbers, children's
+    ages), a drop only when we measured it ourselves."""
+    kids = r.get("gender") == "kids"
+    return {"name": (shops.get(r["domain"]) or {}).get("name") or r["domain"],
+            "sizes": [brands.size_label(x) for x in brands.clean_sizes(r["sizes"], kids)],
+            "every": [brands.size_label(x) for x in brands.clean_sizes(r["all_sizes"], kids)],
+            "drop": brands.real_drop(r["price"], hist.get(r["url"], []), now),
+            "hours": max_(1, round((now - r["seen_at"]) / 3600))}
+
+
+def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, page: int) -> dict:
+    """/api/brands: the page's products and choices as data (the app draws them itself)."""
+    shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed)
+    more = len(rows) > BRANDS_PER_PAGE * page
+    rows = rows if f.get("look") else rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
+    now = time.time()
+    out = []
+    for r in rows:
+        c = _brand_card(r, shops, f.get("hist") or {}, now)
+        out.append({"url": r["url"], "title": r["title"], "price": r["price"], "old_price": r.get("old_price"),
+                    "image": r.get("image") or "", "brand": c["name"], "domain": r["domain"], "kind": r.get("kind") or "",
+                    "sizes": c["sizes"], "every": c["every"] if not r["sizes"] else [], "drop": c["drop"],
+                    "hours": c["hours"]})
+    return {"products": out, "more": more, "page": page,
+            "filters": {k: f.get(k) or "" for k in ("q", "kind", "g", "size", "max", "brand", "sort", "look")},
+            "loose": f.get("loose") or "", "look_gone": bool(f.get("look_gone")),
+            "kinds": [{"v": k, "name": t} for k, t in kinds],
+            "genders": [{"v": k, "name": v} for k, v in brands.GENDER_NAMES.items()],
+            "sizes": [{"v": z, "name": brands.size_label(z)} for z in sizes],
+            "brands": [{"v": d, "name": shops[d]["name"], "n": facets.get("shops", {}).get(d, 0)}
+                       for d, _ in shop_opts],
+            "instagram": [{"name": b["name"], "handle": b["instagram"]} for b in insta]}
+
+
+def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int) -> str:
+    from html import escape as e
+    from urllib.parse import urlencode
+    shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed)
+    more = len(rows) > BRANDS_PER_PAGE * page
+    rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
+    now = time.time()
+    cards = []
+    for r in rows:
+        c = _brand_card(r, shops, f.get("hist") or {}, now)
+        name, has, every, drop, hours = c["name"], c["sizes"], c["every"], c["drop"], c["hours"]
+        sz = (f'<span class="sz">المقاسات المتاحة: <b dir="auto">{e(" · ".join(has[:10]))}</b></span>' if has else
+              f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
+              if every and not r["sizes"] else "")
+        # a drop we measured ourselves is said plainly; the brand's own crossed-out price stays faded as its word
+        strike = (f'<span class="save">📉 أقل {drop["pct"]}% من أقل سعر شفناه في 30 يوم ({_money(drop["was"])})</span>'
+                  if drop else
+                  f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
+        cards.append(
+            f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
+            f'<span class="pic">{_pic(r.get("image"), "", "👕")}</span>'
+            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{_money(r["price"])}</span>{strike}'
+            f'{sz}<span class="chk">السعر والمقاسات من موقع البراند من {hours} ساعة</span>'
+            f'<span class="st">{e(name)}</span></a></div>')
+
+    def opts(pairs, chosen):
+        return "".join(f'<option value="{e(v)}"{" selected" if v == chosen else ""}>{e(t)}</option>' for v, t in pairs)
     form = (f'<form class="bf" id="bf" method="get" action="/brands">'
             + (f'<input type="hidden" name="look" value="{e(f["look"])}">' if f.get("look") else "") +
             f'<div class="search sg"><input name="q" value="{e(f["q"])}" placeholder="اسم البراند، أو هودي حريمي XL..." '
