@@ -20,6 +20,7 @@
 <meta name="twitter:description" content="اكتب اللي محتاجه بكلامك، ويدورلك على أرخص سعر متوفر في متاجر مصر أونلاين.">
 <meta name="twitter:image" content="https://catchna.com/logo-512.png?v=2">
 <link rel="canonical" href="https://catchna.com/">
+<link rel="alternate" hreflang="ar" href="https://catchna.com/"><link rel="alternate" hreflang="en" href="https://catchna.com/en"><link rel="alternate" hreflang="x-default" href="https://catchna.com/">
 <script type="application/ld+json">{"@context":"https://schema.org","@graph":[
 {"@type":"WebSite","@id":"https://catchna.com/#site","url":"https://catchna.com/","name":"Catchna","alternateName":["كاتشنا","Catchna - كاتشنا"],"inLanguage":"ar-EG",
 "publisher":{"@id":"https://catchna.com/#org"},
@@ -688,6 +689,8 @@ const store = {  // localStorage can be blocked (private mode): the page still w
   get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
 };
+// /?lang=en (the English pages' search box) opens the page in English, and remembers it like the language switch
+{ const asked = new URLSearchParams(location.search).get('lang'); if (asked === 'en' || asked === 'ar') store.set('dh-lang', asked); }
 let lang = store.get('dh-lang', 'ar') === 'en' ? 'en' : 'ar';
 const t = k => T[lang][k];
 const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
