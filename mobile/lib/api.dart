@@ -20,7 +20,9 @@ class ApiError implements Exception {
   /// What the shopper reads: the server's own Arabic message when it sends one, otherwise a plain one.
   String get friendly {
     if (message.isNotEmpty && RegExp(r'[؀-ۿ]').hasMatch(message)) return message;
-    if (status == 429) return 'وصلت لحد البحث النهارده، جرّب تاني بكره أو سجّل دخولك عشان تاخد بحث أكتر.';
+    // the daily search limit always comes with the server's own Arabic words (above); a bare 429 is the server or
+    // its host asking for a short pause, also while only browsing brands or deals (mahdy 2026-12-14)
+    if (status == 429) return 'الموقع عليه ضغط دلوقتي، جرّب تاني كمان شوية.';
     if (status == 401) return 'محتاج تسجّل دخولك الأول.';
     if (status == 0) return 'مفيش اتصال بالنت، اتأكد من النت وجرّب تاني.';
     return 'حصلت مشكلة عندنا، جرّب تاني بعد شوية.';
