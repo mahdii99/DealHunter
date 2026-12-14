@@ -7,11 +7,11 @@ objects that look like products (a name + a price). The LLM then judges which on
 import json
 import re
 from html import unescape
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 from . import market
 from .models import Product
-from .utils import drop_blocks, first_block, parse_price, script_bodies, strip_tags
+from .utils import join_url, drop_blocks, first_block, parse_price, script_bodies, strip_tags
 
 _DECODER = json.JSONDecoder()
 NAME_KEYS = ("name", "title", "product_name", "displayName")
@@ -244,8 +244,8 @@ def _as_product(d: dict, store: str, base_url: str, url_pattern: str | None, ima
         # is used instead, extract.page_image)
         image = image_base.rstrip("/") + "/" + image if image_base else None
     return Product(
-        store=store, title=name, price=price, url=urljoin(base_url, url or ""),
-        image=urljoin(base_url, image) if image else None,
+        store=store, title=name, price=price, url=join_url(base_url, url or ""),
+        image=join_url(base_url, image) if image else None,
         old_price=old if old and old > price else None,
         coupon_price=coupon,
         condition=_condition(d),
@@ -325,7 +325,7 @@ def extract_products(html: str, store: str, base_url: str, url_pattern: str | No
                 if _ACCOUNT_LINK.search(href):
                     continue  # a sign-in, cart or reviews link carrying the product's address or SKU ("login/?return=/a56-...html")
                 if any(h and len(h) > 3 and h.lower() in href.lower() for h in hints) or (title and title in _norm(text)):
-                    p.url = urljoin(base_url, href)
+                    p.url = join_url(base_url, href)
                     break
         others = [q.url for q, _ in found.values() if q.url != p.url]
         if p.url.rstrip("/") != page:
@@ -494,7 +494,7 @@ def page_image(html: str, base_url: str) -> str | None:
     for prop in ("og:image", "og:image:secure_url", "twitter:image"):
         m = (re.search(r"<meta[^<>]+(?:property|name)=[\"']" + re.escape(prop) + r"[\"'][^<>]*content=[\"']([^\"']+)", html, re.I)
              or re.search(r"<meta[^<>]+content=[\"']([^\"']+)[\"'][^<>]*(?:property|name)=[\"']" + re.escape(prop) + r"[\"']", html, re.I))
-        if m and m.group(1).strip() and not site_wide_image(got := urljoin(base_url, unescape(m.group(1).strip()))):
+        if m and m.group(1).strip() and not site_wide_image(got := join_url(base_url, unescape(m.group(1).strip()))):
             return got
     return None
 

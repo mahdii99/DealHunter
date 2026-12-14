@@ -258,3 +258,17 @@ def test_dishwashers_are_not_washing_machines():
     assert not query.same_kind("Fresh Top Load washing Machine , 8 kg", {"dishwasher"})
     assert query.english_words("غسالة أطباق تحت 15 الف").startswith("dishwasher")
     assert query.kinds_in("أحمر شفاه") == {"lipstick"}  # hamza letters fold like their plain alef
+
+
+def test_a_broken_link_on_a_store_page_is_skipped():
+    """Live 2026-12-14: a furniture shop's card linked to "http://[offer_link]"; urljoin raised and the follow-up
+    "دورلي في المودرن بس ..." ended in "حصلت مشكلة عندنا"."""
+    from app import cards
+    from app.utils import join_url
+    assert join_url("https://shop.com/x", "http://[offer_link]") == ""
+    html = ("<html><body>" + "".join(
+        f'<div class="product"><a href="{h}"><h3>انتريه مودرن {i}</h3></a><span class="price">{20000 + i} EGP</span></div>'
+        for i, h in enumerate(["http://[offer_link]", "/products/modern-living-room-1", "/products/modern-living-room-2",
+                               "/products/modern-living-room-3"])) + "</body></html>")
+    got = cards.listing_cards(html, "shop.com", "https://shop.com/collections/living")  # no exception
+    assert all("offer_link" not in p.url for p in got)

@@ -17,12 +17,13 @@ checked on the product's own page before a shopper sees it.
 import functools
 import re
 from html import unescape
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import unquote, urlparse
 
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from .extract import CONDITION_WORDS, OOS_WORDS
 from .models import Product
+from .utils import join_url
 
 MIN_CARDS = 3          # priced cards that make a page a product list
 MAX_CARD_DEPTH = 25    # levels above a product link searched for its card
@@ -99,7 +100,9 @@ def _product_link(href: str, base: str, site: str) -> str | None:
     href = (href or "").strip()
     if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
         return None
-    url = urljoin(base, href)
+    url = join_url(base, href)
+    if not url:
+        return None
     p = urlparse(url)
     if p.scheme not in ("http", "https") or p.netloc.lower().removeprefix("www.") != site:
         return None
@@ -218,7 +221,7 @@ def _image(card, base: str) -> str | None:
         for k in ("data-src", "data-lazy-src", "data-original", "src"):
             v = (img.attributes.get(k) or "").strip()
             if v and not v.startswith("data:"):
-                return urljoin(base, v)
+                return join_url(base, v)
     return None
 
 

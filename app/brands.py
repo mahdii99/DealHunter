@@ -20,11 +20,12 @@ import json
 import logging
 import re
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
 
 from . import catalog, db, fetchers, market, query
+from .utils import join_url
 
 log = logging.getLogger("uvicorn.error")
 
@@ -622,7 +623,7 @@ async def product_pages(client: httpx.AsyncClient, domain: str) -> list[str]:
     """The shop's product pages from its sitemap(s), newest first, one language of each."""
     base = f"https://{domain}"
     robots = await _page(client, f"{base}/robots.txt")
-    todo = [urljoin(base + "/", s) for s in re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots)][:5] \
+    todo = [join_url(base + "/", s) for s in re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots)][:5] \
         or [f"{base}/sitemap.xml"]
     seen_maps, found, named = set(), [], False
     while todo and len(seen_maps) < LD_SITEMAPS:
@@ -635,7 +636,7 @@ async def product_pages(client: httpx.AsyncClient, domain: str) -> list[str]:
             kids = [u for u, _ in _locs(xml)]
             products = [u for u in kids if "product" in u.lower()]
             named = named or bool(products)
-            todo = [urljoin(sm, u) for u in products + todo + ([] if products else kids)]
+            todo = [join_url(sm, u) for u in products + todo + ([] if products else kids)]
         else:
             whole = "product" in sm.lower()
             found += [(u, mod) for u, mod in _locs(xml) if whole or _PRODUCT_PATH.search(urlparse(u).path)]
