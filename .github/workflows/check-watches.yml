@@ -1,6 +1,6 @@
 # Re-checks the prices of products shoppers follow, so a price drop is caught even if nobody searched for it.
 # Free: GitHub runs it on a schedule. It needs two repository secrets (Settings -> Secrets and variables -> Actions):
-#   SITE_URL     e.g. https://dealhunter-opk9.onrender.com
+#   SITE_URL     e.g. https://dealhunter-opk9.onrender.com (or https://catchna.com: the API answers on both)
 #   CRON_SECRET  the same value as CRON_SECRET on the server
 name: check followed prices
 # GitHub often skips or delays scheduled runs (some days this ran once), so price-pages.yml and scrape-prices.yml

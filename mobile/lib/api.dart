@@ -7,10 +7,10 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// The site's address. Build with --dart-define=API_BASE=https://catchna.com once the domain is bought.
-const String apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https://dealhunter-opk9.onrender.com');
+const String apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https://catchna.com');
 
 const _cookieName = 'dh_session';
-const _userAgent = 'ScoutMM-App/1.0';
+const _userAgent = 'Catchna-App/1.0';
 
 class ApiError implements Exception {
   ApiError(this.status, [this.message = '']);

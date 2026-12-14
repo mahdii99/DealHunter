@@ -1,4 +1,4 @@
-package com.scoutmm.app
+package com.catchna.app
 
 import io.flutter.embedding.android.FlutterActivity
 

@@ -29,3 +29,17 @@ def test_our_warm_up_job_is_not_a_visitor(monkeypatch):
     assert main._from_cron(req(b"s3")) and not main._from_cron(req(b"nope"))
     monkeypatch.delenv("CRON_SECRET")
     assert not main._from_cron(req(b""))
+
+
+def test_every_static_page_names_its_own_address_for_search_engines():
+    """Google takes the site's name, logo and the address it should list from the home page's WebSite/Organization
+    data and each page's canonical link: they must name the address the page is served on."""
+    import json, re
+    c = TestClient(main.app, base_url="https://example.test")
+    home = c.get("/").text
+    data = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', home, re.S).group(1))
+    site = next(x for x in data["@graph"] if x["@type"] == "WebSite")
+    assert site["name"] == "Catchna" and "كاتشنا" in site["alternateName"] and site["url"] == "https://example.test/"
+    assert '<link rel="canonical" href="https://example.test/">' in home
+    for page in ("about", "contact", "privacy", "terms"):
+        assert f'<link rel="canonical" href="https://example.test/{page}">' in c.get(f"/{page}").text

@@ -15,7 +15,7 @@ on:
 env:
   FLUTTER_VERSION: "3.50.2"
   # the site's address; change it here once the domain is bought
-  API_BASE: https://dealhunter-opk9.onrender.com
+  API_BASE: https://catchna.com
 jobs:
   android:
     runs-on: ubuntu-latest
