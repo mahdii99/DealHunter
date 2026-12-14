@@ -5,7 +5,7 @@
 <meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>لوحة التحكم - ScoutMM</title>
+<title>لوحة التحكم - Catchna</title>
 <link rel="icon" href="/logo.svg?v=2" type="image/svg+xml">
 <style>
   :root { --bg:#F4F7F6; --card:#fff; --card2:#EDF2F1; --text:#13221F; --muted:#56665F; --border:#DCE4E1; --border2:#C3CFCB;
@@ -500,7 +500,7 @@ $('#trafficCsv').addEventListener('click', () => {
     .concat(traffic.months.map(m => [m.month, m.people, m.visitors, m.visits, m.searches, m.messages, m.clicks, m.clickers, m.mobile_share,
       m.stores.map(s => `${s.store}:${s.n}`).join(' '), m.sources.map(s => `${s.source || 'direct'}:${s.people}`).join(' ')]));
   const blob = new Blob([rows.map(r => r.map(q).join(',')).join('\n')], {type: 'text/csv'});
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'scoutmm-traffic.csv'; a.click();
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'catchna-traffic.csv'; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 async function loadCoupons() {

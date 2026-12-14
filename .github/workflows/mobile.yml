@@ -1,6 +1,6 @@
 # The phone app (mobile/, Flutter): checked and built on GitHub for free, so no Android Studio or Mac is needed.
 # - Android: an APK to install on a phone and try. On main it is also put on the "app-latest" release, a direct link:
-#   https://github.com/<owner>/<repo>/releases/download/app-latest/ScoutMM.apk
+#   https://github.com/<owner>/<repo>/releases/download/app-latest/Catchna.apk
 # - iPhone: built without signing, only to prove it compiles (signing and the App Store need an Apple account).
 # Google Play upload key, when there is one: repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
 # ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Without them the APK is signed with a debug key (fine for trying it).
@@ -66,11 +66,12 @@ jobs:
       - run: flutter build appbundle --release --dart-define=API_BASE=$API_BASE
       - run: |
           mkdir -p out
-          cp build/app/outputs/flutter-apk/app-release.apk out/ScoutMM.apk
-          cp build/app/outputs/bundle/release/app-release.aab out/ScoutMM.aab
+          cp build/app/outputs/flutter-apk/app-release.apk out/Catchna.apk
+          cp out/Catchna.apk out/ScoutMM.apk  # test installs from before the rename look for this name
+          cp build/app/outputs/bundle/release/app-release.aab out/Catchna.aab
       - uses: actions/upload-artifact@v4
         with:
-          name: ScoutMM-android
+          name: Catchna-android
           path: mobile/out/
       - name: Direct download link (main only)
         if: github.ref == 'refs/heads/main'
@@ -78,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete app-latest --yes --cleanup-tag 2>/dev/null || true
-          gh release create app-latest out/ScoutMM.apk --target "$GITHUB_SHA" --prerelease --title "ScoutMM app (latest test build)" \
+          gh release create app-latest out/Catchna.apk out/ScoutMM.apk --target "$GITHUB_SHA" --prerelease --title "Catchna app (latest test build)" \
             --notes "Install on an Android phone to try the app. Built from ${GITHUB_SHA::7}."
 
   ios:

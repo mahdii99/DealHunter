@@ -32,7 +32,7 @@ def test_server_pages_have_price_index_tab_and_site_links():
 def test_about_and_contact_pages_and_sitemap():
     c = TestClient(main.app)
     about = c.get("/about")
-    assert about.status_code == 200 and "عن ScoutMM" in about.text and "Affiliate" in about.text
+    assert about.status_code == 200 and "عن Catchna" in about.text and "Affiliate" in about.text
     contact = c.get("/contact")
     assert contact.status_code == 200 and "/api/feedback" in contact.text and "mailto:mmdmahdii99@gmail.com" in contact.text
     assert "Mohamed Mahdi" in about.text

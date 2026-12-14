@@ -1,4 +1,4 @@
-// ScoutMM phone app (Android + iPhone): the same search, deals and account as the site, on the same server.
+// Catchna phone app (Android + iPhone): the same search, deals and account as the site, on the same server.
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/account.dart';
@@ -10,7 +10,7 @@ import 'session.dart';
 import 'updates.dart';
 import 'widgets/common.dart';
 
-const appName = 'ScoutMM';
+const appName = 'Catchna';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();

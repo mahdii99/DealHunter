@@ -406,7 +406,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('ScoutMM', style: TextStyle(fontWeight: FontWeight.w800)),
+        title: const Text('Catchna', style: TextStyle(fontWeight: FontWeight.w800)),
         actions: [
           if (_c.turns.isNotEmpty)
             IconButton(

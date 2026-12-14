@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 const String buildSha = String.fromEnvironment('BUILD_SHA');
 const bool githubBuild = String.fromEnvironment('UPDATES') == 'github';
 const String _release = 'https://api.github.com/repos/mahdii99/DealHunter/releases/tags/app-latest';
-const String apkUrl = 'https://github.com/mahdii99/DealHunter/releases/download/app-latest/ScoutMM.apk';
+const String apkUrl = 'https://github.com/mahdii99/DealHunter/releases/download/app-latest/Catchna.apk';
 
 /// True when the app-latest release was built from another commit than this app.
 Future<bool> newerBuild() async {

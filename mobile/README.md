@@ -1,4 +1,4 @@
-# ScoutMM phone app (Android + iPhone)
+# Catchna phone app (Android + iPhone)
 
 One Flutter codebase for both phones. It is a real app (its own screens), not the website in a frame, and it talks
 to the same server as the site (`app/main.py`), so there is no second backend:
@@ -29,9 +29,9 @@ Locally: `flutter pub get`, `flutter test`, `flutter run`. The server address is
    reason but the shopper closing it, and always on iPhone, the app opens `/app/login` in the phone's browser (the site's own
    Google button) with the SHA-256 of a secret it keeps, then collects the session with `/api/auth/app-token`.
    (Android's built-in Google sheet refused the app with a correct Android client: "[16] Account reauth failed".)
-2. **Google Play:** developer account (25 USD once). Upload `ScoutMM.aab` from the workflow, signed with the upload
+2. **Google Play:** developer account (25 USD once). Upload `Catchna.aab` from the workflow, signed with the upload
    key (repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
    `ANDROID_KEY_PASSWORD`). Privacy policy: `/privacy` on the site.
 3. **App Store:** Apple developer account (99 USD a year). Signing can run on GitHub's free macOS runners with the
    Apple certificates as secrets.
-4. `com.scoutmm.app` is the store id and can't change after publishing; the shown name (ScoutMM) can.
+4. `com.scoutmm.app` is the store id and can't change after publishing; the shown name (Catchna) can.
