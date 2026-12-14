@@ -1,8 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:scoutmm/api.dart';
-import 'package:scoutmm/format.dart';
-import 'package:scoutmm/screens/search.dart';
-import 'package:scoutmm/widgets/offer_card.dart';
+import 'package:catchna/api.dart';
+import 'package:catchna/format.dart';
+import 'package:catchna/screens/search.dart';
+import 'package:catchna/widgets/offer_card.dart';
 
 void main() {
   test('prices are written in Arabic digits with the currency', () {

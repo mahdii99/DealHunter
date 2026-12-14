@@ -108,7 +108,7 @@ class Session extends ChangeNotifier {
     final rnd = Random.secure();
     final verifier = base64Url.encode(List.generate(48, (_) => rnd.nextInt(256))).replaceAll('=', '');
     final challenge = base64Url.encode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
-    final page = Uri.parse('$apiBase/app/login').replace(queryParameters: {'challenge': challenge});
+    final page = Uri.parse('$apiBase/app/login').replace(queryParameters: {'challenge': challenge, 'app': 'catchna'});
     final opened = await launchUrl(page, mode: LaunchMode.inAppBrowserView);
     if (!opened) return 'مقدرناش نفتح صفحة تسجيل الدخول.';
     waitingBrowser = true;

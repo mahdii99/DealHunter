@@ -14,7 +14,7 @@ plugins {
 }
 
 android {
-    namespace = "com.scoutmm.app"
+    namespace = "com.catchna.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -25,7 +25,7 @@ android {
 
     defaultConfig {
         // The app's id on Google Play: it can never change once the app is published there.
-        applicationId = "com.scoutmm.app"
+        applicationId = "com.catchna.app"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

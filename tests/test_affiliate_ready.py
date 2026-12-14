@@ -65,14 +65,14 @@ def test_index_page_knows_direct_links():
 def test_old_address_moves_to_the_own_domain(monkeypatch):
     c = TestClient(main.app, base_url="https://dealhunter-opk9.onrender.com")
     assert c.get("/about", follow_redirects=False).status_code == 200  # no own domain yet: nothing moves
-    monkeypatch.setenv("SITE_URL", "https://scoutmm.com")
+    monkeypatch.setenv("SITE_URL", "https://catchna.com")
     r = c.get("/deals?q=a56", follow_redirects=False)
-    assert r.status_code == 301 and r.headers["location"] == "https://scoutmm.com/deals?q=a56"
-    assert c.get("/", follow_redirects=False).headers["location"] == "https://scoutmm.com/"
+    assert r.status_code == 301 and r.headers["location"] == "https://catchna.com/deals?q=a56"
+    assert c.get("/", follow_redirects=False).headers["location"] == "https://catchna.com/"
     assert c.get("/api/config", follow_redirects=False).status_code == 200  # the phone app and the jobs
     assert c.get("/health", follow_redirects=False).status_code != 301
     # on the new address itself nothing is redirected
-    assert TestClient(main.app, base_url="https://scoutmm.com").get("/about", follow_redirects=False).status_code == 200
+    assert TestClient(main.app, base_url="https://catchna.com").get("/about", follow_redirects=False).status_code == 200
     monkeypatch.setenv("SITE_URL", "https://dealhunter-opk9.onrender.com")  # still the old one: no loop
     assert c.get("/about", follow_redirects=False).status_code == 200
 

@@ -25,7 +25,7 @@ Locally: `flutter pub get`, `flutter test`, `flutter run`. The server address is
 ## Before publishing (needs the owner's accounts)
 
 1. **Google sign-in:** on Android, Google's own account sheet first (Android OAuth client: package
-   `com.scoutmm.app` + SHA-1 of the upload key, same project as the web client). If Google refuses it for any
+   `com.catchna.app` + SHA-1 of the upload key, same project as the web client). If Google refuses it for any
    reason but the shopper closing it, and always on iPhone, the app opens `/app/login` in the phone's browser (the site's own
    Google button) with the SHA-256 of a secret it keeps, then collects the session with `/api/auth/app-token`.
    (Android's built-in Google sheet refused the app with a correct Android client: "[16] Account reauth failed".)
@@ -34,4 +34,4 @@ Locally: `flutter pub get`, `flutter test`, `flutter run`. The server address is
    `ANDROID_KEY_PASSWORD`). Privacy policy: `/privacy` on the site.
 3. **App Store:** Apple developer account (99 USD a year). Signing can run on GitHub's free macOS runners with the
    Apple certificates as secrets.
-4. `com.scoutmm.app` is the store id and can't change after publishing; the shown name (Catchna) can.
+4. `com.catchna.app` is the store id (test builds before 2026-12-14 were `com.scoutmm.app`) and can't change after publishing; the shown name (Catchna) can.

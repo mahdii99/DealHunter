@@ -157,19 +157,24 @@ def current_user(request: Request) -> dict | None:
         return None
 
 
-SHARE_SITE = "https://dealhunter-opk9.onrender.com"  # written in index.html's share tags; served as the real address
-
-
-_INDEX: list[str] = []  # the home page, read once (it only changes with a new deploy)
+SHARE_SITE = "https://catchna.com"  # written in index.html's share tags; served as the real address
 
 
 @app.get("/")
 async def index(request: Request):
     # link previews (Facebook, WhatsApp, X) need full addresses: the page's share tags get this server's own, so a
     # new domain needs no edit. no-cache: the browser always picks up the latest page after an update
-    if not _INDEX:
-        _INDEX.append((ROOT / "static" / "index.html").read_text(encoding="utf-8"))
-    page = _INDEX[0].replace(SHARE_SITE, _site(request))
+    return _own_address_page("index.html", request)
+
+
+_PAGES: dict[str, str] = {}  # static pages, read once (they only change with a new deploy)
+
+
+def _own_address_page(name: str, request: Request) -> Response:
+    """A static page whose full addresses (canonical, share tags, JSON-LD) name the address it is served on."""
+    if name not in _PAGES:
+        _PAGES[name] = (ROOT / "static" / name).read_text(encoding="utf-8")
+    page = _PAGES[name].replace(SHARE_SITE, _site(request))
     return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
@@ -227,27 +232,27 @@ def site_verification(name: str):
 
 
 @app.get("/privacy")
-def privacy():
+def privacy(request: Request):
     """Privacy policy: Google requires its link before sign-in can be opened to everyone."""
-    return FileResponse(ROOT / "static" / "privacy.html", headers={"Cache-Control": "no-cache"})
+    return _own_address_page("privacy.html", request)
 
 
 @app.get("/about")
-def about():
+def about(request: Request):
     """Who runs the site and how it works: affiliate networks look for it before they accept a site."""
-    return FileResponse(ROOT / "static" / "about.html", headers={"Cache-Control": "no-cache"})
+    return _own_address_page("about.html", request)
 
 
 @app.get("/contact")
-def contact():
+def contact(request: Request):
     """A contact form that goes to the feedback box (/api/feedback, shown on /admin): no personal email published."""
-    return FileResponse(ROOT / "static" / "contact.html", headers={"Cache-Control": "no-cache"})
+    return _own_address_page("contact.html", request)
 
 
 @app.get("/terms")
-def terms():
+def terms(request: Request):
     """Terms of use: what the site is (not a store), prices checked but final at the store, affiliate links."""
-    return FileResponse(ROOT / "static" / "terms.html", headers={"Cache-Control": "no-cache"})
+    return _own_address_page("terms.html", request)
 
 
 @app.get("/api/search")
@@ -2042,11 +2047,12 @@ class AppToken(BaseModel):
 
 
 @app.get("/app/login")
-def app_login_page(challenge: str = Query(..., pattern=CHALLENGE)):
+def app_login_page(challenge: str = Query(..., pattern=CHALLENGE), app_name: str = Query("scoutmm", alias="app")):
     if not accounts.enabled():
         raise HTTPException(404, "sign-in is off (no GOOGLE_CLIENT_ID)")
     page = (APP_LOGIN_PAGE.replace("{CLIENT}", json.dumps(accounts.google_client_id()))
-            .replace("{CHALLENGE}", json.dumps(challenge)))
+            .replace("{CHALLENGE}", json.dumps(challenge))
+            .replace("{BACK}", APP_SCHEMES.get(app_name, APP_SCHEMES["scoutmm"])))
     return Response(page, media_type="text/html; charset=utf-8", headers=NO_INDEX)
 
 
@@ -2088,6 +2094,10 @@ def app_token(body: AppToken, request: Request, response: Response):
     return {"user": user, "unseen": accounts.unseen_count(user["id"])}
 
 
+# the app opens /app/login?app=catchna and comes back on its own link; test installs from before the rename
+# (store id com.scoutmm.app) send no app= and still listen on scoutmm://
+APP_SCHEMES = {"catchna": "catchna://login", "scoutmm": "scoutmm://login"}
+
 APP_LOGIN_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="google" content="notranslate">
 <title>سجّل دخولك في Catchna</title>
@@ -2114,9 +2124,9 @@ async function done(r) {
     const res = await fetch('/api/auth/app-login', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({credential: r.credential, challenge: CHALLENGE})});
     if (!res.ok) throw new Error(res.status);
-    document.getElementById('g').innerHTML = '<a class="back" href="scoutmm://login">ارجع للأبلكيشن</a>';
+    document.getElementById('g').innerHTML = '<a class="back" href="{BACK}">ارجع للأبلكيشن</a>';
     msg.innerHTML = '<span class="ok">✓ اتسجّل دخولك.</span> ارجع للأبلكيشن.';
-    location.href = 'scoutmm://login';
+    location.href = '{BACK}';
   } catch (e) { msg.textContent = 'مقدرناش نسجّل دخولك، جرّب تاني.'; }
 }
 </script></html>"""
