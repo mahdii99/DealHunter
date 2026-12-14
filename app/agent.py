@@ -27,6 +27,7 @@ from html import unescape
 from urllib.parse import quote_plus, unquote, urlparse
 
 import httpx
+from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from . import buybox, pricemodel
 from . import cards as cards_mod
@@ -5453,7 +5454,8 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
         words = [w for w in re.split(r"\W+", p.title) if len(w) > 2]
         top = _page_text(page, words, NEAR_TITLE_CHARS, base_url=p.url, top=True)
         named = sum(w.lower() in top.lower() for w in words)
-        if not words or named < max(2, len(words) * 0.6) or not shows(_shown_numbers(top), p.price):
+        if (not words or named < max(2, len(words) * 0.6) or not shows(_shown_numbers(top), p.price)) \
+                and not shows(_shown_numbers(_near_heading(page, p.url)), p.price):
             return False
     elif not shows(_shown_numbers(page), p.price):
         return False
@@ -5462,6 +5464,36 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
     if options:
         p.option, p.option_ok = options, True
     return True
+
+
+HEADING_BEFORE = 400  # text right before a page's own heading that still belongs to its product (a "new from"
+#                      offers box, the gallery); breadcrumbs and menus come before that
+
+
+def _near_heading(page: str, url: str) -> str:
+    """The page's text where it names its own product: from a little before its one heading (<h1>) to NEAR_TITLE_CHARS
+    after it. The page opened is the offer's own page, so its heading names the offer's product whatever language or
+    wording our listing used (an Amazon page in Arabic for an English listing title): a price shown here is the
+    product's, before the related items lower down. "" when the page has no such heading."""
+    try:
+        got = buybox._heading(HTMLParser(page))
+    except Exception:
+        return ""
+    if not got:
+        return ""
+    name = got[1]
+    # the heading itself, not the same name in the breadcrumbs or the menu above it: a mark is put right before it
+    for m in re.finditer(r"<h1\b[^>]*>(.*?)</h1\s*>", page, flags=re.S | re.I):
+        if " ".join(unescape(strip_tags(m.group(1))).split()) == name:
+            text = _page_text(page[:m.start()] + f" {_HEADING_MARK} " + page[m.start():], [], 10 ** 7, base_url=url)
+            at = text.find(_HEADING_MARK)
+            if at >= 0:
+                text = text.replace(_HEADING_MARK, " ")
+                return text[max(0, at - HEADING_BEFORE):at + len(name) + NEAR_TITLE_CHARS]
+    return ""
+
+
+_HEADING_MARK = "\u2063heading\u2063"
 
 
 def _size_option_shown(options: str, title: str, page: str) -> bool:
@@ -5482,21 +5514,22 @@ def _size_option_shown(options: str, title: str, page: str) -> bool:
             return False
     if not all(shows_size(title, n, u) for n, u in sizes):
         return False
-    if extract_mod.variant_stock(page):
-        return False
+    if any(re.search(r"\w", label) for label, _, _ in extract_mod.variant_stock(page)):
+        return False  # (an option with no name, "…", is a placeholder, not a choice)
     # the page's name for its product shows the size too (not only our listing's title)
     h1 = first_block(page, "h1")
     name = " ".join(unescape(strip_tags(h1.group(1))).split()) if h1 else ""
     if not name or not all(shows_size(name, n, u) for n, u in sizes):
         return False
-    for words in features:  # "4K", a color: both our listing's name and the page's own name say it
-        for text in (title, name):
-            have = set(re.split(r"\W+", english_words(text).lower())) | set(re.split(r"\W+", _fold(normalize(text))))
-            if not all(_fold(w) in have for w in words):
-                return False
+    for words in features:  # "4K", a color: the page's own name says it (our listing's title may be cut short)
+        have = set(re.split(r"\W+", english_words(name).lower())) | set(re.split(r"\W+", _fold(normalize(name))))
+        # a word or its longer form ("cool" -> "cooling", "heat" -> "heating")
+        if not all(_fold(w) in have or len(w) >= 4 and any(h.startswith(_fold(w)) for h in have) for w in words):
+            return False
     # where the page shows its product (name, price, choices), another size of the same kind its name doesn't have
     # ("128GB | 256GB" buttons) means the shopper picks the size there: the LLM reads that
     top = normalize(_page_text(page, name.split(), NEAR_TITLE_CHARS, base_url="", top=True))
+    top = re.sub(r"\[link: [^\]]*\]", " ", top)  # (a link's address: "...-1-5-hp-..." is not a "5 hp" button)
     named = normalize(name)
     for _, unit in sizes:
         ar = AR_UNITS.get(unit, unit)

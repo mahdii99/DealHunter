@@ -287,6 +287,7 @@ CREATE TABLE IF NOT EXISTS brand_products (
     title TEXT NOT NULL,
     kind TEXT NOT NULL,                 -- brands.KINDS key, or ''
     gender TEXT NOT NULL,               -- women / men / kids / ''
+    season TEXT NOT NULL DEFAULT '',    -- summer / winter / '' (all year): brands.season_of
     price {FLOAT} NOT NULL,             -- the cheapest size for sale, as the shop's own data said at seen_at
     old_price {FLOAT},
     image TEXT NOT NULL,
@@ -309,7 +310,8 @@ _ADDED_COLUMNS = ["ALTER TABLE watches ADD COLUMN wanted TEXT NOT NULL DEFAULT '
                   "ALTER TABLE catalog ADD COLUMN trust INTEGER",
                   "ALTER TABLE catalog ADD COLUMN attrs TEXT NOT NULL DEFAULT ''",
                   "ALTER TABLE catalog ADD COLUMN keywords TEXT NOT NULL DEFAULT ''",
-                  "ALTER TABLE catalog ADD COLUMN norm_at DOUBLE PRECISION"]
+                  "ALTER TABLE catalog ADD COLUMN norm_at DOUBLE PRECISION",
+                  "ALTER TABLE brand_products ADD COLUMN season TEXT NOT NULL DEFAULT ''"]
 PG_RETRY = 300  # seconds on the local file after Postgres couldn't be reached, before trying it again
 BLOCK_AFTER = 2  # failed searches in a row before a site is skipped (one failure can be a slow moment)
 
@@ -1287,7 +1289,7 @@ def delete_coupon(coupon_id: int) -> bool:
 
 # ---- Egyptian local clothing brands (app/brands.py) ----
 _BRAND_COLS = "domain name platform status source note instagram products checked_at added_at"
-_BP_COLS = "url domain title kind gender price old_price image sizes all_sizes seen_at"
+_BP_COLS = "url domain title kind gender season price old_price image sizes all_sizes seen_at"
 
 
 def brand_add(domain: str, name: str, status: str, source: str, platform: str = "", instagram: str = "") -> bool:
@@ -1332,15 +1334,15 @@ def brand_products_save(domain: str, rows: list[dict], started: float) -> None:
     cols = _BP_COLS.split()
     _db.run_many(f"INSERT INTO brand_products ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
                  "ON CONFLICT (url) DO UPDATE SET " + ", ".join(f"{c} = excluded.{c}" for c in cols[1:]),
-                 [tuple(r[c] for c in cols) for r in rows])
+                 [tuple(r.get(c, "") if c == "season" else r[c] for c in cols) for r in rows])
     _db.run("DELETE FROM brand_products WHERE domain = ? AND seen_at < ?", (domain, started))
 
 
 def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
                         max_price: float | None = None, domain: str = "", limit: int = 120,
-                        order: str = "new", unisex: bool = False) -> list[dict]:
+                        order: str = "new", unisex: bool = False, season: str = "") -> list[dict]:
     """Brand products seen since `since` that have all of these title words, the kind, gender (a men's search
-    shows unisex too), size for sale, price cap and shop asked for."""
+    shows unisex too), season (with the ones worn all year), size for sale, price cap and shop asked for."""
     where, args = ["seen_at > ?"], [since]
     for w in words[:6]:
         where.append("LOWER(title) LIKE ?")
@@ -1353,6 +1355,9 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     if gender:  # (a search counts products for both too; the page's filter only that gender's)
         where.append("gender IN (?, '')" if unisex else "gender = ?")
         args.append(gender)
+    if season:
+        where.append("season IN (?, '')")
+        args.append(season)
     if size:
         where.append("sizes LIKE ?")
         args.append(f"%|{size}|%")
