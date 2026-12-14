@@ -82,3 +82,10 @@ def test_chat_links_are_not_stores():
     from app import trust
     assert trust.not_a_store("https://wa.me/201000000000?text=hi") and trust.not_a_store("https://t.me/shop")
     assert not trust.not_a_store("https://btech.com/en/p/x")
+
+
+def test_what_the_products_name_says_is_not_left_to_pick():
+    assert agent._left_to_pick("او دو تواليت، 100 مل", "Sauvage Eau de Toilette for Men") == "100 مل"
+    assert agent._left_to_pick("او دو بارفان، 100 مل", "Sauvage Eau de Toilette for Men") == "او دو بارفان، 100 مل"
+    labels = [("3.4 OZ / 100 ML EAU DE TOILETTE SPRAY", True, 8180.0), ("6.8 OZ / 200 ML EAU DE TOILETTE SPRAY", True, 1.0)]
+    assert agent._option_hit(agent._left_to_pick("EDT، 100ml", "Dior Sauvage EDT"), labels)[2] == 8180.0
