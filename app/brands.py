@@ -494,6 +494,33 @@ def _json(r: httpx.Response | None):
         return None
 
 
+GENDER_COLLECTIONS = 12  # a shop's collections named for a gender ("Winter Men", "حريمي") read at most
+
+
+async def collection_genders(client: httpx.AsyncClient, base: str) -> dict[str, str]:
+    """{product url: gender} from the shop's own collections named for one gender ("winter-men", "Women", "Kids"):
+    many brands write no gender on a product but sort it in their menu (live 2026-12-14: Stem & Stitch's men's
+    jackets said nothing and showed under "حريمي"). A product in collections of two genders stays unsaid."""
+    got = _json(await _get(client, f"{base}/collections.json?limit=250"))
+    named = [(c["handle"], g) for c in (got.get("collections") or [] if isinstance(got, dict) else [])
+             if isinstance(c, dict) and c.get("handle") and c.get("products_count", 1)
+             and (g := gender_of(f'{c.get("title") or ""} {c["handle"]}'))][:GENDER_COLLECTIONS]
+    seen: dict[str, set] = {}
+    for handle, g in named:
+        await asyncio.sleep(PAUSE)
+        for n in range(1, 5):
+            page = _json(await _get(client, f"{base}/collections/{handle}/products.json?limit=250&page={n}"))
+            items = page.get("products") if isinstance(page, dict) else None
+            if not items:
+                break
+            for it in items:
+                if isinstance(it, dict) and it.get("handle"):
+                    seen.setdefault(f"{base}/products/{it['handle']}", set()).add(g)
+            if len(items) < 250:
+                break
+    return {u: next(iter(gs)) for u, gs in seen.items() if len(gs) == 1}
+
+
 async def read_shop(client: httpx.AsyncClient, domain: str, platform: str = "") -> dict:
     """Every product of one brand's shop: {"platform", "name", "rows"}. NotABrand when it isn't an Egyptian clothes
     shop we can read; an empty rows list when the shop didn't answer this time."""
@@ -513,6 +540,11 @@ async def read_shop(client: httpx.AsyncClient, domain: str, platform: str = "") 
                 if not items:
                     break
                 rows += _shopify_rows(items, base, domain, now)
+            if any(not r["gender"] for r in rows):
+                said = await collection_genders(client, base)
+                for r in rows:
+                    if not r["gender"] and (g := said.get(r["url"])):
+                        r["gender"] = g
             return {"platform": "shopify", "name": name, "rows": _clothes(rows)}
         if platform == "shopify":
             return {"platform": "shopify", "name": "", "rows": []}

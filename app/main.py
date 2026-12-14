@@ -207,7 +207,7 @@ async def sitemap(request: Request):
     urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact",
                                                                      "/privacy", "/terms"))
     listed = await _db(pages.listed, default=[]) or []
-    urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url>"
+    urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url><url><loc>{site}/en/deals</loc></url><url><loc>{site}/en/brands</loc></url>"
     for p in listed:
         day = strftime('%Y-%m-%d', gmtime(p['checked_at']))
         for lang in ("", "/en"):  # each product page in Arabic and English (they name each other: hreflang)
@@ -2859,6 +2859,27 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
+@app.get("/en/brands")
+async def english_brands(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
+                         brand: str = "", sort: str = "new", page: int = 1, look: str = "", season: str = ""):
+    """The local brands page in English: same products and filters as /brands."""
+    site = _site(request)
+    key = ("en", " ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season)
+    hit = _BRANDS_PAGE.get(key)
+    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
+        return _html(hit[1])
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
+    page = f.pop("page")
+    html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page, "en")
+    if len(_BRANDS_PAGE) > 400:
+        _BRANDS_PAGE.clear()
+    _BRANDS_PAGE[key] = (time.time(), html)
+    if look:
+        return Response(html, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})
+    return _html(html)
+
+
 @app.get("/api/brands")
 async def brands_api(q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "", brand: str = "",
                      sort: str = "new", page: int = 1, look: str = "", season: str = ""):
@@ -2874,12 +2895,13 @@ max_ = max  # (the /brands page's "max" price filter shadows max() inside it)
 BRAND_SIZES_MIN = 15  # a size goes in the size filter once this many products have it for sale
 
 
-def _brands_choices(facets: dict, listed: list[dict]) -> tuple[dict, list[dict], list, list[str], list]:
+def _brands_choices(facets: dict, listed: list[dict], lang: str = "ar") -> tuple[dict, list[dict], list, list[str], list]:
     """What the brands filters offer: (shops by domain, Instagram brands, kinds with counts, sizes, shop choices)."""
     shops = {b["domain"]: {**b, "name": brands.clean_name(b["name"], b["domain"])} for b in listed
              if b["platform"] != "instagram"}
     insta = [b for b in listed if b["platform"] == "instagram"]
-    kinds = [(k, f"{brands.KIND_NAMES[k]} ({n})") for k, n in sorted(facets.get("kinds", {}).items(),
+    names = brands.KIND_NAMES if lang != "en" else english.BRAND_KINDS
+    kinds = [(k, f"{names[k]} ({n})") for k, n in sorted(facets.get("kinds", {}).items(),
                                                                       key=lambda x: -x[1]) if k in brands.KIND_NAMES]
     counted: dict[str, int] = {}
     for raw, n in facets.get("sizes", {}).items():  # (sizes read before the dictionary counted under their name)
@@ -2928,10 +2950,22 @@ def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, pa
             "instagram": [{"name": b["name"], "handle": b["instagram"]} for b in insta]}
 
 
-def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int) -> str:
+def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int,
+                 lang: str = "ar") -> str:
+    """The local brands page; lang "en": the same products and filters in English (/en/brands)."""
     from html import escape as e
     from urllib.parse import urlencode
-    shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed)
+    ar = lang != "en"
+    money = _money if ar else _money_en
+    base = "/brands" if ar else "/en/brands"
+    size_label = brands.size_label if ar else english.size_label
+    genders = brands.GENDER_NAMES if ar else english.GENDERS
+    seasons = brands.SEASON_NAMES if ar else english.SEASONS
+    kind_names = brands.KIND_NAMES if ar else english.BRAND_KINDS
+
+    def L(arabic: str, eng: str) -> str:
+        return arabic if ar else eng
+    shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed, lang)
     more = len(rows) > BRANDS_PER_PAGE * page
     rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
     now = time.time()
@@ -2939,39 +2973,58 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     for r in rows:
         c = _brand_card(r, shops, f.get("hist") or {}, now)
         name, has, every, drop, hours = c["name"], c["sizes"], c["every"], c["drop"], c["hours"]
-        sz = (f'<span class="sz">المقاسات المتاحة: <b dir="auto">{e(" · ".join(has[:10]))}</b></span>' if has else
-              f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>'
+        if not ar:  # (the card's sizes were written in Arabic words for children's ages)
+            kids = r.get("gender") == "kids"
+            has = [size_label(x) for x in brands.clean_sizes(r["sizes"], kids)]
+            every = [size_label(x) for x in brands.clean_sizes(r["all_sizes"], kids)]
+        sz = (f'<span class="sz">{L("المقاسات المتاحة", "Sizes in stock")}: <b dir="auto">{e(" · ".join(has[:10]))}</b></span>'
+              if has else
+              L(f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>',
+                f'<span class="sz">Comes in <b dir="auto">{e(" · ".join(every[:10]))}</b>; check your size on its page</span>')
               if every and not r["sizes"] else "")
         # a drop we measured ourselves is said plainly; the brand's own crossed-out price stays faded as its word
-        strike = (f'<span class="save">📉 أقل {drop["pct"]}% من أقل سعر شفناه في 30 يوم ({_money(drop["was"])})</span>'
+        strike = (L(f'<span class="save">📉 أقل {drop["pct"]}% من أقل سعر شفناه في 30 يوم ({_money(drop["was"])})</span>',
+                    f'<span class="save">📉 {drop["pct"]}% below the lowest price we saw in 30 days '
+                    f'({money(drop["was"])})</span>')
                   if drop else
-                  f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
+                  f'<span class="claim"><s>{money(r["old_price"])}</s> {L("حسب البراند", "says the brand")}</span>'
+                  if r.get("old_price") else "")
         cards.append(
             f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
             f'<span class="pic">{_pic(c["image"], "", "👕")}</span>'
             f'<span class="bn" dir="auto">{e(name)}</span>'
-            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{_money(r["price"])}</span>{strike}'
-            f'{sz}<span class="chk">السعر والمقاسات من موقع البراند من {hours} ساعة</span></a></div>')
+            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{money(r["price"])}</span>{strike}'
+            f'{sz}<span class="chk">'
+            + L(f"السعر والمقاسات من موقع البراند من {hours} ساعة",
+                f"Price and sizes from the brand's site, {hours} hour{'s' if hours != 1 else ''} ago")
+            + '</span></a></div>')
 
     def opts(pairs, chosen):
         return "".join(f'<option value="{e(v)}"{" selected" if v == chosen else ""}>{e(t)}</option>' for v, t in pairs)
-    form = (f'<form class="bf" id="bf" method="get" action="/brands">'
+    form = (f'<form class="bf" id="bf" method="get" action="{base}">'
             + (f'<input type="hidden" name="look" value="{e(f["look"])}">' if f.get("look") else "") +
-            f'<div class="search sg"><input name="q" value="{e(f["q"])}" placeholder="اسم البراند، أو هودي حريمي XL..." '
-            f'aria-label="دوّر في منتجات البراندات" autocomplete="off" role="combobox" aria-autocomplete="list" '
+            f'<div class="search sg"><input name="q" value="{e(f["q"])}" '
+            f'placeholder="{L("اسم البراند، أو هودي حريمي XL...", "A brand, or women hoodie XL...")}" '
+            f'aria-label="{L("دوّر في منتجات البراندات", "Search the brands\' products")}" autocomplete="off" '
+            f'role="combobox" aria-autocomplete="list" '
             f'aria-controls="sgl" aria-expanded="false"><ul id="sgl" role="listbox" hidden></ul></div><div class="sel">'
-            f'<select name="kind" aria-label="النوع"><option value="">كل الأنواع</option>{opts(kinds, f["kind"])}</select>'
-            f'<select name="g" aria-label="لمين"><option value="">الكل</option>'
-            f'{opts(list(brands.GENDER_NAMES.items()), f["g"])}</select>'
-            f'<select name="season" aria-label="الموسم"><option value="">صيفي وشتوي</option>'
-            f'{opts(list(brands.SEASON_NAMES.items()), f["season"])}</select>'
-            f'<select name="size" aria-label="المقاس"><option value="">أي مقاس</option>'
-            f'{opts([(z, brands.size_label(z)) for z in sizes], f["size"])}</select>'
-            f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="أقصى سعر" aria-label="أقصى سعر">'
-            f'<select name="brand" aria-label="البراند"><option value="">كل البراندات</option>{opts(shop_opts, f["brand"])}</select>'
-            f'<select name="sort" aria-label="الترتيب">{opts([("new", "كل البراندات بالدور"), ("cheap", "الأرخص"), ("dear", "الأغلى")], f["sort"])}</select>'
-            f'<button class="go" type="submit">دوّر</button>'
-            f'<button class="go cam" id="bcam" type="button" title="دوّر بصورة" aria-label="دوّر بصورة">📷 بصورة</button>'
+            f'<select name="kind" aria-label="{L("النوع", "Kind")}"><option value="">{L("كل الأنواع", "All kinds")}</option>'
+            f'{opts(kinds, f["kind"])}</select>'
+            f'<select name="g" aria-label="{L("لمين", "For")}"><option value="">{L("الكل", "Everyone")}</option>'
+            f'{opts(list(genders.items()), f["g"])}</select>'
+            f'<select name="season" aria-label="{L("الموسم", "Season")}"><option value="">{L("صيفي وشتوي", "Summer and winter")}</option>'
+            f'{opts(list(seasons.items()), f["season"])}</select>'
+            f'<select name="size" aria-label="{L("المقاس", "Size")}"><option value="">{L("أي مقاس", "Any size")}</option>'
+            f'{opts([(z, size_label(z)) for z in sizes], f["size"])}</select>'
+            f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="{L("أقصى سعر", "Max price")}" '
+            f'aria-label="{L("أقصى سعر", "Max price")}">'
+            f'<select name="brand" aria-label="{L("البراند", "Brand")}"><option value="">{L("كل البراندات", "All brands")}</option>'
+            f'{opts(shop_opts, f["brand"])}</select>'
+            f'<select name="sort" aria-label="{L("الترتيب", "Sort")}">'
+            f'{opts([("new", L("كل البراندات بالدور", "Every brand in turn")), ("cheap", L("الأرخص", "Cheapest")), ("dear", L("الأغلى", "Most expensive"))], f["sort"])}</select>'
+            f'<button class="go" type="submit">{L("دوّر", "Search")}</button>'
+            f'<button class="go cam" id="bcam" type="button" title="{L("دوّر بصورة", "Search with a photo")}" '
+            f'aria-label="{L("دوّر بصورة", "Search with a photo")}">📷 {L("بصورة", "Photo")}</button>'
             f'<input id="bphoto" type="file" accept="image/*" hidden></div><p class="sz" id="bpmsg" hidden></p></form>')
     # search by photo (like the chat's camera button): the page makes the picture small, and the products that look
     # most like it are shown (app/lookalike.py); before their fingerprints are ready, a model says what it shows and
@@ -2994,24 +3047,27 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'if(d.look){say("بجيبلك الحاجات اللي شبهها...");location.href="/brands?look="+encodeURIComponent(d.look);return}'
              'say("شايف في الصورة: "+d.label);location.href="/brands?q="+encodeURIComponent(d.label)})'
              '.catch(function(){b.disabled=false;say("مش قادر أشوف الصور دلوقتي.")})};im.src=u})})()</script>')
+    if not ar:
+        form = english.translate(form, english.BRANDS_PHOTO)
     # a choice applies at once (shoppers pick a size and expect the list to change, live 2026-12-13); the address
     # keeps only the filters chosen
     form += ('<script>(function(){var f=document.getElementById("bf");function go(){var q=new URLSearchParams();'
              'new FormData(f).forEach(function(v,k){if(v&&!(k=="sort"&&v=="new"))q.append(k,v)});'
-             'location.href="/brands"+(q.toString()?"?"+q:"")}'
+             'location.href="' + base + '"+(q.toString()?"?"+q:"")}'
              'f.addEventListener("submit",function(e){e.preventDefault();go()});'
              'f.querySelectorAll("select").forEach(function(s){s.addEventListener("change",go)})})()</script>')
     # suggestions while typing (no request to the server): the brands, kinds, sizes and genders the page has, by the
     # first letters of any of their words. Picking one sets that filter (mahdy 2026-12-13)
     tips = ([["brand", d, b["name"], f'{b["name"]} {d.split(".")[0]}'] for d, b in shops.items()
              if facets.get("shops", {}).get(d)] +
-            [["kind", k, brands.KIND_NAMES[k], f'{brands.KIND_NAMES[k]} {brands.KIND_WORDS.get(k, "")}']
+            [["kind", k, kind_names[k], f'{kind_names[k]} {brands.KIND_WORDS.get(k, "")}']
              for k, _ in kinds] +
-            [["g", k, v, f"{v} {brands.GENDER_WORDS.get(k, '')}"] for k, v in brands.GENDER_NAMES.items()] +
-            [["season", k, v, f"{v} {brands.SEASON_WORDS.get(k, '')}"] for k, v in brands.SEASON_NAMES.items()] +
-            [["size", z, f"مقاس {brands.size_label(z)}", z] for z in sizes])
+            [["g", k, v, f"{v} {brands.GENDER_WORDS.get(k, '')}"] for k, v in genders.items()] +
+            [["season", k, v, f"{v} {brands.SEASON_WORDS.get(k, '')}"] for k, v in seasons.items()] +
+            [["size", z, f"{L('مقاس', 'Size')} {size_label(z)}", z] for z in sizes])
     form += ('<script>(function(){var T=' + json.dumps(tips, ensure_ascii=False).replace("</", "<\\/") + ','
-             'L={brand:"براند",kind:"نوع",g:"لمين",season:"موسم",size:"مقاس"},f=document.getElementById("bf"),i=f.q,u=document.getElementById("sgl"),cur=-1;'
+             + L('L={brand:"براند",kind:"نوع",g:"لمين",season:"موسم",size:"مقاس"},',
+                 'L={brand:"Brand",kind:"Kind",g:"For",season:"Season",size:"Size"},') + 'f=document.getElementById("bf"),i=f.q,u=document.getElementById("sgl"),cur=-1;'
              'function fd(x){return String(x).toLowerCase().replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي")}'
              'function show(){var w=fd(i.value).trim().split(/\\s+/).pop()||"",h=[];cur=-1;'
              'if(w.length>=2)T.forEach(function(t){var ws=fd(t[3]).split(/[\\s._-]+/);var s=ws.some(function(x){return x.indexOf(w)==0})?0:fd(t[3]).indexOf(w)>=0?1:2;if(s<2)h.push([s,t])});'
@@ -3030,40 +3086,59 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'i.addEventListener("blur",function(){setTimeout(function(){u.hidden=true},150)})})()</script>')
     args = {k: v for k, v in f.items() if v and not (k == "sort" and v == "new")
             and k not in ("loose", "hist", "look_gone")}
-    pager = (f'<a class="cta" href="/brands?{e(urlencode({**args, "page": page + 1}))}">المنتجات اللي بعدها ←</a>'
-             if more else "")
-    loose = (f'<p class="when">مالقيناش "{e(f["loose"])}" في أسماء المنتجات، فدي كل اللي يطابق باقي اختياراتك.</p>'
+    pager = (f'<a class="cta" href="{base}?{e(urlencode({**args, "page": page + 1}))}">'
+             f'{L("المنتجات اللي بعدها ←", "Next products →")}</a>' if more else "")
+    loose = (L(f'<p class="when">مالقيناش "{e(f["loose"])}" في أسماء المنتجات، فدي كل اللي يطابق باقي اختياراتك.</p>',
+               f'<p class="when">No product name has "{e(f["loose"])}", so here is everything that matches your other '
+               'choices.</p>')
              if f.get("loose") and cards else "")
     if f.get("look"):
-        loose = ('<p class="when">📷 دي أقرب المنتجات لصورتك من البراندات المصرية، من الأشبه للأقل. '
-                 'تقدر تختار المقاس أو السعر من فوق. <a href="/brands">ارجع لكل المنتجات</a></p>' if cards else "")
+        loose = (L('<p class="when">📷 دي أقرب المنتجات لصورتك من البراندات المصرية، من الأشبه للأقل. '
+                   'تقدر تختار المقاس أو السعر من فوق. <a href="/brands">ارجع لكل المنتجات</a></p>',
+                   '<p class="when">📷 The Egyptian brands\' products closest to your photo, most alike first. You can '
+                   'pick a size or price above. <a href="/en/brands">Back to all products</a></p>') if cards else "")
     if f.get("look_gone"):
         cards, loose = [], ""
     body = (f'{loose}<div class="grid">{"".join(cards)}</div>{pager}' if cards else
-            ('<p class="empty">الصورة دي قديمة شوية ومبقتش محفوظة عندنا. دوس "📷 بصورة" وابعتها تاني.</p>'
+            (L('<p class="empty">الصورة دي قديمة شوية ومبقتش محفوظة عندنا. دوس "📷 بصورة" وابعتها تاني.</p>',
+               '<p class="empty">This photo is a bit old and no longer kept. Tap "📷 Photo" and send it again.</p>')
              if f.get("look_gone") else
-             '<p class="empty">مفيش حاجة شبه الصورة بالفلاتر دي. <a href="/brands?look=' + e(f["look"]) + '">شيل الفلاتر</a> '
-             'أو <a href="/brands">ارجع لكل المنتجات</a>.</p>' if f.get("look") else
-             '<p class="empty">مفيش منتجات بالفلاتر دي دلوقتي. <a href="/brands">امسح الفلاتر</a>.</p>'))
-    blist = "".join(f'<li><a href="/brands?brand={e(d)}"><span dir="auto">{e(b["name"])}</span>'
-                    f'<b>{facets.get("shops", {}).get(d, 0)} منتج</b></a></li>'
+             L('<p class="empty">مفيش حاجة شبه الصورة بالفلاتر دي. <a href="/brands?look=' + e(f["look"]) + '">شيل الفلاتر</a> '
+               'أو <a href="/brands">ارجع لكل المنتجات</a>.</p>',
+               '<p class="empty">Nothing like the photo with these filters. <a href="/en/brands?look=' + e(f["look"]) + '">'
+               'Remove the filters</a> or <a href="/en/brands">go back to all products</a>.</p>') if f.get("look") else
+             L('<p class="empty">مفيش منتجات بالفلاتر دي دلوقتي. <a href="/brands">امسح الفلاتر</a>.</p>',
+               '<p class="empty">No products with these filters right now. <a href="/en/brands">Clear the filters</a>.</p>')))
+    blist = "".join(f'<li><a href="{base}?brand={e(d)}"><span dir="auto">{e(b["name"])}</span>'
+                    f'<b>{facets.get("shops", {}).get(d, 0)} {L("منتج", "products")}</b></a></li>'
                     for d, b in sorted(shops.items(), key=lambda x: -facets.get("shops", {}).get(x[0], 0))
                     if facets.get("shops", {}).get(d))
     ilist = "".join(f'<li><a href="https://www.instagram.com/{e(b["instagram"])}/" target="_blank" rel="noopener nofollow">'
                     f'<span dir="auto">{e(b["name"])}</span><b dir="ltr">@{e(b["instagram"])}</b></a></li>' for b in insta)
-    lists = ((f'<h2>البراندات ({len([1 for d in shops if facets.get("shops", {}).get(d)])})</h2><ul class="plist">{blist}</ul>' if blist else "") +
-             (f'<h2>براندات بتبيع على انستجرام</h2><p class="lead">الأسعار عندهم في الرسايل غالباً، فبنحط لينك الأكونت بس '
-              f'من غير سعر.</p><ul class="plist">{ilist}</ul>' if ilist else ""))
-    add = ('<h2>عندك براند أو تعرف براند مصري؟</h2><form class="bf" id="addBrand"><div class="sel">'
-           '<input name="link" required maxlength="300" dir="ltr" placeholder="لينك الموقع أو الانستجرام" aria-label="لينك البراند">'
-           '<input name="name" maxlength="80" placeholder="اسم البراند" aria-label="اسم البراند">'
-           '<button class="go" type="submit">ضيفه</button></div><p class="when" id="addMsg"></p></form>'
+    lists = ((f'<h2>{L("البراندات", "The brands")} ({len([1 for d in shops if facets.get("shops", {}).get(d)])})</h2>'
+              f'<ul class="plist">{blist}</ul>' if blist else "") +
+             (L('<h2>براندات بتبيع على انستجرام</h2><p class="lead">الأسعار عندهم في الرسايل غالباً، فبنحط لينك الأكونت بس '
+                'من غير سعر.</p>',
+                '<h2>Brands that sell on Instagram</h2><p class="lead">Their prices are usually given in messages, so we '
+                'list the account\'s link without a price.</p>') + f'<ul class="plist">{ilist}</ul>' if ilist else ""))
+    add = (L('<h2>عندك براند أو تعرف براند مصري؟</h2>', '<h2>Have a brand, or know an Egyptian brand?</h2>')
+           + '<form class="bf" id="addBrand"><div class="sel">'
+           + L('<input name="link" required maxlength="300" dir="ltr" placeholder="لينك الموقع أو الانستجرام" aria-label="لينك البراند">'
+               '<input name="name" maxlength="80" placeholder="اسم البراند" aria-label="اسم البراند">'
+               '<button class="go" type="submit">ضيفه</button>',
+               '<input name="link" required maxlength="300" dir="ltr" placeholder="Site or Instagram link" aria-label="Brand link">'
+               '<input name="name" maxlength="80" placeholder="Brand name" aria-label="Brand name">'
+               '<button class="go" type="submit">Add it</button>')
+           + '</div><p class="when" id="addMsg"></p></form>'
            '<script>document.getElementById("addBrand").addEventListener("submit",async function(ev){ev.preventDefault();'
            'var m=document.getElementById("addMsg"),b=Object.fromEntries(new FormData(this));m.textContent="...";'
            'var r=await fetch("/api/brands/submit",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(b)}).catch(function(){return null});'
-           'if(r&&r.ok){var d=await r.json();this.reset();m.textContent=d.kind=="instagram"?"شكراً! هنراجع الأكونت ونضيفه قريب.":'
-           '"شكراً! هنقرا الموقع في المراجعة الجاية (مرتين في اليوم)، ولو بيبيع لبس في مصر هيظهر هنا.";}'
-           'else{var w=r?(await r.json().catch(function(){return {}})).detail:"";m.textContent=typeof w=="string"&&w?w:"متبعتش، جرّب تاني";}});</script>')
+           + L('if(r&&r.ok){var d=await r.json();this.reset();m.textContent=d.kind=="instagram"?"شكراً! هنراجع الأكونت ونضيفه قريب.":'
+               '"شكراً! هنقرا الموقع في المراجعة الجاية (مرتين في اليوم)، ولو بيبيع لبس في مصر هيظهر هنا.";}'
+               'else{var w=r?(await r.json().catch(function(){return {}})).detail:"";m.textContent=typeof w=="string"&&w?w:"متبعتش، جرّب تاني";}});</script>',
+               'if(r&&r.ok){var d=await r.json();this.reset();m.textContent=d.kind=="instagram"?"Thanks! We\'ll review the account and add it soon.":'
+               '"Thanks! We\'ll read the site in the next review (twice a day); if it sells clothes in Egypt it will show up here.";}'
+               'else{var w=r?(await r.json().catch(function(){return {}})).detail:"";m.textContent=typeof w=="string"&&w?w:"Not sent, try again";}});</script>'))
     style = ('<style>.bf{display:flex;flex-direction:column;gap:6px;margin:6px 0 12px}.bf .sel{display:flex;flex-wrap:wrap;gap:6px}'
              '.bf select,.bf .sel input{height:40px;border:1px solid var(--border);border-radius:10px;background:var(--card);'
              'color:var(--text);font:inherit;font-size:14px;padding:0 10px;min-width:0;flex:1 1 130px}.bf .go{border:0;cursor:pointer;'
@@ -3079,6 +3154,14 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              '#totop{position:fixed;bottom:18px;inset-inline-end:18px;z-index:20;width:46px;height:46px;border-radius:50%;'
              'border:0;background:var(--accent);color:var(--on);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}'
              '</style>')
+    if not ar:
+        return _fill(_shell_en("en/brands", site, style, "brands"),
+                     "Egyptian clothing brands in one place: prices and sizes in stock | Catchna",
+                     "Every product of Egypt's local clothing brands (hoodies, dresses, jeans, t-shirts...) with its price "
+                     "and the sizes in stock, from each brand's own site, filtered by kind, size and price.",
+                     "Egyptian clothing brands in one place",
+                     "Every local brand product with its price and sizes in stock, from each brand's own site.",
+                     form + body + lists + add + TO_TOP_EN)
     title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | Catchna"
     return (_shell("brands", site, style).replace("{TITLE}", title)
             .replace("{DESC}", "كل منتجات البراندات المصرية المحلية (هوديز، فساتين، جينز، تيشيرتات...) بأسعارها والمقاسات "
@@ -3093,6 +3176,7 @@ TO_TOP = ('<button id="totop" type="button" aria-label="ارجع لفوق" title
           '<script>(function(){var b=document.getElementById("totop");function s(){b.hidden=scrollY<900}'
           'addEventListener("scroll",s,{passive:true});s();'
           'b.addEventListener("click",function(){scrollTo({top:0,behavior:"smooth"})})})()</script>')
+TO_TOP_EN = TO_TOP.replace('aria-label="ارجع لفوق" title="ارجع لفوق"', 'aria-label="Back to top" title="Back to top"')
 
 
 DEALS_WAIT = 8               # seconds a visitor waits for the database's list when there's no copy to show
@@ -3671,14 +3755,14 @@ def _money(n: float) -> str:
     return f"{n:,.0f} ج.م"
 
 
-def _chips(name: str, label: str, options: list[tuple[str, str]]) -> str:
+def _chips(name: str, label: str, options: list[tuple[str, str]], everything: str = "الكل") -> str:
     """A row of filter buttons (the page works without them: every card is shown until one is pressed)."""
     from html import escape as e
     if len(options) < 2:
         return ""
     buttons = "".join(f'<button type="button" data-v="{e(v)}" aria-pressed="false">{e(t)}</button>' for v, t in options)
     return (f'<div class="chips" data-f="{name}" role="group" aria-label="{e(label)}">'
-            f'<button type="button" data-v="" aria-pressed="true">الكل</button>{buttons}</div>')
+            f'<button type="button" data-v="" aria-pressed="true">{e(everything)}</button>{buttons}</div>')
 
 
 def _dropped_today(d: dict, now: float | None = None) -> bool:
@@ -3700,9 +3784,15 @@ MIN_PROVEN_SHOWN = 12  # fewer deals we measured ourselves than this: the page o
                        # alone look like a broken page to a shopper)
 
 
-def _deals_html(got: dict, site: str) -> str:
+def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
+    """Today's deals page; lang "en": the same cards in English (/en/deals)."""
     from html import escape as e
     from urllib.parse import quote
+    ar = lang != "en"
+    money = _money if ar else _money_en
+
+    def L(arabic: str, eng: str) -> str:
+        return arabic if ar else eng
     cards, stores, cats = [], {}, {}
     now = time.time()
     # the deals we are sure of first (shoes and cosmetics first among them): the page's promise
@@ -3710,8 +3800,9 @@ def _deals_html(got: dict, site: str) -> str:
     n_store = n_sure = 0
     for i, (d, f) in enumerate(zip(rows, deals.facets(rows))):
         dom = coupons.domain_of(d["url"])
-        stores[dom] = coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]
-        cats[d["category"]] = deals.category_name(d["category"])
+        stores[dom] = ((coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]) if ar
+                       else english.store(d["url"], d["store"]))
+        cats[d["category"]] = deals.category_name(d["category"]) if ar else english.category(d["category"])
         held = deals.sure(d, now)
         if held:  # what we saw ourselves on this page, never the store's crossed-out number
             n_sure += 1
@@ -3719,13 +3810,18 @@ def _deals_html(got: dict, site: str) -> str:
         ours = d.get("was_from") == "ours"  # the store shows no "before" price: ours isn't crossed out as if it were
         sure = bool(held) or deals.proven(d)  # we measured it: only then the big "-N%", the crossed-out price and "you save X"
         days = round((held["dropped"] - held["since"]) / 86400) if held else 0
-        why = (f"💯 عرض حقيقي: شفناه بنفسنا بـ {_money(d['was'])} أو أكتر في نفس الصفحة {days} يوم قبل ما ينزل"
+        why = (L(f"💯 عرض حقيقي: شفناه بنفسنا بـ {_money(d['was'])} أو أكتر في نفس الصفحة {days} يوم قبل ما ينزل",
+                 f"💯 Real deal: we saw it at {money(d['was'])} or more on the same page {days} days before it dropped")
                if held else
-               f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)" if ours else
-               "أرخص سعر ليه في 30 يوم" if d["kind"] == "drop" else
-               "خصم حقيقي: أقل من سعره في آخر 30 يوم" if d.get("real") else
-               "المتجر كاتب سعره قبل الخصم وشفناه بيطلبه" if sure else
-               f"المتجر بيقول خصم {d['pct']}% (من سعر ماشفناهوش)")
+               L(f"أرخص سعر ليه في 30 يوم (كان {_money(d['was'])} عندنا)",
+                 f"Lowest price in 30 days (we saw {money(d['was'])})") if ours else
+               L("أرخص سعر ليه في 30 يوم", "Lowest price in 30 days") if d["kind"] == "drop" else
+               L("خصم حقيقي: أقل من سعره في آخر 30 يوم", "Real discount: lower than its price in the last 30 days")
+               if d.get("real") else
+               L("المتجر كاتب سعره قبل الخصم وشفناه بيطلبه", "The store's price before the discount, and we saw it charge that")
+               if sure else
+               L(f"المتجر بيقول خصم {d['pct']}% (من سعر ماشفناهوش)",
+                 f"The store says {d['pct']}% off (from a price we never saw)"))
         if not sure:
             n_store += 1
         save = max(0, d["was"] - d["price"])
@@ -3735,23 +3831,31 @@ def _deals_html(got: dict, site: str) -> str:
         good = bool(held or d.get("real") or d["kind"] == "drop")
         # the store's own "before" price we never saw: shown crossed out but faded and labelled as the store's word,
         # so it never reads as a discount we vouch for (mahdy 2026-12-09)
-        strike = ("" if ours or d["was"] <= d["price"] else f"<s>{_money(d['was'])}</s>" if sure else
-                  f'<span class="claim"><s>{_money(d["was"])}</s> حسب المتجر</span>')
+        strike = ("" if ours or d["was"] <= d["price"] else f"<s>{money(d['was'])}</s>" if sure else
+                  f'<span class="claim"><s>{money(d["was"])}</s> {L("حسب المتجر", "says the store")}</span>')
         badge = f'<b class="pct">-{d["pct"]}%</b>' if sure else ""
         fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
         hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
                 f'data-o="{d["was"]:.0f}" data-s="{e(d["store"])}" data-img="{e(d.get("image") or "")}">'
-                f'📈 تاريخ السعر</button>')
+                f'📈 {L("تاريخ السعر", "Price history")}</button>')
         # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
         words = " ".join(d["title"].split()[:5])
-        was_said = (f'كان {_money(d["was"])} أو أكتر في نفس المتجر {days} يوم قبل ما ينزل (-{d["pct"]}%) ' if held else
-                    f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
-                    f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
-        msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
-               f'{site}/deals?q={quote(words)}')
+        if ar:
+            was_said = (f'كان {_money(d["was"])} أو أكتر في نفس المتجر {days} يوم قبل ما ينزل (-{d["pct"]}%) ' if held else
+                        f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
+                        f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
+            msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
+                   f'{site}/deals?q={quote(words)}')
+        else:
+            was_said = (f'was {money(d["was"])} or more at the same store {days} days before (-{d["pct"]}%) ' if held else
+                        f'lowest in 30 days ({money(d["was"])}) (-{d["pct"]}%) ' if ours else
+                        f'instead of {money(d["was"])} (-{d["pct"]}%) ' if sure else "")
+            msg = (f'{d["title"][:90]}\n{money(d["price"])} {was_said}at {stores[dom]}\n'
+                   f'{site}/en/deals?q={quote(words)}')
         hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/?text={quote(msg)}" target="_blank" '
-                f'rel="noopener" aria-label="ابعته لحد على واتساب" title="ابعته على واتساب">{WA_ICON}</a></div>')
+                f'rel="noopener" aria-label="{L("ابعته لحد على واتساب", "Send it on WhatsApp")}" '
+                f'title="{L("ابعته على واتساب", "Send on WhatsApp")}">{WA_ICON}</a></div>')
         cards.append(
             f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
@@ -3761,20 +3865,26 @@ def _deals_html(got: dict, site: str) -> str:
             f'<a class="dl" {_store_href(d["url"], "deals")} '
             f'target="_blank" rel="noopener nofollow sponsored"><span class="pic">{img}'
             f'{badge}'
-            f'{"<b class=nw>📉 نزل النهارده</b>" if fresh else "<b class=nw>💯 عرض حقيقي</b>" if held else ""}'
-            f'<span class="ok">✓ السعر متأكد منه</span></span>'
+            + (f'<b class=nw>{L("📉 نزل النهارده", "📉 Dropped today")}</b>' if fresh else
+               f'<b class=nw>{L("💯 عرض حقيقي", "💯 Real deal")}</b>' if held else "") +
+            f'<span class="ok">{L("✓ السعر متأكد منه", "✓ Price checked")}</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
-            f'<span class="p">{_money(d["price"])}</span>{strike}'
-            f'{f"<span class=save>توفّر {_money(save)}</span>" if save >= 1 and sure else ""}'
+            f'<span class="p">{money(d["price"])}</span>{strike}'
+            + (f'<span class=save>{L("توفّر", "You save")} {money(save)}</span>' if save >= 1 and sure else "") +
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
     when = got.get("checked_at")
     body = (f'<div class="grid" id="grid">{"".join(cards)}</div>'
             '<button type="button" class="moredeals" id="moredeals" hidden></button>'
-            '<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
-            'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>' if cards else
-            '<p class="empty">لسه مفيش عروض متأكدين منها النهارده. بنراجع الأسعار مرتين في اليوم، ارجع كمان شوية '
-            'أو <a href="/">دوّر على اللي انت عايزه</a>.</p>')
+            + L('<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
+                'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>',
+                '<div class="empty" id="none" hidden>No deals with these filters. <button type="button" class="reset">'
+                'Clear the filters</button> or <a href="/?lang=en">search for what you need in every store</a>.</div>')
+            if cards else
+            L('<p class="empty">لسه مفيش عروض متأكدين منها النهارده. بنراجع الأسعار مرتين في اليوم، ارجع كمان شوية '
+              'أو <a href="/">دوّر على اللي انت عايزه</a>.</p>',
+              '<p class="empty">No checked deals yet today. We check prices twice a day: come back soon or '
+              '<a href="/?lang=en">search for what you need</a>.</p>'))
     tools = ""
     if cards:
         store_opts = "".join(f'<option value="{e(k)}">{e(v)}</option>'
@@ -3785,31 +3895,47 @@ def _deals_html(got: dict, site: str) -> str:
         # one tab for every discount we measured ourselves, the real ones (💯) first in it (mahdy 2026-12-14: the
         # "real deals" and "measured" tabs were two names for the same promise); the stores' own claims on their tab
         kdef = "ok" if n_store and (n_ok >= MIN_PROVEN_SHOWN or n_sure >= MIN_SURE_SHOWN) else "all"
-        kinds = ('<div class="chips kinds" data-f="kind" role="group" aria-label="نوع الخصم">'
-                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">{SURE_TAB} '
-                 f'<span>({n_ok})</span></button>'
-                 f'<button type="button" data-v="store" aria-pressed="false">{STORE_TAB} <span>({n_store})</span></button>'
-                 f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">الكل</button></div>'
+        kinds = (f'<div class="chips kinds" data-f="kind" role="group" aria-label="{L("نوع الخصم", "Kind of discount")}">'
+                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">'
+                 f'{L(SURE_TAB, "💯 Confirmed discounts")} <span>({n_ok})</span></button>'
+                 f'<button type="button" data-v="store" aria-pressed="false">{L(STORE_TAB, "🏷️ Store discounts")} '
+                 f'<span>({n_store})</span></button>'
+                 f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">{L("الكل", "All")}</button></div>'
                  if n_ok and n_store else "")
         tools = (f'<div class="tools" id="dealsUI" data-kdef="{kdef}"><label class="search"><span aria-hidden="true">🔍</span>'
-                 '<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
-                 'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' + kinds +
-                 _chips("cat", "القسم", sorted(cats.items(), key=lambda x: x[1])) +
+                 + L('<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
+                     'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>',
+                     '<input type="search" id="q" placeholder="Search the deals: Samsung, washing machine, perfume…" '
+                     'aria-label="Search the deals" autocomplete="off" enterkeyhint="search"></label>') + kinds +
+                 _chips("cat", L("القسم", "Section"), sorted(cats.items(), key=lambda x: x[1]), L("الكل", "All")) +
                  '<div id="sub"></div><div class="more"><button type="button" id="newbtn" class="newbtn" '
-                 'aria-pressed="false" hidden>🆕 الجديد <span></span></button>'
-                 '<select id="sort" aria-label="رتّب"><option value="">الأحسن الأول</option>'
-                 '<option value="pct">أكبر خصم</option><option value="low">الأرخص الأول</option>'
-                 '<option value="high">الأغلى الأول</option></select>'
-                 + (f'<select id="store" aria-label="المتجر"><option value="">كل المتاجر</option>{store_opts}</select>'
-                    if len(stores) > 1 else '<select id="store" hidden></select>') +
+                 f'aria-pressed="false" hidden>{L("🆕 الجديد", "🆕 New")} <span></span></button>'
+                 f'<select id="sort" aria-label="{L("رتّب", "Sort")}"><option value="">{L("الأحسن الأول", "Best first")}</option>'
+                 f'<option value="pct">{L("أكبر خصم", "Biggest discount")}</option>'
+                 f'<option value="low">{L("الأرخص الأول", "Cheapest first")}</option>'
+                 f'<option value="high">{L("الأغلى الأول", "Most expensive first")}</option></select>'
+                 + (f'<select id="store" aria-label="{L("المتجر", "Store")}"><option value="">{L("كل المتاجر", "All stores")}'
+                    f'</option>{store_opts}</select>' if len(stores) > 1 else '<select id="store" hidden></select>') +
                  '<span class="count" aria-live="polite"><span id="count"></span> '
-                 '<button type="button" class="reset" hidden>امسح</button></span></div></div>'
-                 '<dialog id="hs" aria-labelledby="hst"><div class="hsh"><b id="hst">تاريخ السعر</b>'
-                 '<button type="button" class="x" aria-label="اقفل">✕</button></div><div id="hsb"></div>'
-                 '<button type="button" class="follow" id="hfollow" hidden>🔔 <span>نبّهني لما السعر ينزل</span></button>'
-                 + FOLLOW_JS + '</dialog>')
-    stamp = (f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
-             'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>' if when else "")
+                 f'<button type="button" class="reset" hidden>{L("امسح", "Clear")}</button></span></div></div>'
+                 f'<dialog id="hs" aria-labelledby="hst"><div class="hsh"><b id="hst">{L("تاريخ السعر", "Price history")}</b>'
+                 f'<button type="button" class="x" aria-label="{L("اقفل", "Close")}">✕</button></div><div id="hsb"></div>'
+                 f'<button type="button" class="follow" id="hfollow" hidden>🔔 <span>{L("نبّهني لما السعر ينزل", "Tell me when the price drops")}</span></button>'
+                 + (FOLLOW_JS if ar else english.translate(FOLLOW_JS, english.FOLLOW)) + '</dialog>')
+    stamp = (L(f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
+               'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>',
+               f'<p class="when">We opened each deal\'s page in the store and checked its price and stock '
+               f'<span data-ts="{when:.0f}"></span>. Prices change, so check the store\'s page before you order.</p>')
+             if when else "")
+    if not ar:
+        return _fill(_shell_en("en/deals", site, "", "deals"),
+                     "Today's best deals in Egypt: phones and appliances that dropped in price | Catchna",
+                     "Today's deals from Amazon, Jumia, B.TECH, Cairo Sales and more: phones, TVs and appliances whose "
+                     "price dropped below the last 30 days by our own measure, and store discounts marked as the "
+                     "store's number. Every price checked on the store's page.", "Today's best deals in Egypt",
+                     "💯 Real deals first: we saw on the same store page that the price was higher for a week or more "
+                     "before it dropped. Then products below the lowest price we saw in 30 days, and a tab for the "
+                     "stores' own discounts (the store's number, not our measure).", stamp + tools + body)
     return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | Catchna")
             .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
                                "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
@@ -4118,8 +4244,8 @@ def _shell_en(page: str, site: str, head: str = "", ar_page: str | None = None) 
     """The site's page frame in English: left to right, English tabs (price pages in English, the rest Arabic-only for
     now), its Arabic twin named for search engines (hreflang) and one tap away."""
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
-                   for k, t in (("en/p", "📱 Prices"), ("en/prices", "📊 Price index"), ("deals", "🔥 Deals"),
-                                ("brands", "👕 Egyptian brands")))
+                   for k, t in (("en/p", "📱 Prices"), ("en/prices", "📊 Price index"), ("en/deals", "🔥 Deals"),
+                                ("en/brands", "👕 Egyptian brands")))
     if ar_page is not None:
         head = english.alternates(site, ar_page, page) + head
         tabs += f'<a href="/{ar_page}" hreflang="ar" lang="ar">عربي</a>'
@@ -4181,14 +4307,31 @@ async def english_home(request: Request):
             '<div><b>3. Cheapest real price</b>In stock, in your size, with its price history, so you know if a '
             'discount is real.</div></div>'
             + (f'<h2>Today\'s prices in Egypt</h2><ul class="plist">{links}</ul>' if links else "")
-            + '<p><a href="/en/p">All product prices →</a> · <a href="/deals">Today\'s deals (Arabic)</a> · '
-              '<a href="/brands">Egyptian clothing brands (Arabic)</a></p>')
+            + '<p><a href="/en/p">All product prices →</a> · <a href="/en/deals">Today\'s deals</a> · '
+              '<a href="/en/brands">Egyptian clothing brands</a></p>')
     page = _fill(_shell_en("en", site, head, ""), "Catchna | Cheapest price of anything in Egyptian online stores",
                  "Catchna compares prices across Amazon, noon, Jumia, B.TECH and more stores in Egypt. Every price is "
                  "checked on the store's own page, with price history to tell real discounts from fake ones.",
                  "The cheapest price in Egypt, checked in every store",
                  "Catchna (<bdi lang=\"ar\">كاتشنا</bdi>) searches Egypt's online stores for you and compares real, checked prices.", body)
     return _html(page)
+
+
+_DEALS_PAGE_EN: dict = {}
+
+
+@app.get("/en/deals")
+async def english_deals(request: Request):
+    """Today's deals in English: the same list and cards as /deals."""
+    got = await _deals_now()
+    site = _site(request)
+    if got is None:
+        raise HTTPException(503, "Getting the deals ready, try again in a moment", headers={"Retry-After": "15"})
+    _deals_later(got)
+    key = (got.get("checked_at"), len(got.get("deals") or []), site)
+    if _DEALS_PAGE_EN.get("key") != key:
+        _DEALS_PAGE_EN.update(key=key, html=await asyncio.to_thread(_deals_html, got, site, "en"))
+    return _html(_DEALS_PAGE_EN["html"], "public, max-age=600" if got.get("deals") else "no-store")
 
 
 @app.get("/en/p")

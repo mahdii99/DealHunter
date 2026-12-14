@@ -68,4 +68,49 @@ def test_english_words_for_sizes_and_advice():
     assert english.size("55 بوصة") == "55-inch" and english.size("256 جيجا") == "256GB"
     assert english.label({"section": "phones", "facet": "brand", "value": "Samsung"}) == "Samsung mobile phones"
     assert english.advice({"kind": "wait", "change": -0.1, "days": 30, "at_low": 0}).startswith("Prices are going down")
-    assert english.twin("p/x") == "en/p/x" and english.twin("deals") is None
+    assert english.twin("p/x") == "en/p/x" and english.twin("coupons") is None
+
+
+def test_english_deals_page(monkeypatch):
+    now = time.time()
+    got = {"checked_at": now, "deals": [
+        {"url": "https://www.jumia.com.eg/tv-1", "store": "Jumia", "category": "tvs", "kind": "drop", "pct": 20,
+         "title": "Samsung 55 Inch TV", "price": 16000, "was": 20000, "image": "", "checked_at": now, "real": True},
+        {"url": "https://www.amazon.eg/dp/B1", "store": "Amazon.eg", "category": "phones", "kind": "store", "pct": 30,
+         "title": "Realme 12 Pro", "price": 9000, "was": 13000, "image": "", "checked_at": now}]}
+    async def now_deals():
+        return got
+    monkeypatch.setattr(main, "_deals_now", now_deals)
+    monkeypatch.setattr(main, "_deals_later", lambda got: None)
+    main._DEALS_PAGE_EN.clear()
+    c = TestClient(main.app, base_url="https://example.test")
+    html = c.get("/en/deals").text
+    assert '<html lang="en" dir="ltr"' in html and "best deals in Egypt" in html
+    assert "EGP 16,000" in html and "Samsung 55 Inch TV" in html and "Price history" in html
+    assert '<link rel="alternate" hreflang="ar" href="https://example.test/deals">' in html
+    assert not _no_arabic_words(html), _no_arabic_words(html)
+    main._DEALS_PAGE.clear()
+    arabic = c.get("/deals").text
+    assert 'href="/en/deals"' in arabic and "16,000 ج.م" in arabic  # the Arabic page is unchanged, links English
+    assert "/en/deals</loc>" in c.get("/sitemap.xml").text
+
+
+def test_english_brands_page_and_its_arabic_twin():
+    main._BRANDS_PAGE.clear()
+    db.brand_add("mavin-wear.com", "Mavin", "active", "owner", "shopify")
+    now = time.time()
+    rows = [{"url": f"https://mavin-wear.com/products/p{i}", "domain": "mavin-wear.com", "title": t, "kind": k,
+             "gender": "men", "price": p, "old_price": None, "image": "", "sizes": s, "all_sizes": s, "seen_at": now}
+            for i, (t, k, p, s) in enumerate([("Zip Hoodie", "hoodie", 1200, "|M|L|"), ("Slim Jeans", "jeans", 900, "|32|")])]
+    db.brand_products_save("mavin-wear.com", rows, now - 1)
+    c = TestClient(main.app, base_url="https://example.test")
+    page = c.get("/en/brands").text
+    assert "Zip Hoodie" in page and "Slim Jeans" in page and "M · L" in page and "EGP 1,200" in page
+    assert 'hreflang="ar" href="https://example.test/brands"' in page and 'lang="en"' in page
+    assert not _no_arabic_words(page), _no_arabic_words(page)
+    only = c.get("/en/brands", params={"kind": "jeans"}).text
+    assert "Slim Jeans" in only and "Zip Hoodie" not in only
+    assert "Zip Hoodie" in c.get("/en/brands", params={"q": "hoodie"}).text
+    arabic = c.get("/brands").text  # the Arabic page stays Arabic and names its twin
+    assert "1,200 ج.م" in arabic and 'hreflang="en" href="https://example.test/en/brands"' in arabic
+    assert "/en/brands" in c.get("/sitemap.xml").text
