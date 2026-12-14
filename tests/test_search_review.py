@@ -179,3 +179,33 @@ def test_the_named_brand_gets_the_judge_places_first():
     assert len(got) == agent.MAX_CANDIDATES
     # no brand named: cheapest first as before
     assert agent._candidates(cheap + nike, {"product": {"kind": "sneakers"}})[0].price == 300
+
+
+def test_a_size_written_in_arabic_digits_is_checked_and_kept_out_of_the_judge_request():
+    assert agent.shopper_named("مقاس 43", "محتاج كوتشي نايك رجالي مقاس ٤٣")
+    assert agent._without_options("كوتشي نايكي اصلي مقاس 43", ["مقاس 43"]) == "كوتشي نايكي اصلي (option: مقاس 43)"
+    assert agent._without_options("ريلمي 12 برو 256 جيجا", ["256 جيجا"]) == "ريلمي 12 برو (option: 256 جيجا)"
+    assert agent._without_options("تلاجة", []) == "تلاجة"
+
+
+def test_a_judge_that_kept_too_few_gets_one_second_look(monkeypatch):
+    calls = []
+
+    async def fake_ask(prompt, **kw):
+        calls.append(prompt)
+        if len(calls) == 1:  # the first look keeps one copy-shop card
+            return {"matches": [{"id": 0, "sure": True, "note": ""}], "summary": "", "suggestions": []}
+        assert agent.SECOND_LOOK_NOTE in prompt and "copy shop" in prompt  # (the kept one is shown, not judged)
+        return {"matches": [{"id": i, "sure": False, "note": ""} for i in range(3)], "summary": "", "suggestions": []}
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    copy = Product("copy shop", "كوتشي نايك اير فورس — 43", 360, "https://shop.example/c", trust_score=70)
+    real = [Product("Jumia", f"Nike Air Force 1 '07 Sneakers {c}", 6700, f"https://jumia.com.eg/n{c}", trusted=True,
+                    trust_score=100) for c in ("Black", "White", "Grey")]
+    plan = {"request": "كوتشي نايكي مقاس 43", "product": {"kind": "sneakers", "brand": "Nike"}, "requirements": []}
+    info: dict = {}
+    _, picks, *_ = asyncio.run(agent._judge([copy] + real, plan, "كوتشي نايكي مقاس 43", None, None, [], [], "",
+                                            info=info, second_look=True))
+    assert len(calls) == 2 and len(picks) == 4
+    calls.clear()
+    asyncio.run(agent._judge([copy] + real, plan, "كوتشي نايكي مقاس 43", None, None, [], [], "", info={}))
+    assert len(calls) == 1  # (only the main round looks twice)
