@@ -530,7 +530,7 @@ async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
         saved["results"] = (saved.get("results") or []) + [r for r in d["results"] if r.get("url") not in have]
         saved.update(count=len(saved["results"]), more_stores=False)
         await _db(db.save_search, key, mk, saved)
-    public = {k: v for k, v in d.items() if k not in ("unchecked", "llm_usage", "timings", "web_searches")}
+    public = {k: v for k, v in d.items() if k not in ("unchecked", "judged_out", "llm_usage", "timings", "web_searches")}
     for k in dict.fromkeys([key, db.cache_key(req, mk)]):
         await _db(db.save_search, MORE_PREFIX + k, mk, {**ctx, "done": public})
     used = d.get("llm_usage") or {}

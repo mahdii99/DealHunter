@@ -1542,6 +1542,9 @@ def _funnel(stage: str, urls) -> None:
             row[stage] = row.get(stage, 0) + 1
 
 
+JUDGED_OUT_SHOWN = 20  # offers the judge left out, kept for the live check
+
+
 def store_funnel() -> dict:
     """{store: {stage: count}}, the stores with an offer first, most shown first."""
     f = _FUNNEL.get() or {}
@@ -4506,8 +4509,13 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                                                  vkey, known=pre["picks"] if pre else None, info=review,
                                                                  second_look=True)
         early = await first if first and pre else None
-        _funnel("offers", [p.url for p in (_dedupe(list(pre["pool"]) + products) if pre else products)])
-        _funnel("fit", [p.url for p in picks + ((early["shown"] + early["later"]) if early else [])])
+        judged = _dedupe(list(pre["pool"]) + products) if pre else products
+        kept = picks + ((early["shown"] + early["later"]) if early else [])
+        _funnel("offers", [p.url for p in judged])
+        _funnel("fit", [p.url for p in kept])
+        kept_urls = {p.url for p in kept}
+        judged_out = [{"store": p.store, "title": p.title, "price": p.price} for p in judged
+                      if p.url not in kept_urls][:JUDGED_OUT_SHOWN]
     except BaseException:
         for task in (first, fast, noon_task, shelf_ranked):
             _drop(task)
@@ -4755,6 +4763,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
         "store_funnel": store_funnel(),
+        "judged_out": judged_out,  # offers the judge left out (the live check prints them; not sent to the page)
         "noon": noon,
         "more_stores": bool(more),  # the page offers "search more stores" (main keeps `_more` for that, server side)
         "_more": more,

@@ -101,6 +101,8 @@ def report(text: str, got: dict) -> str:
              f"  index asked: {d.get('index') or '-'}",
              f"  from our price list {d.get('from_catalog', '-')} | price not shown on its page {len(d.get('unchecked') or [])}"
              + "".join(f"\n      unchecked: {u.get('store')} | {(u.get('title') or '')[:60]}" for u in (d.get('unchecked') or [])[:6]),
+             "".join(f"\n      judged out: {u.get('store')} | {u.get('price')} | {(u.get('title') or '')[:70]}"
+                     for u in (d.get('judged_out') or [])),
              "  store pages read: %s without the LLM, %s by the LLM" % (
                  (d.get("page_reads") or {}).get("without_llm", "?"), (d.get("page_reads") or {}).get("llm", "?")),
              "  pages the LLM read: " + (", ".join(d.get("llm_pages") or []) or "-"),
