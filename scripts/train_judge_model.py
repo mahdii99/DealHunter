@@ -23,7 +23,7 @@ MIN_REQUESTS = 15
 FOLDS = 5
 # the small judge may leave a candidate out of the LLM judge's list only below a chance of fitting where, on requests
 # it never saw, it dropped at most this share of the offers the LLM kept
-MAX_LOST = 0.005
+MAX_LOST = 0.0025  # (1 in 400)
 TREES = 150
 RATE = 0.1
 CUTS = (0.005, 0.01, 0.02, 0.03, 0.05, 0.08, 0.1, 0.15, 0.2)
