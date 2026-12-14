@@ -33,6 +33,8 @@ CLASSIFIEDS = ["dubizzle.com.eg", "olx.com.eg"]
 NOT_STORES = ("youtube.com", "facebook.com", "instagram.com", "tiktok.com", "wikipedia.org", "reddit.com",
               "twitter.com", "x.com", "pinterest.com", "linkedin.com", "gsmarena.com", "quora.com", "tavily.com", "brave.com",
               "google.com", "bing.com", "medium.com", "blogspot.com",
+              # chat links ("order on WhatsApp" buttons on a shop's cards): a message, not a product page
+              "wa.me", "whatsapp.com", "t.me", "telegram.me", "m.me", "messenger.com",
               # price-comparison sites: they list other stores' prices, you can't buy there
               "pricena.com", "yaoota.com", "pricearena.com", "pricecheck.com", "priceoye.com", "compare.eg")
 
@@ -107,6 +109,12 @@ _ARTICLE_PATH = re.compile(r"/(?:news|blogs?|articles?|posts?|story|stories|maga
 def is_article_url(url: str) -> bool:
     parts = urlparse(url)
     return bool(_ARTICLE_HOST.match(domain(url)) or _ARTICLE_PATH.search(unquote(parts.path)))
+
+
+def not_a_store(url: str) -> bool:
+    """A page that is never a place to buy from (social sites, chat links, comparison sites)."""
+    host = domain(url)
+    return any(_match(host, d) for d in NOT_STORES)
 
 
 def is_shop_candidate(url: str) -> bool:

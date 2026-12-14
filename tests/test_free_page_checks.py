@@ -51,3 +51,34 @@ def test_a_nameless_option_is_not_a_choice_and_a_link_is_not_a_size_button():
     assert agent._size_option_shown("بارد ساخن، 1.5 حصان", "Carrier 1.5 HP Cool & Heat Air Conditioner", page)
     two = page.replace("</h1>", "</h1><button>2.25 HP</button>")
     assert not agent._size_option_shown("بارد ساخن، 1.5 حصان", "Carrier 1.5 HP Cool & Heat Air Conditioner", two)
+
+
+def test_a_unit_in_arabic_is_the_stores_unit():
+    assert agent._size_words("100 مل") == {"100", "ml"}
+    assert {"100", "ml"} <= agent._size_words("3.4 OZ / 100 ML EAU DE TOILETTE SPRAY")
+    assert agent._size_words("256GB") == {"256", "gb"} and "5g" in agent._size_words("Galaxy A56 5G")
+    hit = agent._option_hit("100 مل", [("3.4 OZ / 100 ML EDT", True, 8180.0), ("6.8 OZ / 200 ML EDT", True, 12280.0)])
+    assert hit and hit[2] == 8180.0
+
+
+def test_a_product_with_one_option_is_the_shoppers_size_when_its_name_shows_it():
+    one = [("Default Title", True, 11555.0)]
+    assert agent._only_option("100 مل", "Dior Sauvage EDT For Men - 100ml", one) == one[0]
+    assert agent._only_option("100 مل", "Dior Sauvage EDT For Men - 50ml", one) is None
+    assert agent._only_option("اسود", "Dior Sauvage EDT 100ml", one) is None  # a color: the page is read for it
+    assert agent._only_option("100 مل", "Dior Sauvage EDT 100ml", one + [("200ml", True, 1.0)]) is None
+
+
+def test_a_price_right_after_the_pages_own_full_name_lower_down(monkeypatch):
+    monkeypatch.setattr(agent.recipes, "read", lambda url, html: None)
+    name = "سماعة لاسلكية ساوندكور R50i صوت ستيريو حقيقي ومشغلات 10"
+    page = _page(name, "") .replace("<div>Other earbuds", f"<div>هذا المنتج: {name} جنيه 863.30 متوفر</div><div>Other earbuds")
+    p = agent.Product(store="Amazon.eg", title="Anker soundcore R50i VI White Earbuds", price=863.3,
+                      url="https://www.amazon.eg/dp/B0C9XT6D3X")
+    assert agent._settled_without_llm(p, page, set(), "") and p.verified
+
+
+def test_chat_links_are_not_stores():
+    from app import trust
+    assert trust.not_a_store("https://wa.me/201000000000?text=hi") and trust.not_a_store("https://t.me/shop")
+    assert not trust.not_a_store("https://btech.com/en/p/x")
