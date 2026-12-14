@@ -224,7 +224,7 @@ def test_what_is_typed_in_the_search_box_becomes_filters_and_brand_links_open_st
     assert (got["kind"], got["g"], got["size"], got["words"]) == ("tshirt", "women", "XL", ["اسود"])
     assert brands.read_search("mavin", shops)["brand"] == "mavin-wear.com"  # the first letters of the name
     assert brands.read_search("جينز رجالي مقاس 32 من dalydress", shops) == {
-        "brand": "dalydress.com", "kind": "jeans", "g": "men", "size": "32", "words": []}
+        "brand": "dalydress.com", "kind": "jeans", "g": "men", "size": "32", "season": "", "words": []}
     db.brand_add("mavin-wear.com", "MavinWear", "active", "owner", "shopify")
     now = time.time()
     url = "https://mavin-wear.com/products/h1"

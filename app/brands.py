@@ -40,24 +40,40 @@ PER_BRAND = 3         # of one brand
 # page's filter names them in Arabic
 KINDS = [
     ("set", "أطقم", r"\bsets?\b|\bco-?ords?\b|\btwo[- ]piece\b|طقم|سوت\b"),
-    ("pajamas", "بيجامات", r"pajama|pyjama|sleepwear|lounge ?wear|nightwear|night ?gown|بيجام"),
+    ("pajamas", "بيجامات وهوم وير", r"pajama|pyjama|\bpjs?\b|sleepwear|sleep ?suit|lounge ?wear|nightwear|night ?gown|"
+                                    r"home ?wear|بيجام|هوم ?وير|قميص نوم"),
+    ("jumpsuit", "أوفرولات ورومبر", r"jump ?suit|romper|play ?suit|overalls?\b|dungarees?|onesie|سالوبيت|اوفرول|أوفرول|"
+                                   r"جمب ?سوت|رومبر"),
     ("tracksuit", "ترينجات", r"tracksuit|track suit|jogging suit|ترينج|ترينينج"),
-    ("hoodie", "هوديز وسويتشيرت", r"hood(ie|y)|sweat ?shirt|zip[- ]?up|هودي|سويت"),
-    ("jacket", "جواكت وبالطو", r"jacket|coat|blazer|parka|puffer|bomber|gilet|vest|جاكيت|جاكت|بالطو|بليزر"),
-    ("sweater", "بلوفرات وتريكو", r"sweater|pullover|cardigan|knit|jumper|بلوفر|تريكو|كارديجان"),
-    ("dress", "فساتين", r"dress|gown|kaftan|caftan|فستان|فساتين|قفطان"),
-    ("abaya", "عبايات وطرح", r"abaya|hijab|scarf|scarves|shawl|niqab|عباي|طرح|حجاب|اسكارف|شال"),
+    ("suit", "بدل", r"\bsuits?\b|tuxedo|بدل[ةه]?\b"),
+    ("hoodie", "هوديز وسويتشيرت", r"hood(ie|y)|sweat ?shirt|crew ?neck|zip[- ]?up|هودي|سويت|كرو ?نيك"),
+    ("jacket", "جواكت وبالطو", r"jacket|coat|blazer|parka|puffer|bomber|gilet|\bvests?\b|balto|poncho|\bcapes?\b|kimono|"
+                              r"جاكيت|جاكت|بالطو|بليزر|بونشو|كيمونو|فيست"),
+    ("sweater", "بلوفرات وتريكو", r"sweater|pullover|cardi(gan)?\b|knit|jumper|half[- ]?zip|quarter[- ]?zip|turtle ?neck|"
+                                 r"mock[- ]?neck|half ?(col+ar|call)|بلوفر|تريكو|كارديجان|هاف ?(كول|زيب)"),
+    ("dress", "فساتين", r"dress(?!\s*(shirt|shoe|pant|trouser|sock))|gown|kaftan|caftan|فستان|فساتين|قفطان"),
+    ("abaya", "عبايات وإسدالات وطرح", r"abaya|hijab|scarf|scarves|shawl|niqab|khimar|isdal|esdal|malhafa|jilbab|gelbab|"
+                                     r"jalabiya|galabe?ya|thawb|thobe|under ?cap|shayla|عباي|طرح|حجاب|اسكارف|شال|"
+                                     r"إسدال|اسدال|ملحف|جلباب|جلابي|خمار|شيل[ةه]|نقاب"),
     ("jeans", "جينز", r"jeans?|denim|جينز"),
     ("shorts", "شورتات", r"shorts?\b|bermuda|شورت"),
     ("skirt", "جيبات", r"skirt|skort|جيب[ةه]?\b|جيبات"),
-    ("pants", "بناطيل", r"pants|trousers?|joggers?|sweatpants|leggings?|cargo|chinos?|culottes?|بنطلون|بنطال|بناطيل|ليجن"),
-    ("tshirt", "تيشيرتات وتوبات", r"t-?shirts?|\btees?\b|\btops?\b|\btank|polo|\bcrop|bodysuit|camisole|تيشيرت|تي شيرت|توب|بولو"),
-    ("shirt", "قمصان", r"\bshirts?\b|blouse|قميص|قمصان|بلوز"),
-    ("underwear", "ملابس داخلية", r"underwear|lingerie|\bbra\b|bralette|panty|panties|boxers?|briefs?|socks?|داخلي|شراب"),
-    ("swim", "مايوهات", r"swim|bikini|burkini|مايوه|بوركيني"),
-    ("shoes", "أحذية", r"shoes?|sneakers?|boots?|sandals?|slippers?|heels|loafers?|flip[- ]?flops?|mules?|crocs|clogs?|كوتشي|كروكس|حذاء|جزم|صندل|شبشب|بوت"),
-    ("bag", "شنط", r"\bbags?\b|backpack|tote|purse|wallet|clutch|crossbody|شنط|شنطة|محفظ"),
-    ("accessory", "إكسسوارات", r"\bcaps?\b|\bhats?\b|beanie|belt|gloves?|sunglasses|jewel|necklace|bracelet|earrings?|rings?\b|watch|كاب|حزام|اكسسوار|سلسل|انسيال|حلق|خاتم"),
+    ("pants", "بناطيل", r"pants|trousers?|joggers?|sweatpants|leggings?|cargo|chinos?|culottes?|palazzo|wide[- ]?l[ea]g|"
+                        r"mom ?fit|baggy|straight[- ]?leg|بنطلون|بنطال|بناطيل|ليجن|بالاتزو|سروال"),
+    ("tshirt", "تيشيرتات وتوبات", r"t-?shirts?|\btees?\b|\btops?\b|\btank|polo|\bcrop|bodysuit|camisole|long ?sleeve|"
+                                 r"tunic|corset|bustier|chemise|تيشيرت|تي شيرت|توب|بولو|شيميز|تونيك|كورسيه"),
+    ("shirt", "قمصان", r"\b(over)?shirts?\b|blouse|قميص|قمصان|بلوز"),
+    ("underwear", "ملابس داخلية", r"underwear|lingerie|\bbra\b|bralette|panty|panties|boxers?|briefs?|socks?|داخلي|شراب|"
+                                 r"اندروير|سبورت برا|بوكسر|كلوت|بانتي|ثونج|thong"),
+    ("swim", "مايوهات", r"swim|bikini|burkini|sarong|cover[- ]?up|beach ?wear|مايوه|بوركيني"),
+    ("shoes", "أحذية", r"shoes?|sneakers?|boots?|sandals?|slippers?|heels|loafers?|flip[- ]?flops?|mules?|crocs|clogs?|"
+                       r"footwear|\bslides?\b|\bflats\b|espadrilles?|moccasins?|stilettos?|oxfords?|"
+                       r"كوتشي|كوتشى|كروكس|حذاء|جزم|صندل|شبشب|بوت|سليبر"),
+    ("bag", "شنط", r"\b(hand)?bags?\b|backpack|tote|purse|wallet|clutch|crossbody|pouch|card ?holder|(laptop|tablet) sleeve|"
+                   r"شنط|شنطة|محفظ|حقيب|كلتش"),
+    ("accessory", "إكسسوارات", r"\bcaps?\b|\bhats?\b|beanie|belt|gloves?|sunglasses|jewel|necklace|bracelet|earrings?|"
+                              r"rings?\b|watch|brooch|cuff ?links?|\bties?\b(?![- ]?dye)|scrunchie|bandana|keychain|"
+                              r"كاب|حزام|اكسسوار|سلسل|انسيال|حلق|خاتم|بروش|نضار"),
 ]
 _KIND_RX = [(k, re.compile(rx, re.I)) for k, _, rx in KINDS]
 KIND_NAMES = {k: ar for k, ar, _ in KINDS}
@@ -74,16 +90,18 @@ SIZE_ORDER = ["2XS", "XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "5XL", "ONE
 
 # the words a shopper types for each kind, for the search box's suggestions (Arabic and English, singular)
 KIND_WORDS = {
-    "set": "طقم أطقم set co-ord", "pajamas": "بيجامة بيجامات pajama loungewear", "tracksuit": "ترينج ترنج tracksuit",
+    "set": "طقم أطقم set co-ord", "pajamas": "بيجامة بيجامات هوم وير pajama loungewear",
+    "jumpsuit": "أوفرول سالوبيت رومبر jumpsuit romper overall", "suit": "بدلة بدل suit", "tracksuit": "ترينج ترنج tracksuit",
     "hoodie": "هودي هوديز سويت شيرت hoodie sweatshirt zip-up", "jacket": "جاكيت جاكت بالطو بليزر jacket coat blazer puffer",
     "sweater": "بلوفر تريكو كارديجان sweater pullover cardigan knit", "dress": "فستان فساتين قفطان dress",
-    "abaya": "عباية عبايات طرحة حجاب اسكارف شال abaya hijab scarf", "jeans": "جينز بنطلون جينز jeans denim",
+    "abaya": "عباية عبايات إسدال اسدال طرحة حجاب اسكارف شال abaya isdal hijab scarf", "jeans": "جينز بنطلون جينز jeans denim",
     "shorts": "شورت شورتات shorts", "skirt": "جيبة جيبات skirt", "pants": "بنطلون بناطيل ليجن pants trousers joggers",
     "shirt": "قميص قمصان بلوزة shirt blouse", "tshirt": "تيشيرت تي شيرت توب بولو t-shirt tee top polo",
     "underwear": "داخلي ملابس داخلية شراب underwear socks", "swim": "مايوه بوركيني swimwear bikini",
     "shoes": "حذاء جزمة كوتشي صندل شبشب shoes sneakers boots", "bag": "شنطة شنط محفظة bag backpack wallet",
     "accessory": "اكسسوار كاب حزام سلسلة انسيال accessories cap belt",
 }
+SEASON_WORDS = {"winter": "شتوي شتويه للشتا الشتا شتاء winter", "summer": "صيفي صيفيه للصيف الصيف صيف summer"}
 GENDER_WORDS = {"kids": "أطفال اطفال للاطفال ولادي بناتي kids",
                 "women": "حريمي بنات للبنات ستات للستات نسائي women ladies", "men": "رجالي رجاله للرجاله شباب men"}
 # sizes as shoppers type them in Arabic
@@ -101,11 +119,11 @@ def fold(text: str) -> str:
 
 
 def read_search(text: str, shops: dict[str, str]) -> dict:
-    """What a shopper typed in the brands search box as filters: {"brand", "kind", "g", "size", "words"}, so
+    """What a shopper typed in the brands search box as filters: {"brand", "kind", "g", "size", "season", "words"}, so
     "هودي حريمي XL من Mavin" is the same as picking those filters ("words": what's left, matched in titles). `shops`:
     {domain: name}."""
     t = f" {fold(text)} "
-    got = {"brand": "", "kind": "", "g": "", "size": "", "words": []}
+    got = {"brand": "", "kind": "", "g": "", "size": "", "season": "", "words": []}
     for d, name in sorted(shops.items(), key=lambda x: -len(x[1] or "")):  # longest names first ("ankh egypt")
         for say in {fold(name), d.split(".")[0]}:
             if len(say) >= 3 and re.search(rf"(?<![\w]){re.escape(say)}(?![\w])", t):
@@ -125,6 +143,10 @@ def read_search(text: str, shops: dict[str, str]) -> dict:
                 got["g"], t = g, re.sub(rf"(?<![\w]){re.escape(fold(w))}(?![\w])", " ", t)
                 break
         if got["g"]:
+            break
+    for season, words in SEASON_WORDS.items():
+        if m := re.search(rf"(?<![\w])(?:{'|'.join(map(re.escape, words.split()))})(?![\w])", t):
+            got["season"], t = season, t[:m.start()] + " " + t[m.end():]
             break
     for k, rx in _KIND_RX:
         if m := rx.search(t):
@@ -152,6 +174,14 @@ def kind_of(*texts: str) -> str:
     return ""
 
 
+# what only women wear: a product that says no gender but is one of these is women's (a mixed brand writes "For Him"
+# on its men's products and nothing on its dresses, live 2026-12-14)
+WOMEN_ONLY = re.compile(r"dress(?!\s*(shirt|shoe|pant|trouser|sock))|\bgowns?\b|skirt|skort|abaya|hijab|isdal|esdal|"
+                        r"malhafa|khimar|niqab|burkini|bikini|lingerie|\bbras?\b|bralette|corset|bustier|heels|stiletto|"
+                        r"maternity|فستان|فساتين|جيب[ةه]?\b|جيبات|عباي|حجاب|إسدال|اسدال|ملحف|خمار|نقاب|بوركيني|حريمي|"
+                        r"لانجري|سبورت برا|كعب", re.I)
+
+
 def gender_of(text: str) -> str:
     if KIDS.search(text or ""):
         return "kids"
@@ -159,24 +189,54 @@ def gender_of(text: str) -> str:
         return ""
     t = (text or "").lower()
     women, men = re.search(query.GENDERS["women"], t), re.search(query.GENDERS["men"], t)
-    return "women" if women and not men else "men" if men and not women else ""
+    if women and not men:
+        return "women"
+    if men and not women:
+        return "men"
+    return "women" if not men and WOMEN_ONLY.search(t) else ""
 
 
 BRAND_GENDER_SHARE = 0.8  # a brand whose labelled products are this much one gender sells that gender
 BRAND_GENDER_MIN = 5
+BRAND_GENDER_COVER = 0.4  # ... and when that gender is written on this share of all its products
 
 
 def fill_gender(rows: list[dict]) -> None:
     """A women's brand rarely writes "women" on each product: the products that don't say take the brand's own
     gender when most of the ones that say agree (live 2026-12-13: half the products said nothing, so the "حريمي"
-    filter showed men's crewnecks and looked broken)."""
+    filter showed men's crewnecks and looked broken). Only when that gender is written on a good share of all its
+    products: a brand that writes "For Him" on 8 of its 69 products marks its exceptions, and its other products
+    (sets, skirts, shawls) are not men's (live 2026-12-14: a women's set under the men's filter)."""
     said = [r["gender"] for r in rows if r["gender"] in ("women", "men")]
     for g in ("women", "men"):
-        if len(said) >= BRAND_GENDER_MIN and said.count(g) / len(said) >= BRAND_GENDER_SHARE:
+        if (len(said) >= BRAND_GENDER_MIN and said.count(g) / len(said) >= BRAND_GENDER_SHARE
+                and said.count(g) >= BRAND_GENDER_COVER * len(rows)):
             for r in rows:
                 if not r["gender"]:
                     r["gender"] = g
             return
+
+
+SEASON_NAMES = {"summer": "صيفي", "winter": "شتوي"}
+_SEASON_SAID = {"winter": re.compile(r"winter|\b(aw|fw)\s?\d{2}\b|autumn|fall[- ]winter|شتوي|شتاء|الشتا", re.I),
+                "summer": re.compile(r"summer|\bss\s?\d{2}\b|spring[- ]summer|beach|صيفي|صيف", re.I)}
+_SEASON_STUFF = {"winter": re.compile(r"fleece|wool|knit|puffer|sherpa|velvet|corduroy|thermal|cashmere|mohair|\bfur\b|"
+                                      r"faux fur|quilted|padded|turtle ?neck|long ?sleeve|صوف|فرو|تريكو|قطيفه|قطيفة|"
+                                      r"مبطن|موهير|كم طويل", re.I),
+                 "summer": re.compile(r"linen|sleeveless|\btank|short[- ]?sleeves?|\bcrop|sandals?|\bslides?\b|"
+                                      r"flip[- ]?flops?|kaftan|كتان|حمالات|نص كم|كت\b|صندل|شبشب", re.I)}
+_SEASON_KIND = {"hoodie": "winter", "jacket": "winter", "sweater": "winter", "tracksuit": "winter",
+                "shorts": "summer", "swim": "summer", "tshirt": "summer"}
+
+
+def season_of(about: str, kind: str) -> str:
+    """'winter', 'summer', or '' (worn all year: jeans, shirts, bags...). What the shop says first ("season:winter",
+    "Summer collection"), then the fabric or cut (fleece, linen, sleeveless), then the kind (a hoodie, a swimsuit)."""
+    for rxs in (_SEASON_SAID, _SEASON_STUFF):
+        hit = [s for s, rx in rxs.items() if rx.search(about or "")]
+        if len(hit) == 1:
+            return hit[0]
+    return _SEASON_KIND.get(kind, "")
 
 
 _LETTER_WORDS = [  # longest first
@@ -278,6 +338,22 @@ def clean_name(name: str, domain: str) -> str:
     return n[:60]
 
 
+CARD_IMAGE_WIDTH = 480  # pixels: a card is ~240 wide, twice that for sharp phone screens
+
+
+def small_image(url: str, width: int = CARD_IMAGE_WIDTH) -> str:
+    """The same picture at card size where the shop's image server makes one: Shopify's CDN does, from any
+    ?width=. Brand photos are often 2000-5000 px and 0.5-2 MB, which loaded slowly and left blank cards in the
+    app (live 2026-12-14: 2.1 MB -> 25 KB at 400 px). Other addresses as they are."""
+    if not url.startswith("https://"):
+        return url
+    u = urlparse(url)
+    if u.hostname == "cdn.shopify.com" or u.path.startswith("/cdn/shop/"):
+        q = [x for x in u.query.split("&") if x and not x.startswith(("width=", "height=", "crop="))]
+        return u._replace(query="&".join([*q, f"width={width}"])).geturl()
+    return url
+
+
 def sizes_text(sizes) -> str:
     """|S|M|L|: sizes in shop order, for a LIKE '%|M|%' filter."""
     out = []
@@ -335,7 +411,8 @@ def _shopify_rows(items: list, base: str, domain: str, now: float) -> list[dict]
         old = _price(cheapest.get("compare_at_price"))
         imgs = [i for i in it.get("images") or [] if isinstance(i, dict) and i.get("src")]
         out.append({"url": f"{base}/products/{it['handle']}", "domain": domain, "title": title,
-                    "kind": kind_of(title, str(it.get("product_type") or "")), "gender": gender_of(about),
+                    "kind": (kind := kind_of(title, str(it.get("product_type") or ""))), "gender": gender_of(about),
+                    "season": season_of(about, kind),
                     "price": price, "old_price": old if old and old > price else None,
                     "image": str(imgs[0]["src"])[:1000] if imgs else "",
                     "sizes": sizes_text(size(v) for v in sale), "all_sizes": sizes_text(size(v) for v in variants),
@@ -370,7 +447,8 @@ def _woo_rows(items: list, domain: str, now: float) -> list[dict]:
         title = " ".join(re.sub(r"<[^<>]*>", " ", str(it["name"])).split())[:200]
         imgs = [i for i in it.get("images") or [] if isinstance(i, dict) and i.get("src")]
         out.append({"url": str(it["permalink"])[:1000], "domain": domain, "title": title,
-                    "kind": kind_of(title, cats), "gender": gender_of(f"{title} {cats}"), "price": price,
+                    "kind": (kind := kind_of(title, cats)), "gender": gender_of(f"{title} {cats}"),
+                    "season": season_of(f"{title} {cats}", kind), "price": price,
                     "old_price": old if old and old > price else None,
                     "image": str(imgs[0]["src"])[:1000] if imgs else "", "sizes": "",
                     "all_sizes": sizes_text(sizes), "seen_at": now})
@@ -584,7 +662,8 @@ def ld_row(node: dict, url: str, domain: str, now: float) -> dict | None:
     kind = kind_of(title, _text(node.get("category"))) or kind_of(urlparse(url).path.replace("-", " ")) \
         or kind_of(_text(node.get("description"))[:200])
     return {"url": url[:1000], "domain": domain, "title": title, "kind": kind, "_brand": fold(_text(node.get("brand"))).lower(),
-            "gender": gender, "price": price, "old_price": old if old and old > price else None,
+            "gender": gender, "season": season_of(f"{about} {_text(node.get('description'))[:300]}", kind),
+            "price": price, "old_price": old if old and old > price else None,
             "image": image[:1000] if image.startswith("http") else "",
             "sizes": sizes_text(_variant_size(v, kids) for _, _, v in sale if v),
             "all_sizes": sizes_text(_variant_size(v, kids) for v in variants), "seen_at": now}
@@ -926,7 +1005,7 @@ def search_offers(texts: list[str], request: str, max_price: float | None = None
         if per.get(r["domain"], 0) >= PER_BRAND:
             continue
         per[r["domain"]] = per.get(r["domain"], 0) + 1
-        p = Product(store=names.get(r["domain"]) or r["domain"], title=r["title"], price=r["price"], url=r["url"], image=r["image"] or None,
+        p = Product(store=names.get(r["domain"]) or r["domain"], title=r["title"], price=r["price"], url=r["url"], image=small_image(r["image"]) or None,
                     old_price=r["old_price"], in_stock=True)
         p.trusted, p.trust_score, p.trust_signals = False, 60, ["براند مصري"]
         if r["url"].split("/products/")[0].count("/") == 2 and "/products/" in r["url"]:

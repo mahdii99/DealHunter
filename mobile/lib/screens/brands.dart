@@ -23,7 +23,11 @@ class BrandsScreen extends StatefulWidget {
 class _BrandsScreenState extends State<BrandsScreen> {
   final _text = TextEditingController();
   final _max = TextEditingController();
-  Map<String, String> _f = {'q': '', 'kind': '', 'g': '', 'size': '', 'max': '', 'brand': '', 'sort': 'new', 'look': ''};
+  final _scroll = ScrollController();
+  bool _showTop = false;
+  Map<String, String> _f = {
+    'q': '', 'kind': '', 'g': '', 'season': '', 'size': '', 'max': '', 'brand': '', 'sort': 'new', 'look': ''
+  };
   Map<String, dynamic>? _d;
   final List<Map<String, dynamic>> _products = [];
   int _page = 1;
@@ -36,6 +40,10 @@ class _BrandsScreenState extends State<BrandsScreen> {
   void initState() {
     super.initState();
     openBrandsLook.addListener(_fromChat);
+    _scroll.addListener(() {
+      final show = _scroll.hasClients && _scroll.offset > 900;
+      if (show != _showTop) setState(() => _showTop = show);
+    });
     if (openBrandsLook.value != null) {
       _fromChat();
     } else {
@@ -48,6 +56,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
     openBrandsLook.removeListener(_fromChat);
     _text.dispose();
     _max.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -62,7 +71,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
     _load();
   }
 
-  Future<void> _load({bool more = false}) async {
+  Future<void> _load({bool more = false, bool again = false}) async {
     final page = more ? _page + 1 : 1;
     setState(() {
       _busy = true;
@@ -82,11 +91,17 @@ class _BrandsScreenState extends State<BrandsScreen> {
         _products.addAll(got);
         // what the server understood from the search box ("هودي حريمي XL") shows on the filters
         final applied = (d['filters'] as Map?)?.cast<String, dynamic>() ?? {};
-        for (final k in ['kind', 'g', 'size', 'brand']) {
+        for (final k in ['kind', 'g', 'season', 'size', 'brand']) {
           _f[k] = applied[k]?.toString() ?? _f[k]!;
         }
       });
     } on ApiError catch (e) {
+      // a busy or waking server (429, 5xx, a dropped connection): one quiet try more before saying anything
+      if (!again && mounted && (e.status == 429 || e.status == 0 || e.status >= 500)) {
+        await Future<void>.delayed(const Duration(seconds: 3));
+        if (mounted) return _load(more: more, again: true);
+        return;
+      }
       if (mounted) setState(() => _error = e.friendly);
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -167,10 +182,20 @@ class _BrandsScreenState extends State<BrandsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      // the tabs' own Scaffold already makes room for the keyboard: here too left the list a thin strip under the
+      // search box while typing (mahdy 2026-12-14)
+      resizeToAvoidBottomInset: false,
       appBar: AppBar(title: const Text('البراندات المصرية', style: TextStyle(fontWeight: FontWeight.w800))),
       body: _d == null && _error != null
           ? LoadState(error: _error, onRetry: _load)
           : RefreshIndicator(onRefresh: _load, child: _list()),
+      floatingActionButton: _showTop
+          ? FloatingActionButton.small(
+              tooltip: 'ارجع لفوق',
+              onPressed: () => _scroll.animateTo(0, duration: const Duration(milliseconds: 400), curve: Curves.easeOut),
+              child: const Icon(Icons.arrow_upward),
+            )
+          : null,
     );
   }
 
@@ -182,8 +207,11 @@ class _BrandsScreenState extends State<BrandsScreen> {
     final d = _d;
     final look = _f['look']!.isNotEmpty;
     final insta = _choices('instagram');
-    final filtered = ['kind', 'g', 'size', 'brand', 'max', 'q'].any((k) => _f[k]!.isNotEmpty);
-    return CustomScrollView(slivers: [
+    final filtered = ['kind', 'g', 'season', 'size', 'brand', 'max', 'q'].any((k) => _f[k]!.isNotEmpty);
+    return CustomScrollView(
+        controller: _scroll,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -228,8 +256,12 @@ class _BrandsScreenState extends State<BrandsScreen> {
             ]),
             const SizedBox(height: 8),
             Row(children: [
-              Expanded(child: _pick('size', 'أي مقاس', _choices('sizes'))),
+              Expanded(child: _pick('season', 'صيفي وشتوي', _choices('seasons'))),
               const SizedBox(width: 8),
+              Expanded(child: _pick('size', 'أي مقاس', _choices('sizes'))),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
               Expanded(
                 child: _pick('brand', 'كل البراندات', [
                   for (final b in _choices('brands')) {'v': b['v'], 'name': '${b['name']} (${arNum(asNum(b['n']) ?? 0)})'}
@@ -292,7 +324,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
           padding: const EdgeInsets.all(12),
           sliver: SliverGrid(
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 240, mainAxisExtent: 360, crossAxisSpacing: 10, mainAxisSpacing: 10),
+                maxCrossAxisExtent: 240, mainAxisExtent: 395, crossAxisSpacing: 10, mainAxisSpacing: 10),
             delegate: SliverChildBuilderDelegate((_, i) => _BrandCard(_products[i]), childCount: _products.length),
           ),
         ),
@@ -398,14 +430,25 @@ class _BrandCard extends StatelessWidget {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Container(
             color: Colors.white,
-            height: 160,
+            height: 170,
             alignment: Alignment.center,
-            child: StoreImage(p['image']?.toString(), size: 160),
+            child: StoreImage(p['image']?.toString(), size: 170, direct: true),
           ),
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(10),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                // the brand's name first, under the picture, where the eye looks (mahdy 2026-12-14)
+                if ((p['brand'] ?? '').toString().isNotEmpty)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 4),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(color: cs.secondaryContainer, borderRadius: BorderRadius.circular(20)),
+                    child: Text(p['brand'].toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: cs.onSecondaryContainer)),
+                  ),
                 Text(p['title']?.toString() ?? '',
                     maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
                 const SizedBox(height: 4),
@@ -432,10 +475,6 @@ class _BrandCard extends StatelessWidget {
                 const Spacer(),
                 Text('السعر والمقاسات من موقع البراند ${ago(DateTime.now().millisecondsSinceEpoch / 1000 - (asNum(p['hours']) ?? 1) * 3600)}',
                     maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
-                Text(p['brand']?.toString() ?? '',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant)),
               ]),
             ),
           ),
