@@ -280,3 +280,11 @@ def test_a_furniture_set_is_not_a_clothes_set():
     assert brands.asked_kind("bedroom furniture set") == "" == brands.asked_kind("طقم حلل")
     assert brands.asked_kind("طقم حريمي صيفي") == "set" == brands.asked_kind("co-ord set")
     assert brands.search_offers(["bedroom furniture set"], "غرفة نوم مودرن") == []
+
+
+def test_with_no_model_a_place_name_no_title_has_does_not_hide_every_offer():
+    from app.models import Product
+    pool = [Product("Damson", f"انتريه مودرن {n}", 40000 + i, f"https://d.com/p/{i}") for i, n in enumerate(["كوبرا", "ايفا", "نوفا"])] \
+        + [Product("Damson", "سفرة كلاسيك", 30000, "https://d.com/p/9")]
+    got = agent._fallback_pick(pool, ["انتريه مودرن دمياط الزقازيق"])
+    assert [p.title for p in got] == ["انتريه مودرن كوبرا", "انتريه مودرن ايفا", "انتريه مودرن نوفا"]

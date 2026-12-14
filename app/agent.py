@@ -6107,7 +6107,7 @@ async def _index_first(found: list[Product], options: str, raw: str, plan: dict,
     return shown
 
 
-def _fallback_pick(pool: list[Product], queries: list[str], keep: float = 0.6) -> list[Product]:
+def _fallback_pick(pool: list[Product], queries: list[str], keep: float = 0.6, only_said: bool = False) -> list[Product]:
     """No model could judge: keep the candidates whose title has the distinctive words of one of the searches.
     A word every candidate shares ('55', 'inch', 'tv') says little; a rarer one ('samsung') decides, so other
     brands or grades drop out without any product-specific rule. Cheapest first."""
@@ -6120,12 +6120,23 @@ def _fallback_pick(pool: list[Product], queries: list[str], keep: float = 0.6) -
     best = [0.0] * n
     for q in queries:
         words = {w for w in re.findall(r"\w+", q.lower()) if w not in _SEARCH_NOISE and (len(w) > 1 or w.isdigit())}
+        if only_said:
+            said = {w for w in words if any(w in t for t in titles)}
+            if len(said) < 2 or any(re.search(r"\d", w) for w in words - said):
+                continue  # (a model or size no title has, "a56": never another model in its place)
+            words = said
         total = sum(max(weight(w), 0.05) for w in words)
         if not total:
             continue
         for i, t in enumerate(titles):
             best[i] = max(best[i], sum(max(weight(w), 0.05) for w in words if w in t) / total)
-    return sorted((p for p, s in zip(pool, best) if s >= keep), key=_paid)
+    got = sorted((p for p, s in zip(pool, best) if s >= keep), key=_paid)
+    if not got and not only_said:
+        # none kept: a word no candidate has at all (a city, "showroom") tells none of them apart and only made every
+        # score too low (live 2026-12-14: "انتريه مودرن دمياط", models busy, 0 of 15 living-room sets shown). Those
+        # words left out; the brand and size the shopper wrote are still required after this (_matches_request)
+        return _fallback_pick(pool, queries, keep, only_said=True)
+    return got
 
 
 OUTLIER_RATIO = 0.6  # a match under 60% of the typical (median) price of the other matches looks wrong
