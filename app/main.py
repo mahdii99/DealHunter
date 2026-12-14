@@ -2936,9 +2936,22 @@ async def deals_api():
         raise HTTPException(503, DEALS_NOT_READY, headers={"Retry-After": "15"})
     _deals_later(got)
     # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
-    # (deals.proven) and the section's Arabic name come with each deal
-    return {**got, "deals": [{**d, "proven": deals.proven(d), "sure": deals.sure(d), "category_name": deals.category_name(d.get("category") or ""),
-                              "store_name": _store_name(d)} for d in got.get("deals") or []]}
+    # (deals.proven) and the section's Arabic name come with each deal. Same order and numbers as the page: the real
+    # deals (💯) first, with the price we saw ourselves as "before" (never the store's crossed-out number)
+    return {**got, "deals": await asyncio.to_thread(_deals_for_app, got.get("deals") or [])}
+
+
+def _deals_for_app(rows: list[dict]) -> list[dict]:
+    now = time.time()
+    return [_deal_for_app(d, now) for d in deals.sure_first(rows)]
+
+
+def _deal_for_app(d: dict, now: float) -> dict:
+    held = deals.sure(d, now)
+    if held:
+        d = {**d, "was": held["was"], "pct": held["pct"], "was_from": "seen"}
+    return {**d, "proven": bool(held) or deals.proven(d), "sure": held,
+            "category_name": deals.category_name(d.get("category") or ""), "store_name": _store_name(d)}
 
 
 def _store_name(d: dict) -> str:
@@ -3471,7 +3484,9 @@ def _dropped_today(d: dict, now: float | None = None) -> bool:
     return bool(changed) and now - changed[-1][0] <= 26 * 3600 and changed[-1][1] > d["price"] + 1
 
 
-MIN_SURE_SHOWN = 4  # real deals the page opens on (fewer: it opens on the measured tab, the real ones still first)
+MIN_SURE_SHOWN = 4  # this many real deals (💯) open the page on the confirmed tab, even with few other measured ones
+SURE_TAB = "💯 خصم مؤكد"  # every discount we measured ourselves, the real ones first (same name in the phone app)
+STORE_TAB = "🏷️ خصومات المتاجر"  # the stores' own claims (same name in the phone app)
 MIN_PROVEN_SHOWN = 12  # fewer deals we measured ourselves than this: the page opens on all of them (one or two cards
                        # alone look like a broken page to a shopper)
 
@@ -3558,15 +3573,15 @@ def _deals_html(got: dict, site: str) -> str:
         # what kind of discount: the ones we measured ourselves first (the page's promise), the stores' own claims
         # on their own tab (reviewer 2026-12-06: 97% of the cards were the stores' numbers, shown like ours)
         n_ok = len(cards) - n_store
-        kdef = ("sure" if n_sure >= MIN_SURE_SHOWN else "ok" if n_ok >= MIN_PROVEN_SHOWN and n_store else "all")
+        # one tab for every discount we measured ourselves, the real ones (💯) first in it (mahdy 2026-12-14: the
+        # "real deals" and "measured" tabs were two names for the same promise); the stores' own claims on their tab
+        kdef = "ok" if n_store and (n_ok >= MIN_PROVEN_SHOWN or n_sure >= MIN_SURE_SHOWN) else "all"
         kinds = ('<div class="chips kinds" data-f="kind" role="group" aria-label="نوع الخصم">'
-                 + (f'<button type="button" data-v="sure" aria-pressed="{str(kdef == "sure").lower()}">💯 عروض حقيقية '
-                    f'<span>({n_sure})</span></button>' if n_sure else "") +
-                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">✅ نزول قسناه بنفسنا '
+                 f'<button type="button" data-v="ok" aria-pressed="{str(kdef == "ok").lower()}">{SURE_TAB} '
                  f'<span>({n_ok})</span></button>'
-                 f'<button type="button" data-v="store" aria-pressed="false">🏷️ خصومات المتاجر <span>({n_store})</span></button>'
+                 f'<button type="button" data-v="store" aria-pressed="false">{STORE_TAB} <span>({n_store})</span></button>'
                  f'<button type="button" data-v="all" aria-pressed="{str(kdef == "all").lower()}">الكل</button></div>'
-                 if (n_ok and n_store) or n_sure else "")
+                 if n_ok and n_store else "")
         tools = (f'<div class="tools" id="dealsUI" data-kdef="{kdef}"><label class="search"><span aria-hidden="true">🔍</span>'
                  '<input type="search" id="q" placeholder="دوّر في العروض: سامسونج، غسالة، برفان…" '
                  'aria-label="دوّر في العروض" autocomplete="off" enterkeyhint="search"></label>' + kinds +
@@ -3769,7 +3784,7 @@ var bare=w.replace(/^(وال|بال|لل|ال|و)/,'');return bare.length>1&&bar
 function ok(c,skip){var d=c.dataset;
 if(st.store&&d.store!==st.store)return false;if(st.cat&&d.cat!==st.cat)return false;
 if(skip!=='brand'&&st.brand&&d.brand!==st.brand)return false;if(st.fresh&&!d.new)return false;
-if(skip!=='kind'&&st.kind!=='all'&&(st.kind==='sure'?!d.sure:d.k!==st.kind))return false;
+if(skip!=='kind'&&st.kind!=='all'&&d.k!==st.kind)return false;
 return words().every(function(w){return hasWord(c,w);});}
 function brands(){
 var n={},names={};cards.forEach(function(c){if(!ok(c,'brand'))return;var k=c.dataset.brand;if(!k)return;n[k]=(n[k]||0)+1;names[k]=c.dataset.bn;});
@@ -3787,7 +3802,7 @@ var k=0;cards.slice().sort(by).forEach(function(c){grid.appendChild(c);if(!c.hid
 more.hidden=shown<=limit;more.textContent='اعرض '+Math.min(PAGE,shown-limit).toLocaleString('ar-EG')+' كمان (باقي '+(shown-limit).toLocaleString('ar-EG')+')';
 sub.innerHTML=st.cat?brands():'';
 var any=Object.keys(st).some(function(k){return k==='kind'?st.kind!==kdef:st[k];});
-if(kr){var kn={ok:0,store:0,sure:0};cards.forEach(function(c){if(ok(c,'kind')){kn[c.dataset.k]++;if(c.dataset.sure)kn.sure++;}});
+if(kr){var kn={ok:0,store:0};cards.forEach(function(c){if(ok(c,'kind'))kn[c.dataset.k]++;});
 kr.querySelectorAll('button span').forEach(function(x){var v=x.parentNode.dataset.v;x.textContent='('+kn[v].toLocaleString('ar-EG')+')';});}
 countEl.textContent=shown.toLocaleString('ar-EG')+' عرض';
 resets.forEach(function(r){r.hidden=!any;});nb.setAttribute('aria-pressed',st.fresh?'true':'false');none.hidden=shown>0;grid.hidden=shown===0;
@@ -3801,7 +3816,7 @@ var t;qi.addEventListener('input',function(){clearTimeout(t);t=setTimeout(functi
 resets.forEach(function(r){r.addEventListener('click',function(){Object.keys(st).forEach(function(k){st[k]='';});st.kind=kdef;qi.value=sortI.value=storeI.value='';render();});});
 try{var u=new URLSearchParams(location.search);Object.keys(st).forEach(function(k){if(u.get(k))st[k]=u.get(k).slice(0,80);});
 if(u.get('q')&&!u.get('kind'))st.kind='all';}catch(e){}
-if(['sure','ok','store','all'].indexOf(st.kind)<0)st.kind=kdef;
+if(st.kind==='sure')st.kind='ok';if(['ok','store','all'].indexOf(st.kind)<0)st.kind=kdef;
 qi.value=st.q;sortI.value=st.sort;storeI.value=st.store;render();
 var dlg=document.getElementById('hs'),hb=document.getElementById('hsb');
 function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م';}
