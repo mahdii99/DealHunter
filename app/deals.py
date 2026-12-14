@@ -328,6 +328,31 @@ def _saved() -> dict:
 
 def _save(payload: dict) -> None:
     db.save_search(db.cache_key(KEY, market.current().code), market.current().code, payload)
+    if kept := KEPT.get(market.current().code):
+        kept["stale"] = True  # the next visitor reads the new list (the old one stays only if the database is busy)
+
+
+# The shown list as last read from the database, per market: {"got": current(), "at": time read, "stale": a newer list
+# was saved since}. The database is one connection behind a lock that a heavy job can hold for a minute and more:
+# /deals waited up to 90 s on it, then showed "no deals" (mahdy 2026-12-14). Visitors get this copy instead of waiting.
+KEPT: dict[str, dict] = {}
+
+
+def remember(got: dict) -> dict:
+    """Keeps a list just read from the database (current()) for the next visitors."""
+    KEPT[market.current().code] = {"got": got, "at": time.time(), "stale": False}
+    return got
+
+
+def kept() -> dict | None:
+    """The kept copy of the shown list ({"got", "at", "stale"}), or None before the first read."""
+    return KEPT.get(market.current().code)
+
+
+def still_shown(got: dict, now: float | None = None) -> dict:
+    """A kept list as it may be shown now: a deal whose check got older than SHOW_HOURS meanwhile is left out."""
+    now = now or time.time()
+    return {**got, "deals": [d for d in got.get("deals") or [] if _fresh(d, now)]}
 
 
 def _fresh(d: dict, now: float) -> bool:
