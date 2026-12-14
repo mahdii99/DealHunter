@@ -635,6 +635,8 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
         plan["need_based"] = True  # a set of kinds: the shopper's choice across them, never one item
     if plan.get("action") in ("search", "recommend"):
         need_queries(plan)
+        if not current:  # (a follow-up's words are in the request with the old ones: the planner merges them)
+            own_words_query(plan, last)
     reply = plan.get("reply") if isinstance(plan.get("reply"), str) else ""
     reply = reply.strip() or str(plan.get("question") or plan.get("answer") or "").strip()  # older field names
     if plan.get("action") != "answer":  # (an answer naming unchecked prices becomes a search, in main)
@@ -749,6 +751,41 @@ def need_queries(plan: dict) -> None:
     names = [n for n in names if n and n.lower() not in {q.lower() for q in queries}]
     if plan.get("need_based") is True and not set_kinds(plan) and len(queries) == 1 and len(names) >= 2:
         plan["web_queries"] = queries + names[:MAX_WEB_QUERIES - 1]
+
+
+OWN_WORDS_MAX = 3  # a product named in a few words is searched as written; a longer message describes a need
+
+
+def own_words_query(plan: dict, said: str) -> None:
+    """The shopper's own words are searched as they wrote them when no web query has them: a small planner turned
+    "ميكب بيز" (a makeup base / primer, in shop slang) into "مستحضرات تجميل مكياج مصر" and the answer was powders and
+    palettes (live 2026-12-14). The shop slang they use is how the stores that sell it name it."""
+    from .query import STOPWORDS, _FOLLOW_WORDS
+    queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]
+    if not queries or set_kinds(plan):
+        return
+    text = _fold(without_budget(said))
+    skip = STOPWORDS | FILLER | _FOLLOW_WORDS | {"عايز", "عاوز", "محتاج", "عايزه", "عاوزه", "محتاجه", "ابغى", "اريد",
+                                                 "بتاع", "بتاعت", "بتاعه", "بتوع", "تكون", "يكون"}
+    words = [w for w in re.findall(r"[^\W\d_]{3,}", text)
+             if w not in skip and w.removeprefix("ال") not in skip and re.search(r"[\u0621-\u064a]", w)]
+    have = _fold(" ".join(queries))
+    def key(w: str) -> str:  # spelling variants alike ("تلاجه"/"ثلاجة", "برفانات"/"برفان")
+        return w.removeprefix("ال").translate(str.maketrans("ثذظ", "تدض"))[:4]
+    keys = {key(w) for w in re.findall(r"[\u0621-\u064a]{3,}", have)}
+    sounds = {ar_skeleton(w) for w in re.findall(r"[\u0621-\u064a]{3,}", have)}
+
+    def covered(w: str) -> bool:  # the word, its spelling variant or its Latin name ("نايكي"/"Nike")
+        return (w in have or _stem(w) in have or key(w) in keys or ar_skeleton(w) in sounds
+                or any(heard_name(q, w) for q in queries))
+    if plan.get("need_based") is True or len(words) > OWN_WORDS_MAX:
+        return  # a described need ("حاجة أنضف بيها السجاد"): the planner's product name is the search, not the story
+    if words and not all(covered(w) for w in words):
+        own = re.sub(r"\s+", " ", without_budget(said)).strip()[:120]
+        if own and _fold(own) not in {_fold(q) for q in queries}:
+            plan["web_queries"] = [own] + queries[:MAX_WEB_QUERIES - 1]
+            log.info("agent: the shopper's own words %r searched too (no web query had %s)", own,
+                     [w for w in words if not covered(w)])
 
 
 MAX_KINDS = 4  # kinds of a set searched (one web query each: 2 searches per kind)

@@ -209,3 +209,24 @@ def test_a_judge_that_kept_too_few_gets_one_second_look(monkeypatch):
     calls.clear()
     asyncio.run(agent._judge([copy] + real, plan, "كوتشي نايكي مقاس 43", None, None, [], [], "", info={}))
     assert len(calls) == 1  # (only the main round looks twice)
+
+
+def test_the_shoppers_own_words_are_searched_when_no_query_has_them():
+    """Live 2026-12-14: "ميكب بيز" (a makeup base) planned as "مستحضرات تجميل مكياج مصر": powders and palettes."""
+    plan = {"web_queries": ["مستحضرات تجميل مكياج مصر", "makeup products Egypt"]}
+    agent.own_words_query(plan, "ميكب بيز")
+    assert plan["web_queries"] == ["ميكب بيز", "مستحضرات تجميل مكياج مصر", "makeup products Egypt"]
+    for said, queries in [("عايز تلاجه توشيبا 16 قدم", ["سعر ثلاجة توشيبا 16 قدم", "Toshiba refrigerator 16 ft"]),
+                          ("كوتشي نايكي مقاس 43", ["كوتشي نايك رجالي مقاس 43", "Nike sneakers"]),
+                          ("عايز برفانات بتاعت لطافه بس تكون اصليه", ["برفان لطافة أصلي", "Lattafa perfume original"])]:
+        plan = {"web_queries": list(queries)}
+        agent.own_words_query(plan, said)
+        assert plan["web_queries"] == queries, said  # spelling variants and Latin names count as there
+
+
+def test_a_described_need_is_not_searched_word_for_word():
+    for said, plan in [("حاجة أنضف بيها السجاد من غير ما أوطي", {"web_queries": ["مكنسة عمودية لاسلكية"], "need_based": True}),
+                       ("هدية لمراتي بتحب الميكب والبرفانات", {"web_queries": ["بوكس هدايا مكياج وعطور"]})]:
+        queries = list(plan["web_queries"])
+        agent.own_words_query(plan, said)
+        assert plan["web_queries"] == queries, said
