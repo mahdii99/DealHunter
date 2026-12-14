@@ -65,3 +65,44 @@ def test_every_llm_judge_call_becomes_lessons(monkeypatch):
         ("Case for Samsung Galaxy A56", 0), ("Samsung Galaxy A56 5G 256GB", 1)]
     assert json.loads(rows[0]["context"])["raw"] == "سامسونج A56"
     assert agent.judge_shadow() == []  # no weights yet: nothing judged beside it
+
+
+TREES = {"_base": 0.0, "_rate": 1.0, "_trees": [[["accessory", 0.5, 1, 2], [3.0], [-9.0]]], "_no_cut": 0.01}
+
+
+def test_boosted_trees_score_and_cut():
+    case = judgemodel.facts(_cand("Silicone Case Cover for Samsung Galaxy A56", 450), CTX)
+    phone = judgemodel.facts(_cand("Samsung Galaxy A56 5G 256GB Black", 25999), CTX)
+    assert judgemodel.score(case, TREES) < 0.001 < 0.95 < judgemodel.score(phone, TREES)
+    judgemodel._weights = TREES
+    assert judgemodel.cut_no(case) and not judgemodel.cut_no(phone)
+    judgemodel._weights = {**TREES, "_no_cut": None}  # training found no safe cut: nothing is left out
+    assert not judgemodel.cut_no(case)
+
+
+def _judged(monkeypatch, picks):
+    sent = []
+
+    async def fake_ask(prompt, step="other", **kw):
+        sent.append([x for x in prompt.splitlines() if x[:1].isdigit() and ". [" in x])
+        return {"matches": [], "summary": "s"}
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    agent.new_search()
+    asyncio.run(agent._judge(picks, {"action": "search", "request": "Samsung Galaxy A56 256GB"}, "سامسونج A56",
+                             None, None, ["SM-A566"], []))
+    return sent
+
+
+def test_the_llm_judge_reads_a_shorter_list_when_the_small_judge_is_sure(monkeypatch):
+    monkeypatch.setattr(judgemodel, "_weights", TREES)
+    phones = [Product(f"S{i}", f"Samsung Galaxy A56 5G 256GB color {i}", 25999 + i, f"https://s{i}.eg/p/a56")
+              for i in range(4)]
+    cases = [Product(f"C{i}", f"Silicone Case Cover for Samsung Galaxy A56 #{i}", 450, f"https://c{i}.eg/p/case")
+             for i in range(3)]
+    sent = _judged(monkeypatch, phones + cases)
+    assert len(sent) == 1 and len(sent[0]) == 4 and not any("Case" in x for x in sent[0])
+    assert agent.judge_shadow()[0]["cut"] == 3
+    # too few would be left: the LLM judge sees them all (it also picks alternatives when nothing fits)
+    sent = _judged(monkeypatch, phones[:2] + cases)
+    assert len(sent[0]) == 5

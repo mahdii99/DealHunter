@@ -1548,6 +1548,29 @@ def judge_shadow() -> list[dict]:
     return list(_JUDGE_SHADOW.get() or [])
 
 
+SMALL_CUT_LEAVES = 4  # the small judge leaves candidates out of the LLM judge's list only when this many stay in it
+
+
+def _small_judge_cut(fresh: list[Product], plan: dict, raw: str, codes: list[str]) -> list[Product]:
+    """The candidates the small learned judge (app/judgemodel.py) is sure don't fit: they aren't sent to the LLM judge,
+    which then reads a shorter list (fewer tokens). Only below its trained cut, where on requests it never saw it
+    almost never dropped an offer the LLM kept; never when that would leave the LLM fewer than SMALL_CUT_LEAVES to
+    judge (it also picks close alternatives when nothing fits). The live check shows how many were left out."""
+    try:
+        cands = [judgemodel.cand_of(p, _slug(p.url), _paid(p)) for p in fresh]
+        ctx = judgemodel.context(raw, plan, codes, [c["price"] for c in cands])
+        cut = [p for p, c in zip(fresh, cands) if judgemodel.cut_no(judgemodel.facts(c, ctx))]
+    except Exception as e:  # (the small judge never breaks a search)
+        log.info("agent: small judge: %s: %s", type(e).__name__, e)
+        return []
+    if not cut or len(fresh) - len(cut) < SMALL_CUT_LEAVES:
+        return []
+    log.info("agent: the small judge left out %d of %d candidates", len(cut), len(fresh))
+    if (rows := _JUDGE_SHADOW.get()) is not None and len(rows) < 6:
+        rows.append({"n": len(fresh), "cut": len(cut), "agree": 0, "sure": 0, "sure_agree": 0, "sure_no_but_fit": 0})
+    return cut
+
+
 def _judge_lesson(fresh: list[Product], fits: dict, plan: dict, raw: str, codes: list[str], model: str) -> dict | None:
     """The LLM judge's verdicts on these candidates: saved as lessons for the small judge, which judges beside it."""
     cands = [judgemodel.cand_of(p, _slug(p.url), _paid(p)) for p in fresh]
@@ -3980,6 +4003,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     if len(fresh) < len(pool):
         log.info("agent: %d of %d candidates judged before for this request (%d kept)", len(pool) - len(fresh),
                  len(pool), len(picks))
+    if fresh and not plan.get("_second_look") and (cut := await asyncio.to_thread(_small_judge_cut, fresh, plan, raw, codes)):
+        fresh = [p for p in fresh if not any(p is q for q in cut)]
+        _note_refused(cut)
     if fresh:
         items = "\n".join(
             f"{i}. [{p.store}] trust {p.trust_score if p.trust_score is not None else '?'}"
