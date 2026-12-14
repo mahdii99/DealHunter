@@ -3823,6 +3823,29 @@ def _known_verdict(v: dict | None, p: Product) -> dict | None:
     return v if abs(_paid(p) - v["price"]) <= VERDICT_PRICE_MOVE * v["price"] else None
 
 
+SECOND_LOOK_MIN = 3   # offers from known stores the judge left out, for a second look when it kept too few
+SECOND_LOOK_MAX = 25
+SECOND_LOOK_NOTE = ("A first look at these candidates kept almost nothing, which leaves the shopper with no real "
+                    "choice. Look again, one by one: keep every candidate that is the kind of product and brand asked "
+                    "for and doesn't SHOW it misses a requirement (a title that leaves a detail unsaid fits, with "
+                    "\"sure\": false). Still drop wrong products, other brands and other variants.\n")
+
+
+def _without_options(raw: str, picked: list[str]) -> str:
+    """The request as the judge reads it: the size the shopper picks on the page is on its own line, not in the
+    request too (live 2026-12-14: with "مقاس 43" in the request a small judge kept only the copy shop's titles ending
+    in "— 43" and none of Jumia's Nike sneakers, whose titles never name a size)."""
+    out = raw or ""
+    for o in picked:
+        nums = re.findall(r"\d+(?:[.,]\d+)?", o.translate(_AR_DIGITS))
+        for n in nums:
+            out = re.sub(rf"(?:(?:مقاس|سعة|سعه|size)\s*)?(?<![\d.]){re.escape(n)}(?![\d.])(?:\s*([^\W\d_]+))?",
+                         lambda m: " " if not m.group(1) or wanted_sizes(english_words(f"5 {m.group(1)}"))
+                         else f" {m.group(1)}", out.translate(_AR_DIGITS), flags=re.I)
+    out = re.sub(r"\s+", " ", out).strip()
+    return f"{out} (option: {'، '.join(picked)})" if out != (raw or "").strip() else out
+
+
 def _page_checked(plan: dict) -> tuple[list, list[str]]:
     """The requirements for the judge, and the options checked on each offer's own page (a shoe or clothes size, a
     storage...). A requirement that only restates such an option goes: a judge reading "size 43" dropped every Nike
@@ -3843,7 +3866,7 @@ def _page_checked(plan: dict) -> tuple[list, list[str]]:
 
 async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, codes: list[str],
                  web_queries: list[str], vkey: str = "", known: list[Product] | None = None,
-                 info: dict | None = None, budget: float | None = None
+                 info: dict | None = None, budget: float | None = None, second_look: bool = False
                  ) -> tuple[list[Product], list[Product], str, float | None, list[str]]:
     """Budget, stock and trust filters, then the LLM judge picks the offers that fit.
     `vkey` (verdict_key): candidates judged before for this request keep that verdict and aren't sent again; when
@@ -3894,17 +3917,18 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             + (f" | link: {_slug(p.url)[:90]}" if _slug(p.url) else "")
             for i, p in enumerate(fresh))
         before = [q for q in (known or []) + picks]
-        known_text = ("Offers for this request already checked on their store pages (for comparison and your "
-                      "summary; they are NOT candidates, never return them):\n"
-                      + "\n".join(f"- [{q.store}] {_paid(q):g} | {q.title[:100]}" for q in before[:12]) + "\n"
-                      ) if before else ""
+        second = (SECOND_LOOK_NOTE if plan.get("_second_look") else "")
+        known_text = second + (("Offers for this request already checked on their store pages (for comparison and "
+                                "your summary; they are NOT candidates, never return them):\n"
+                                + "\n".join(f"- [{q.store}] {_paid(q):g} | {q.title[:100]}" for q in before[:12])
+                                + "\n") if before else "")
         log.info("agent: judging %d candidates", len(fresh))
         _progress(f"بقارن {len(fresh)} عرض من {len({p.store for p in fresh})} متجر وبشيل اللي مش مطابق...")
         tj = time.monotonic()
         try:
             reqs, picked = _page_checked(plan)
             prompt = JUDGE_PROMPT.format(
-                raw=raw, req=json.dumps(reqs, ensure_ascii=False),
+                raw=_without_options(raw, picked), req=json.dumps(reqs, ensure_ascii=False),
                 options=(f"Options the shopper picks on the product page ({json.dumps(picked, ensure_ascii=False)}): "
                          "each offer's own page is checked for them after you, so a title that doesn't show them "
                          "still fits (most store titles never name a size); drop only a title that names ANOTHER "
@@ -4008,6 +4032,22 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             log.warning("agent: judge failed: %s", e.details or e)
             summary = ("الموديلات المجانية مشغولة دلوقتي فمقدرتش أراجع النتايج بدقة، فدي مرتبة بالسعر بس "
                        "واتأكد من الموديل في كل واحدة. جرب تاني كمان دقيقة لنتيجة أدق.")
+    if (second_look and fresh and not plan.get("_second_look") and info is not None and not info.get("failed")
+            and len([p for p in picks if not p.alternative]) + len(known or []) < MIN_RESULTS):
+        # a judge that kept too few of many offers from known stores: one more look at the ones it left out (live
+        # 2026-12-14: a small model kept 2 copy-shop cards of 50 and none of 15 Nike sneakers on Jumia). Thin answers
+        # are the worst a shopper can get; this costs one model call, only then
+        rest = [p for p in fresh if not any(p is q for q in picks) and (p.trusted or (p.trust_score or 0) >= 60)]
+        if len(rest) >= SECOND_LOOK_MIN:
+            try:
+                _, more, _, _, _ = await _judge(rest[:SECOND_LOOK_MAX], {**plan, "_second_look": True}, raw, minp,
+                                                maxp, codes, web_queries, vkey, known=(known or []) + picks, info={},
+                                                budget=budget)
+                more = [p for p in more if not p.alternative]
+                log.info("agent: a second look at %d offers the judge left out kept %d", len(rest), len(more))
+                picks += more
+            except llm.LLMError as e:
+                log.info("agent: second look failed: %s", e)
     if not picks and not known and pool:
         # the judge (now or a verdict kept from an earlier search of the same request) kept nothing, while offers
         # say the very product asked for: its brand, its name and its size (live 2026-12-02: "برفان ديور سوفاج 100
@@ -4287,7 +4327,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     review: dict = {}  # review["failed"]: no model could judge these offers now
     try:
         pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
-                                                                 vkey, known=pre["picks"] if pre else None, info=review)
+                                                                 vkey, known=pre["picks"] if pre else None, info=review,
+                                                                 second_look=True)
         early = await first if first and pre else None
         _funnel("offers", [p.url for p in (_dedupe(list(pre["pool"]) + products) if pre else products)])
         _funnel("fit", [p.url for p in picks + ((early["shown"] + early["later"]) if early else [])])
@@ -5856,8 +5897,8 @@ def shopper_named(option: str, said: str) -> bool:
     """A size/color option the planner read is something the shopper wrote ("لون أسود" when they said "اسود"), not
     one it made up: live 2026-11-26 an AC search showed "check white, model AY-A12ZSE, ..." on every offer, words the
     shopper never wrote. A word of the option (not "لون"/"مقاس"...) or its number must be in their messages."""
-    have = _fold(said)
-    words = [_fold(w) for w in re.split(r"[\s،,/]+", option or "") if w]
+    have = _fold(said).translate(_AR_DIGITS)  # (written "مقاس ٤٣": live 2026-12-14 the size was never checked)
+    words = [_fold(w).translate(_AR_DIGITS) for w in re.split(r"[\s،,/]+", option or "") if w]
     words = [w[2:] if w.startswith("ال") and len(w) > 4 else w for w in words if w not in _OPTION_WORDS]
     for w in words:
         if re.fullmatch(r"\d+(?:\.\d+)?", w):
