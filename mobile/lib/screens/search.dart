@@ -127,7 +127,7 @@ class ChatController extends ChangeNotifier {
     final top = [
       for (var i = 0; i < res.length; i++) '${i + 1}) ${res[i]['title']} - ${res[i]['price']} EGP (${res[i]['store']})'
     ].join('; ');
-    return [d['understood'], d['summary'], if (top.isNotEmpty) 'Shown: $top']
+    return [d['understood'], d['summary'], if (top.isNotEmpty) 'Shown: $top', d['ask_after']]
         .where((x) => x != null && x.toString().isNotEmpty)
         .join(' ');
   }
@@ -225,9 +225,13 @@ class ChatController extends ChangeNotifier {
 
   void _answer(Turn turn, Map<String, dynamic> d, bool again) {
     // what the agent said it understood, as the shopper read it while it searched, stays on the answer
-    if ((d['action'] ?? 'search') == 'search' && turn.reply.isNotEmpty) d = {...d, 'understood': turn.reply};
+    // (not when its question waits under the offers: the line on top says what was found)
+    if ((d['action'] ?? 'search') == 'search' && turn.reply.isNotEmpty && (d['ask_after'] ?? '').toString().isEmpty) {
+      d = {...d, 'understood': turn.reply};
+    }
     turn.d = d;
-    if ((d['action'] ?? 'search') == 'search') {
+    if ((d['action'] ?? 'search') == 'search' || (d['action'] == 'ask' && d['new_request'] == true)) {
+      // (a question about a new request: the answer to it is read against that request)
       currentRequest = (d['request'] ?? currentRequest).toString();
     }
     final msg = {'role': 'assistant', 'text': _cut(said(d), 1500)};
@@ -693,6 +697,8 @@ class _SearchScreenState extends State<SearchScreen> {
           ),
         ),
       if (!t.moreBusy && t.moreStatus.isNotEmpty) _hint(t.moreStatus, warn: true),
+      if (!pending && (d['ask_after'] ?? '').toString().isNotEmpty)
+        _box(Theme.of(context).colorScheme.surfaceContainerHigh, Text(d['ask_after'].toString())),
       if (!pending) _chips(_strings(d['suggestions'])),
     ];
   }

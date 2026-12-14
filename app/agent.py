@@ -41,7 +41,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
-                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS)
+                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify
@@ -671,6 +671,36 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     return plan
 
 
+def keep_followup_words(plan: dict, newest: str, current: str) -> None:
+    """A size or amount the shopper just added to the request on screen ("18 قدم" after "عايز تلاجه") is in the
+    request and the searches, whatever the planner wrote: a busy small model copied the old request and the saved
+    answer for "تلاجه" came back unchanged (live 2026-12-14). Any product, any unit: only the shopper's own words."""
+    if not current or plan.get("new_request") or plan.get("action") not in ("search", "recommend"):
+        return
+    request = str(plan.get("request") or "")
+    have = set(re.findall(r"\d+(?:[.,]\d+)?", _fold(request).translate(_AR_DIGITS)))
+    missing = [a for a in amounts_in(newest)
+               if not set(re.findall(r"\d+(?:[.,]\d+)?", _fold(a).translate(_AR_DIGITS))) <= have]
+    if not missing:
+        return
+    add = " ".join(missing)
+    log.info("agent: the planner left out %r the shopper just wrote: added to the request and the searches", add)
+    plan["request"] = f"{request or current} {add}".strip()
+    eng = " ".join(english_words(a) or a for a in missing)  # (the store searches are in English: "18 ft")
+    for k, words in (("web_queries", add), ("queries", eng)):
+        if isinstance(plan.get(k), list) and plan[k]:
+            plan[k] = [q if not isinstance(q, str) or words in q else f"{q} {words}" for q in plan[k]]
+    reqs = [r for r in plan.get("requirements") or [] if isinstance(r, str)]
+    plan["requirements"] = reqs + [a for a in missing if a not in reqs]
+    product = plan.get("product")
+    if isinstance(product, dict) and not product.get("size") and len(missing) == 1:
+        product["size"] = missing[0]
+    plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", [])
+
+
+_AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩٬٫", "0123456789,.")
+
+
 ANSWERED_NOTE = ("\nYou already asked the shopper a question and the newest message answers it. Do NOT ask anything "
                  "more: choose \"search\" or \"recommend\" now with what you know, and fill every search field.\n")
 
@@ -871,10 +901,14 @@ while such offers exist.
 The kind of product: when the shopper named one (a moisturizer, an air cooler), a candidate of ANOTHER kind that only
 serves a similar need (a sunscreen, a plain fan) is not it: drop it, or when few candidates are the kind asked, keep
 it with "other_kind": true and a note naming its kind. When the shopper described a need that different kinds of
-product meet, keep the matches of one kind together in your order (best kind first), never mixed. Real discounts are a plus. Reply JSON:
+product meet, keep the matches of one kind together in your order (best kind first), never mixed.
+A sample, decant ("تقسيمة"), travel or mini size, tester, refill or a few-ml/g portion of a product normally sold in
+a full size is not what a shopper asking for that product means unless they asked for a small size: keep it only
+with "small": true (it goes after the full-size ones), never as the first offers. Real discounts are a plus. Reply JSON:
 {{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check",
                  "kind": "what kind of product it is, in 1-3 English words (e.g. 'necktie', 'car cover')",
-                 "copy": true only if it may not be genuine, "other_kind": true only if it's another kind (above)}}],
+                 "copy": true only if it may not be genuine, "other_kind": true only if it's another kind (above),
+                 "small": true only if it's a sample / decant / mini size (above)}}],
              // for a need, a gift or a set: best for THIS shopper first (fit to the need and the occasion, quality,
              // value, a trusted store), not cheapest first; otherwise any order
   "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if NO candidate meets every
@@ -1155,6 +1189,8 @@ class Steer:
         self.planning = 0           # additions the planner is still reading
         self.closed = False         # the search answered: an addition now is a new turn
         self.changed = asyncio.Event()
+        # the turn is understood: `request` is its own, not the turn before's (main sets it False while it plans)
+        self.planned = True
         self.notify = None          # (event) -> sent to the page
 
     def waiting(self) -> bool:
@@ -3288,7 +3324,10 @@ def fit_order(plan: dict | None) -> bool:
 
 
 OTHER_KIND_LABEL = "نوع تاني"  # the judge kept another kind than the one named (a sunscreen for a moisturizer)
-NARROWER_LABELS = {label for _, label in SUBTYPES} | {OTHER_KIND_LABEL}
+# a sample, decant ("تقسيمة") or mini size of a product sold full size, the shopper asking for no small size (live
+# 2026-12-14: three decants of one Lattafa perfume were the first cards for "برفانات لطافة أصلية")
+SMALL_SIZE_LABEL = "عبوة صغيرة / تقسيمة"
+NARROWER_LABELS = {label for _, label in SUBTYPES} | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
 COPY_NOTE = "ممكن ميكونش أصلي، اتأكد من المتجر قبل الشراء"
 
 
@@ -3301,6 +3340,8 @@ def _judge_flags(p: Product, v: dict) -> None:
             _add_note(p, COPY_NOTE)
     if v.get("other") and not p.variant:
         p.variant, p.best_deal = OTHER_KIND_LABEL, False
+    if v.get("small") and not p.variant:  # a decant or a sample of the product: after the full-size ones
+        p.variant, p.best_deal = SMALL_SIZE_LABEL, False
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
 
 
@@ -3678,7 +3719,7 @@ VERDICT_PRICE_MOVE = 0.15  # ... unless its price moved more than this since (a 
 _VERDICTS: dict[str, dict] = {}  # verdict key -> {page id: verdict}, also kept in the database (see _verdicts)
 
 
-VERDICTS_VERSION = "__verdicts6__:"  # a new judge prompt: verdicts the older one gave aren't reused
+VERDICTS_VERSION = "__verdicts7__:"  # a new judge prompt: verdicts the older one gave aren't reused
 
 
 def verdict_key(plan: dict, raw: str, options: str = "") -> str:
@@ -3857,7 +3898,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                         # judge's note says (live 2026-11-24: Fresh FTM-8S flagged "model doesn't match")
                         p.unconfirmed, p.note = False, None
                     p.alternative = alternatives
-                    _judge_flags(p, {"copy": m.get("copy") is True, "other": m.get("other_kind") is True})
+                    _judge_flags(p, {"copy": m.get("copy") is True, "other": m.get("other_kind") is True,
+                                     "small": m.get("small") is True})
                     picks.append(p)
                     if not alternatives:
                         fits[id(p)] = p
@@ -3874,7 +3916,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                                  **({"rank": p.fit_rank, "kind": p.kind} if id(p) in fits and p.fit_rank is not None
                                     else {}),
                                  **({"copy": True} if p.suspect else {}),
-                                 **({"other": True} if p.variant == OTHER_KIND_LABEL else {})}
+                                 **({"other": True} if p.variant == OTHER_KIND_LABEL else {}),
+                                 **({"small": True} if p.variant == SMALL_SIZE_LABEL else {})}
                        for p in fresh}
                 if typical:
                     new["_typical"] = {"price": typical, "at": now}

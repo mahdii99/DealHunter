@@ -607,6 +607,7 @@ async def chat_stream(turn: ChatTurn, request: Request):
     if turn.run_id:  # the shopper can add to this search while it runs (/api/chat/steer)
         steer = agent.Steer(client)
         steer.request = turn.request
+        steer.planned = False  # (until _settle_steer: what is added meanwhile waits to be read against this turn)
         steer.notify = queue.put_nowait
         _STEERS[turn.run_id] = steer
 
@@ -637,6 +638,7 @@ async def chat_stream(turn: ChatTurn, request: Request):
             agent.PROGRESS.reset(token)
             if steer:
                 steer.closed = True
+                steer.planned = True
                 if steer.waiting() and steer.texts:  # added but never taken (a saved answer, or a question first):
                     _PLANNED[_planned_key(client, steer.texts[-1])] = (time.time(), steer.plan)  # the next turn
                 if _STEERS.get(turn.run_id) is steer:
@@ -688,6 +690,23 @@ async def chat_stream(turn: ChatTurn, request: Request):
 
 # the searches running now that the shopper can still add to, by the page's run_id (one server: kept in memory)
 _STEERS: dict[str, agent.Steer] = {}
+STEER_PLAN_WAIT = 20  # seconds an addition waits for its turn to be understood before it is read anyway
+
+
+def _settle_steer(plan: dict | None, newest: str, current: str) -> None:
+    """The turn is understood: what the shopper adds while it runs is read against THIS request from now on (a new
+    request's own words, not the request on screen from the turn before)."""
+    steer = agent.STEER.get()
+    if steer is None:
+        return
+    if plan:
+        steer.request = plan.get("request") or newest
+        steer.product = plan.get("product") if isinstance(plan.get("product"), dict) else None
+    elif current and not query.another_product(newest, current):
+        steer.request = f"{current} {newest}"
+    else:
+        steer.request = newest
+    steer.planned = True
 MAX_STEERS = 3  # additions to one search (each is a planner call)
 # a plan made for an addition that turned out to be a new turn (another product, or the search had just ended): the
 # page sends it as its next message right away, which then needs no second planner call
@@ -720,6 +739,16 @@ async def chat_steer(turn: ChatTurn, request: Request):
     newest = next((m.text for m in reversed(turn.messages) if m.role == "user"), "").strip()
     if steer is None or steer.closed or steer.client != client or len(newest) < 2:
         return {"live": False}
+    if not steer.planned:
+        # the turn is still being understood: what it is about isn't known yet, and read against the request of the
+        # turn before, "18 قدم" written right after "عايز تلاجه" was taken for another product than the perfumes on
+        # screen (live 2026-12-14). Wait for that plan (a few seconds), then read the addition against it
+        waited = 0.0
+        while not steer.planned and not steer.closed and waited < STEER_PLAN_WAIT:
+            await asyncio.sleep(0.25)
+            waited += 0.25
+        if steer.closed:
+            return {"live": False, "reason": "ended"}
     if (not agent.llm.available() or len(steer.texts) + steer.planning >= MAX_STEERS
             or (client and _too_many("steer", client))):
         return _steer_unread(steer, turn, newest)
@@ -747,7 +776,7 @@ def _steer_unread(steer: agent.Steer, turn: ChatTurn, newest: str) -> dict:
     word rules ("عايز حاجة أتمرن بيها في البيت" while dumbbells are searched) is the next turn now; anything else
     waits for the search to end and goes as the next message. Live 2026-12-09: every such message waited, while the
     old search went on for a minute."""
-    if query.another_product(newest, steer.request or turn.request):
+    if query.another_product(newest, steer.request or turn.request) and not query.only_amount(newest):
         log.info("steer: no model read %r: another product by the word rules, the next turn", newest)
         return {"live": False, "reason": "new"}
     return {"live": False}
@@ -978,13 +1007,22 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         agent.settle_budget(plan, said, shown_prices, earlier, newest)
     budget = {"max_price": plan["max_price"], "min_price": plan["min_price"]} if plan else \
         {"max_price": earlier[1], "min_price": earlier[0]}
+    if plan:
+        agent.keep_followup_words(plan, newest, turn.request)
+    # what this turn is about, for what the shopper writes while it runs: until now the request of the turn before
+    # (live 2026-12-14: "عايز تلاجه", then "18 قدم" while it ran was read against the Lattafa perfumes on screen and
+    # brought the perfumes back)
+    _settle_steer(plan, newest, turn.request)
     if plan and plan["action"] == "ask":  # like a salesperson: one question first, to recommend the right thing
         # tap answers that lead to another product / brand / budget only when our index has offers for them
         options = await _doable(plan.get("options") or [], plan.get("request") or turn.request or newest, budget,
                                 fill=True)
         log.info("=" * 70 + "\n")
-        return {"action": "ask", "question": plan["question"], "options": options,
-                "request": turn.request, "results": [], "demo": DEMO, **budget}
+        # a question about a new request belongs to that request: the answer to it is read against it, not against
+        # the product of the turn before
+        asked_for = plan.get("request") if plan.get("new_request") or not turn.request else turn.request
+        return {"action": "ask", "question": plan["question"], "options": options, "new_request": bool(plan.get("new_request")),
+                "request": asked_for or turn.request, "results": [], "demo": DEMO, **budget}
     if plan and plan["action"] == "recommend":
         # products that fit the need: found in the stores right away, so the shopper sees real offers (checked price,
         # picture, store), not just names
@@ -1052,6 +1090,12 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         if client and not cached:  # counted before searching, so many searches sent at once can't pass the limit
             await _db(db.count_search, client)
         payload = await _search(request, plan=plan, budget_text=said)
+    if plan and plan.get("asked_while_searching") and payload.get("results") and (asked := plan.get("reply") or ""):
+        # the planner's question came with offers: the answer leads with what was found, and the question that
+        # narrows it waits under the offers, next to its tap answers (live 2026-12-14: "تحبي ريحة للنساء ولا للرجال؟"
+        # sat on top of 20 Lattafa perfumes, as if nothing had been found yet)
+        payload = {**payload, "ask_after": asked,
+                   "understood": f"دي العروض اللي لقيتها لـ{agent.without_budget(plan.get('request') or request)}."}
     if plan and not payload.get("suggestions"):  # next steps the shopper can tap (the judge's, from the results, first)
         payload["suggestions"] = plan.get("suggestions") or []
     if payload.get("suggestions"):
