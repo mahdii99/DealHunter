@@ -137,3 +137,32 @@ def test_a_decant_goes_after_the_full_bottles():
     assert [p.url for p in agent._show_order([decant, bottle])] == [bottle.url, decant.url]
     decant.fit_rank, bottle.fit_rank = 0, 1  # (a need: the judge's order, the small sizes still after)
     assert [p.url for p in agent._show_order([decant, bottle])] == [bottle.url, decant.url]
+
+
+def test_a_size_checked_on_the_page_is_no_requirement_for_the_judge():
+    """Live 2026-12-14: "كوتشي نايكي مقاس 43" gave 1 card: Jumia's Nike sneakers (titles never name a size) were all
+    dropped by a judge reading "size 43"; the size is checked on each offer's own page."""
+    reqs, picked = agent._page_checked({"requirements": ["brand Nike", "size 43"], "pick_options": ["مقاس 43"]})
+    assert reqs == ["brand Nike"] and picked == ["مقاس 43"]
+    assert agent._page_checked({"requirements": ["No Frost"]}) == (["No Frost"], [])
+    prompt = agent.JUDGE_PROMPT.format(raw="", req="[]", options="Options the shopper picks...\n", prefs="[]",
+                                       avoid="[]", minp=None, maxp=None, items="", codes="[]", known="",
+                                       suggested="[]", kinds="", can_do="")
+    assert "Options the shopper picks" in prompt
+
+
+def test_a_question_about_a_named_kind_searches_it_meanwhile(monkeypatch):
+    async def fake_ask(prompt, **kw):
+        return {"action": "ask", "reply": "هتستخدمها في إيه؟", "options": ["قابلة للطي", "لطفلين"],
+                "request": "عربية اطفال", "product": {"kind": "baby stroller"}, "web_queries": []}
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    plan = asyncio.run(agent.plan_turn([{"role": "user", "text": "عربية اطفال"}], market_check=False))
+    assert plan["action"] == "search" and plan["asked_while_searching"]
+    assert plan["web_queries"][0] == "عربية اطفال" and "قابلة للطي" in plan["suggestions"]
+
+    async def gift(prompt, **kw):
+        return {"action": "ask", "reply": "بتحب إيه؟", "options": ["عطور"], "request": "هدية لماما",
+                "product": {"kind": "gift for mom"}, "web_queries": []}
+    monkeypatch.setattr(llm, "ask_json", gift)
+    plan = asyncio.run(agent.plan_turn([{"role": "user", "text": "هدية لماما"}], market_check=False))
+    assert plan["action"] == "ask"

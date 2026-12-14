@@ -611,6 +611,14 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
         except llm.LLMError as e:
             log.info("agent: planning the search after the answer failed (%s): searching the request", e)
         TIMES["plan_again"] = round(time.monotonic() - tm, 1)
+    if plan.get("action") == "ask" and not _searchable(plan) and (kind := _named_kind(plan)):
+        # the planner named the kind ("baby stroller" for "عربية اطفال") and only asked which one: the kind is searched
+        # now, the question stays beside the offers (live 2026-12-14: a bare question, no offers at all)
+        words = str(plan.get("request") or "").strip() or next(
+            (m.get("text", "") for m in reversed(messages) if m.get("role") == "user"), "")
+        plan["web_queries"] = [q for q in (words, f"{kind} price Egypt") if q]
+        plan["queries"] = plan.get("queries") or [kind]
+        log.info("agent: the planner asked about a %r without searching: searching the kind meanwhile", kind)
     if plan.get("action") == "ask" and (_searchable(plan) or answered_question(messages)):
         # a question never holds results back once we know what to look for: we search now and the question stays
         # as the reply line, its tap answers as next steps (live 2026-12-11: "حاجة أنضف بيها السجاد من غير ما أوطي"
@@ -712,6 +720,17 @@ def answered_question(messages: list[dict]) -> bool:
         return False
     ours, theirs = str(messages[-2].get("text") or ""), str(messages[-1].get("text") or "").strip()
     return ("؟" in ours or "?" in ours) and not theirs.endswith(("?", "؟"))
+
+
+_NOT_A_KIND = re.compile(r"gift|present|idea|something|anything|product|item|هدي", re.I)
+
+
+def _named_kind(plan: dict) -> str:
+    """The kind of product the plan names (product.kind), when it is one a store sells as such: not a gift or "an
+    idea", which a question must settle first."""
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    kind = str(product.get("kind") or "").strip()
+    return "" if not kind or _NOT_A_KIND.search(kind) or set_kinds(plan) else kind[:60]
 
 
 def _searchable(plan: dict) -> bool:
@@ -933,7 +952,7 @@ with "small": true (it goes after the full-size ones), never as the first offers
 The request and the candidates to judge (reply with the JSON above):
 Shopper request: {raw}
 Requirements: {req}
-Preferences (read from the shopper's vague words, NOT requirements: put candidates that meet them first, but a
+{options}Preferences (read from the shopper's vague words, NOT requirements: put candidates that meet them first, but a
 candidate that meets every requirement is a match even when it misses a preference, never dropped or made an
 alternative for it): {prefs}
 Model numbers of the requested product (from the planner, may be incomplete): {codes}
@@ -3781,6 +3800,24 @@ def _known_verdict(v: dict | None, p: Product) -> dict | None:
     return v if abs(_paid(p) - v["price"]) <= VERDICT_PRICE_MOVE * v["price"] else None
 
 
+def _page_checked(plan: dict) -> tuple[list, list[str]]:
+    """The requirements for the judge, and the options checked on each offer's own page (a shoe or clothes size, a
+    storage...). A requirement that only restates such an option goes: a judge reading "size 43" dropped every Nike
+    sneaker on Jumia, whose titles never name a size, and kept one copy shop's card (live 2026-12-14: 1 result)."""
+    reqs = list(plan.get("requirements") or [])
+    picked = _strs(plan.get("pick_options"), 4, 60)
+    nums = set(re.findall(r"\d+(?:[.,]\d+)?", " ".join(picked).translate(_AR_DIGITS)))
+    if not nums:
+        return reqs, picked
+
+    def restates(r) -> bool:
+        if not isinstance(r, str):
+            return False
+        got = set(re.findall(r"\d+(?:[.,]\d+)?", r.translate(_AR_DIGITS)))
+        return bool(got) and got <= nums and len(r.split()) <= 4
+    return [r for r in reqs if not restates(r)], picked
+
+
 async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, codes: list[str],
                  web_queries: list[str], vkey: str = "", known: list[Product] | None = None,
                  info: dict | None = None, budget: float | None = None
@@ -3842,8 +3879,13 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
         _progress(f"بقارن {len(fresh)} عرض من {len({p.store for p in fresh})} متجر وبشيل اللي مش مطابق...")
         tj = time.monotonic()
         try:
+            reqs, picked = _page_checked(plan)
             prompt = JUDGE_PROMPT.format(
-                raw=raw, req=json.dumps(plan.get("requirements", []), ensure_ascii=False),
+                raw=raw, req=json.dumps(reqs, ensure_ascii=False),
+                options=(f"Options the shopper picks on the product page ({json.dumps(picked, ensure_ascii=False)}): "
+                         "each offer's own page is checked for them after you, so a title that doesn't show them "
+                         "still fits (most store titles never name a size); drop only a title that names ANOTHER "
+                         "value.\n") if picked else "",
                 prefs=json.dumps(plan.get("preferences") or [], ensure_ascii=False),
                 avoid=json.dumps(plan.get("avoid", []), ensure_ascii=False), minp=minp, maxp=maxp, items=items,
                 codes=json.dumps(codes, ensure_ascii=False), known=known_text, can_do=CAN_DO,
