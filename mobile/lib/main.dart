@@ -2,6 +2,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/account.dart';
+import 'screens/brands.dart';
 import 'screens/coupons.dart';
 import 'screens/deals.dart';
 import 'screens/search.dart';
@@ -67,9 +68,21 @@ class _HomeState extends State<Home> {
   @override
   void initState() {
     super.initState();
+    // the chat's "شوف حاجات شبهها من البراندات المصرية" opens the brands tab on that photo's look-alikes
+    openBrandsLook.addListener(_toBrands);
     newerBuild().then((yes) {
       if (yes && mounted) setState(() => _update = true);
     });
+  }
+
+  void _toBrands() {
+    if (openBrandsLook.value != null && mounted) setState(() => _tab = 2);
+  }
+
+  @override
+  void dispose() {
+    openBrandsLook.removeListener(_toBrands);
+    super.dispose();
   }
 
   @override
@@ -100,6 +113,7 @@ class _HomeState extends State<Home> {
                 children: [
                   const SearchScreen(),
                   const DealsScreen(),
+                  const BrandsScreen(),
                   const CouponsScreen(),
                   AccountScreen(openSearch: () => setState(() => _tab = 0)),
                 ],
@@ -119,6 +133,11 @@ class _HomeState extends State<Home> {
               icon: Icon(Icons.local_offer_outlined),
               selectedIcon: Icon(Icons.local_offer),
               label: 'العروض',
+            ),
+            const NavigationDestination(
+              icon: Icon(Icons.checkroom_outlined),
+              selectedIcon: Icon(Icons.checkroom),
+              label: 'براندات',
             ),
             const NavigationDestination(
               icon: Icon(Icons.confirmation_number_outlined),

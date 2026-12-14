@@ -1,0 +1,508 @@
+// Egyptian local clothing brands in one place, like the site's /brands page (GET /api/brands): every product with its
+// price and the sizes for sale, read from the brand's own shop. Filters, a search box that understands "هودي حريمي XL",
+// a photo button for look-alike products, and the Instagram-only brands as links without a price.
+import 'package:image_picker/image_picker.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../format.dart';
+import '../widgets/common.dart';
+
+/// Set by the chat's "شوف حاجات شبهها" link: the app moves to this tab and shows that photo's look-alike products.
+final ValueNotifier<String?> openBrandsLook = ValueNotifier<String?>(null);
+
+const _sorts = {'new': 'كل البراندات بالدور', 'cheap': 'الأرخص', 'dear': 'الأغلى'};
+
+class BrandsScreen extends StatefulWidget {
+  const BrandsScreen({super.key});
+
+  @override
+  State<BrandsScreen> createState() => _BrandsScreenState();
+}
+
+class _BrandsScreenState extends State<BrandsScreen> {
+  final _text = TextEditingController();
+  final _max = TextEditingController();
+  Map<String, String> _f = {'q': '', 'kind': '', 'g': '', 'size': '', 'max': '', 'brand': '', 'sort': 'new', 'look': ''};
+  Map<String, dynamic>? _d;
+  final List<Map<String, dynamic>> _products = [];
+  int _page = 1;
+  String? _error;
+  bool _busy = false;
+  bool _photoBusy = false;
+  String _photoMsg = '';
+
+  @override
+  void initState() {
+    super.initState();
+    openBrandsLook.addListener(_fromChat);
+    if (openBrandsLook.value != null) {
+      _fromChat();
+    } else {
+      _load();
+    }
+  }
+
+  @override
+  void dispose() {
+    openBrandsLook.removeListener(_fromChat);
+    _text.dispose();
+    _max.dispose();
+    super.dispose();
+  }
+
+  void _fromChat() {
+    final look = openBrandsLook.value;
+    if (look == null) return;
+    openBrandsLook.value = null;
+    _text.clear();
+    _max.clear();
+    _f = {..._f.map((k, _) => MapEntry(k, '')), 'sort': 'new', 'look': look};
+    _photoMsg = '';
+    _load();
+  }
+
+  Future<void> _load({bool more = false}) async {
+    final page = more ? _page + 1 : 1;
+    setState(() {
+      _busy = true;
+      _error = null;
+      if (!more) {
+        _d = null;
+        _products.clear();
+      }
+    });
+    try {
+      final d = await Api.instance.brands({..._f, if (page > 1) 'page': '$page'});
+      if (!mounted) return;
+      final got = (d['products'] as List? ?? []).whereType<Map>().map((m) => m.cast<String, dynamic>());
+      setState(() {
+        _d = d;
+        _page = page;
+        _products.addAll(got);
+        // what the server understood from the search box ("هودي حريمي XL") shows on the filters
+        final applied = (d['filters'] as Map?)?.cast<String, dynamic>() ?? {};
+        for (final k in ['kind', 'g', 'size', 'brand']) {
+          _f[k] = applied[k]?.toString() ?? _f[k]!;
+        }
+      });
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _error = e.friendly);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _set(String key, String value) {
+    _f[key] = value;
+    _load();
+  }
+
+  void _search() {
+    FocusScope.of(context).unfocus();
+    _f['q'] = _text.text.trim();
+    _load();
+  }
+
+  void _clear() {
+    _text.clear();
+    _max.clear();
+    _f = _f.map((k, _) => MapEntry(k, k == 'sort' ? 'new' : ''));
+    _photoMsg = '';
+    _load();
+  }
+
+  /// Like the site's "📷 بصورة": the products that look most like the photo; before their fingerprints are ready,
+  /// the words the model read from it go in the search box.
+  Future<void> _photo() async {
+    if (_photoBusy) return;
+    final from = await showModalBottomSheet<ImageSource>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('صوّر اللبس'),
+              onTap: () => Navigator.pop(ctx, ImageSource.camera)),
+          ListTile(
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('اختار صورة أو سكرين شوت'),
+              onTap: () => Navigator.pop(ctx, ImageSource.gallery)),
+        ]),
+      ),
+    );
+    if (from == null) return;
+    try {
+      final picked = await ImagePicker().pickImage(source: from, maxWidth: 768, maxHeight: 768, imageQuality: 82);
+      if (picked == null) return;
+      final bytes = await picked.readAsBytes();
+      setState(() {
+        _photoBusy = true;
+        _photoMsg = 'بشوف الصورة...';
+      });
+      final d = await Api.instance.photo(bytes, '', look: true);
+      if (!mounted) return;
+      final look = d['look']?.toString() ?? '';
+      if (look.isNotEmpty) {
+        _text.clear();
+        _f = {..._f, 'q': '', 'look': look};
+        _photoMsg = '';
+        _load();
+      } else if (d['product'] == true && (d['label'] ?? '').toString().isNotEmpty) {
+        _photoMsg = 'شايف في الصورة: ${d['label']}';
+        _text.text = d['label'].toString();
+        _search();
+      } else {
+        setState(() => _photoMsg = 'مش لاقي منتج واضح في الصورة. صوّره لوحده وقريب، أو اكتب نوعه.');
+      }
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _photoMsg = e.friendly);
+    } catch (_) {
+      if (mounted) setState(() => _photoMsg = 'مقدرتش أفتح الصورة دي. جرّب صورة تانية.');
+    } finally {
+      if (mounted) setState(() => _photoBusy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('البراندات المصرية', style: TextStyle(fontWeight: FontWeight.w800))),
+      body: _d == null && _error != null
+          ? LoadState(error: _error, onRetry: _load)
+          : RefreshIndicator(onRefresh: _load, child: _list()),
+    );
+  }
+
+  List<Map<String, dynamic>> _choices(String key) =>
+      ((_d?[key] as List?) ?? []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+
+  Widget _list() {
+    final cs = Theme.of(context).colorScheme;
+    final d = _d;
+    final look = _f['look']!.isNotEmpty;
+    final insta = _choices('instagram');
+    final filtered = ['kind', 'g', 'size', 'brand', 'max', 'q'].any((k) => _f[k]!.isNotEmpty);
+    return CustomScrollView(slivers: [
+      SliverToBoxAdapter(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Text('لبس من البراندات المصرية بسعره والمقاسات المتاحة، من موقع البراند نفسه.',
+                style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: TextField(
+                  controller: _text,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (_) => _search(),
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(Icons.search),
+                    hintText: 'اسم البراند، أو هودي حريمي XL...',
+                    filled: true,
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              IconButton.filledTonal(
+                tooltip: 'دوّر بصورة',
+                onPressed: _photoBusy ? null : _photo,
+                icon: _photoBusy
+                    ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))
+                    : const Icon(Icons.photo_camera_outlined),
+              ),
+            ]),
+            if (_photoMsg.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text(_photoMsg, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+              ),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: _pick('kind', 'كل الأنواع', _choices('kinds'))),
+              const SizedBox(width: 8),
+              Expanded(child: _pick('g', 'الكل', _choices('genders'))),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(child: _pick('size', 'أي مقاس', _choices('sizes'))),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _pick('brand', 'كل البراندات', [
+                  for (final b in _choices('brands')) {'v': b['v'], 'name': '${b['name']} (${arNum(asNum(b['n']) ?? 0)})'}
+                ]),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Row(children: [
+              Expanded(
+                child: _pick('sort', '', [
+                  for (final e in _sorts.entries) {'v': e.key, 'name': e.value}
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: TextField(
+                  controller: _max,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.search,
+                  onSubmitted: (v) => _set('max', RegExp(r'^\d{2,6}$').hasMatch(v.trim()) ? v.trim() : ''),
+                  decoration: InputDecoration(
+                    hintText: 'أقصى سعر',
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ]),
+            if (filtered && !look)
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(onPressed: _clear, icon: const Icon(Icons.close, size: 18), label: const Text('امسح الفلاتر')),
+              ),
+            if (look && d?['look_gone'] != true && _products.isNotEmpty)
+              _note('📷 دي أقرب المنتجات لصورتك من البراندات المصرية، من الأشبه للأقل. تقدر تختار المقاس أو السعر من فوق.',
+                  action: 'ارجع لكل المنتجات'),
+            if ((d?['loose'] ?? '').toString().isNotEmpty && _products.isNotEmpty)
+              _note('مالقيناش "${d!['loose']}" في أسماء المنتجات، فدي كل اللي يطابق باقي اختياراتك.'),
+          ]),
+        ),
+      ),
+      if (d == null)
+        const SliverFillRemaining(hasScrollBody: false, child: LoadState())
+      else if (_products.isEmpty)
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            LoadState(
+                empty: d['look_gone'] == true
+                    ? 'الصورة دي قديمة شوية ومبقتش محفوظة عندنا. دوس على الكاميرا وابعتها تاني.'
+                    : look
+                        ? 'مفيش حاجة شبه الصورة بالفلاتر دي.'
+                        : 'مفيش منتجات بالفلاتر دي دلوقتي.'),
+            if (filtered || look) OutlinedButton(onPressed: _clear, child: const Text('ارجع لكل المنتجات')),
+          ]),
+        )
+      else ...[
+        SliverPadding(
+          padding: const EdgeInsets.all(12),
+          sliver: SliverGrid(
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 240, mainAxisExtent: 360, crossAxisSpacing: 10, mainAxisSpacing: 10),
+            delegate: SliverChildBuilderDelegate((_, i) => _BrandCard(_products[i]), childCount: _products.length),
+          ),
+        ),
+        if (d['more'] == true)
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: OutlinedButton(
+                onPressed: _busy ? null : () => _load(more: true),
+                child: Text(_busy ? 'بيحمّل...' : 'المنتجات اللي بعدها'),
+              ),
+            ),
+          ),
+      ],
+      if (d != null && !look)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 20, 12, 24),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (insta.isNotEmpty) ...[
+                const Text('براندات بتبيع على انستجرام', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+                Text('الأسعار عندهم في الرسايل غالباً، فبنحط لينك الأكونت بس من غير سعر.',
+                    style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                for (final b in insta)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    leading: const Icon(Icons.storefront_outlined),
+                    title: Text(b['name']?.toString() ?? ''),
+                    subtitle: Text('@${b['handle']}', textDirection: TextDirection.ltr),
+                    onTap: () => openLink(context, 'https://www.instagram.com/${b['handle']}/'),
+                  ),
+                const SizedBox(height: 16),
+              ],
+              const _AddBrand(),
+            ]),
+          ),
+        ),
+    ]);
+  }
+
+  Widget _note(String text, {String? action}) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(color: cs.surfaceContainerHighest, borderRadius: BorderRadius.circular(12)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(text, style: const TextStyle(fontSize: 13)),
+        if (action != null)
+          TextButton(onPressed: _clear, style: TextButton.styleFrom(padding: EdgeInsets.zero), child: Text(action)),
+      ]),
+    );
+  }
+
+  Widget _pick(String key, String all, List<Map<String, dynamic>> choices) {
+    final items = <String, String>{
+      if (all.isNotEmpty) '': all,
+      for (final c in choices) c['v'].toString(): c['name'].toString(),
+    };
+    final value = _f[key]!;
+    if (value.isNotEmpty && !items.containsKey(value)) items[value] = value; // picked from the search box
+    return DropdownButtonFormField<String>(
+      key: ValueKey('$key:$value:${items.length}'),
+      initialValue: items.containsKey(value) ? value : items.keys.first,
+      isExpanded: true,
+      isDense: true,
+      decoration: InputDecoration(
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+      ),
+      items: [
+        for (final e in items.entries) DropdownMenuItem(value: e.key, child: Text(e.value, overflow: TextOverflow.ellipsis))
+      ],
+      onChanged: (v) => _set(key, v ?? ''),
+    );
+  }
+}
+
+class _BrandCard extends StatelessWidget {
+  const _BrandCard(this.p);
+  final Map<String, dynamic> p;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final price = asNum(p['price']) ?? 0;
+    final old = asNum(p['old_price']);
+    final drop = p['drop'] is Map ? (p['drop'] as Map).cast<String, dynamic>() : null;
+    final sizes = (p['sizes'] as List? ?? []).map((e) => e.toString()).toList();
+    final every = (p['every'] as List? ?? []).map((e) => e.toString()).toList();
+    final url = p['url']?.toString() ?? '';
+    return Card(
+      elevation: 0,
+      margin: EdgeInsets.zero,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: cs.outlineVariant)),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: url.startsWith('http')
+            ? () => openLink(context, Uri.parse('$apiBase/go').replace(queryParameters: {'u': url, 'src': 'app-brands'}).toString())
+            : null,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Container(
+            color: Colors.white,
+            height: 160,
+            alignment: Alignment.center,
+            child: StoreImage(p['image']?.toString(), size: 160),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(p['title']?.toString() ?? '',
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
+                const SizedBox(height: 4),
+                Text(money(price), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: cs.primary)),
+                // a drop we measured ourselves is said plainly; the brand's own crossed-out price is its word
+                if (drop != null)
+                  Text('📉 أقل ${arNum(asNum(drop['pct']) ?? 0)}٪ من أقل سعر شفناه في ٣٠ يوم',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11.5, color: Color(0xFFB93A0A), fontWeight: FontWeight.w600))
+                else if (old != null && old > price)
+                  Text('${money(old)} حسب البراند',
+                      style: TextStyle(
+                          decoration: TextDecoration.lineThrough,
+                          fontSize: 12,
+                          color: cs.onSurfaceVariant.withValues(alpha: .7))),
+                const SizedBox(height: 2),
+                if (sizes.isNotEmpty)
+                  Text('المقاسات المتاحة: ${sizes.take(10).join(' · ')}',
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))
+                else if (every.isNotEmpty)
+                  Text('بييجي مقاسات ${every.take(10).join(' · ')}، اتأكد من مقاسك في صفحته',
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                const Spacer(),
+                Text('السعر والمقاسات من موقع البراند ${ago(DateTime.now().millisecondsSinceEpoch / 1000 - (asNum(p['hours']) ?? 1) * 3600)}',
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                Text(p['brand']?.toString() ?? '',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: cs.onSurfaceVariant)),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// "عندك براند أو تعرف براند مصري؟": the same form as the site's.
+class _AddBrand extends StatefulWidget {
+  const _AddBrand();
+
+  @override
+  State<_AddBrand> createState() => _AddBrandState();
+}
+
+class _AddBrandState extends State<_AddBrand> {
+  final _link = TextEditingController();
+  final _name = TextEditingController();
+  String _msg = '';
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _link.dispose();
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send() async {
+    final link = _link.text.trim();
+    if (link.length < 3 || _busy) return;
+    setState(() {
+      _busy = true;
+      _msg = '...';
+    });
+    try {
+      final d = await Api.instance.addBrand(link, _name.text.trim());
+      _link.clear();
+      _name.clear();
+      _msg = d['kind'] == 'instagram'
+          ? 'شكراً! هنراجع الأكونت ونضيفه قريب.'
+          : 'شكراً! هنقرا الموقع في المراجعة الجاية (مرتين في اليوم)، ولو بيبيع لبس في مصر هيظهر هنا.';
+    } on ApiError catch (e) {
+      _msg = e.message.isNotEmpty ? e.message : e.friendly;
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final deco = InputDecoration(isDense: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)));
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Text('عندك براند أو تعرف براند مصري؟', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+      const SizedBox(height: 8),
+      TextField(
+          controller: _link,
+          textDirection: TextDirection.ltr,
+          keyboardType: TextInputType.url,
+          decoration: deco.copyWith(hintText: 'لينك الموقع أو الانستجرام')),
+      const SizedBox(height: 8),
+      TextField(controller: _name, decoration: deco.copyWith(hintText: 'اسم البراند')),
+      const SizedBox(height: 8),
+      FilledButton(onPressed: _busy ? null : _send, child: const Text('ضيفه')),
+      if (_msg.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(_msg)),
+    ]);
+  }
+}

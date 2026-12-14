@@ -227,9 +227,24 @@ class Api {
 
   /// Search with a photo (a small JPEG): what product it shows, as words to search, and for clothes a look-alike
   /// list of the local brands' products (/brands?look=...).
-  Future<Map<String, dynamic>> photo(List<int> jpeg, String words) async =>
-      (await post('/api/image', {'image': 'data:image/jpeg;base64,${base64Encode(jpeg)}', 'text': words, 'lang': 'ar'}))
-          as Map<String, dynamic>;
+  /// [look]: the brands tab's photo button, which wants the look-alike list whatever the photo shows.
+  Future<Map<String, dynamic>> photo(List<int> jpeg, String words, {bool look = false}) async =>
+      (await post('/api/image', {
+        'image': 'data:image/jpeg;base64,${base64Encode(jpeg)}',
+        'text': words,
+        'lang': 'ar',
+        if (look) 'look': true,
+      })) as Map<String, dynamic>;
+
+  /// The site's /brands page as data: Egyptian local brands' products with the filters picked (empty ones left out).
+  Future<Map<String, dynamic>> brands(Map<String, String> filters) {
+    final q = {for (final e in filters.entries) if (e.value.isNotEmpty) e.key: e.value};
+    return get(q.isEmpty ? '/api/brands' : '/api/brands?${Uri(queryParameters: q).query}');
+  }
+
+  /// "ضيف البراند بتاعك": its shop is read by the next run; an Instagram account waits for the owner's okay.
+  Future<Map<String, dynamic>> addBrand(String link, String name) async =>
+      (await post('/api/brands/submit', {'link': link, 'name': name})) as Map<String, dynamic>;
   Future<List<dynamic>> coupons() async => (await get('/api/coupons'))['coupons'] as List<dynamic>? ?? [];
   /// Request ideas from what's trending now (the server makes them twice a day); [] = keep the built-in ones.
   Future<List<String>> suggestions() async {
