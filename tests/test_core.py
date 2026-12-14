@@ -1750,6 +1750,24 @@ def test_answer_with_a_price_nobody_checked_becomes_a_search(monkeypatch):
     assert not agent.unchecked_prices("Air Max 90 مقاس 46 أحسن للمشي", shown)
 
 
+def test_answer_saying_it_found_products_with_none_shown_becomes_a_search(monkeypatch):
+    """Live 2026-12-14: "لقيتلك كذا موديل من أديداس بمقاس 42..." answered with no offer under it."""
+    async def fake_ask(prompt, timeout=10, prefer=None, spread=0, budget=None, **kw):
+        return {"reply": "لقيتلك كذا موديل من أديداس بمقاس 42 زي Duramo وAdvantage. تحب أساعدك تختار؟",
+                "action": "answer", "request": "حذاء رياضي اديداس رجالي مقاس 42"}
+    searched = []
+
+    async def fake_search(q, plan=None, budget_text=None):
+        searched.append(q)
+        return {"results": []}
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    monkeypatch.setattr(main, "_search", fake_search)
+    d = TestClient(main.app).post("/api/chat", json={"messages": [{"role": "user", "text": "حذاء رياضي اديداس رجالي مقاس 42"}]}).json()
+    assert d["action"] == "search" and searched == ["حذاء رياضي اديداس رجالي مقاس 42"]
+    assert not agent.claims_found("مالقيتش حاجة بالمواصفات دي") and not agent.claims_found("أديداس ماركة كويسة للجري")
+
+
 def test_recommend_without_products_becomes_a_search(monkeypatch):
     replies = iter([{"reply": "هدورلك", "action": "recommend", "recommendations": [], "request": "سخان 50 لتر",
                      "queries": ["heater"], "requirements": [], "avoid": []},

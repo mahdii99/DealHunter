@@ -1106,6 +1106,11 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
             " ".join([plan["answer"]] + [" ".join(map(str, r)) for r in (plan.get("table") or {}).get("rows", [])]), shown):
         log.info("chat: the answer names prices no result shows: searching instead")
         plan["action"] = "search"
+    if plan and plan["action"] == "answer" and not shown and plan.get("request") and agent.claims_found(plan["answer"]):
+        # "I found you several Adidas models in size 42" with no offer under it (live 2026-12-14): a product request
+        # answered from the model's memory, nothing checked in a store: search it
+        log.info("chat: the answer says it found products but shows none: searching instead")
+        plan["action"] = "search"
     if plan and plan["action"] == "answer":  # a question about the shown results: answer it, no new search
         log.info("=" * 70 + "\n")
         return {"action": "answer", "answer": plan["answer"], "table": plan.get("table"),
