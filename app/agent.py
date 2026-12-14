@@ -2024,6 +2024,24 @@ def _option_hit(wanted: str, variants: list) -> tuple | None:
     return hits[0] if hits and len({ok for _, ok, _ in hits}) == 1 and len({pr for _, _, pr in hits}) == 1 else None
 
 
+def _left_to_pick(wanted: str, title: str) -> str:
+    """The shopper's options less those the product's own name already says ("او دو تواليت، 100 مل" for "Dior Sauvage
+    Eau de Toilette": "100 مل" is left to pick on the page). A part is said when every word of it is in the name
+    (in English), or it names the same perfume concentration. Sizes always stay: they are picked on the page."""
+    have = set(english_words(title).split()) | set(_fold(normalize(title)).split())
+    left = []
+    for part in [x.strip() for x in wanted.split("،") if x.strip()]:
+        eng = english_words(part)
+        if wanted_sizes(eng):
+            left.append(part)
+            continue
+        words = eng.split() or _fold(normalize(part)).split()
+        if words and all(_fold(w) in have for w in words) or concentration(part) and concentration(part) == concentration(title):
+            continue
+        left.append(part)
+    return "، ".join(left)
+
+
 def _only_option(wanted: str, title: str, variants: list) -> tuple | None:
     """A product sold in one option only (a shop's data lists a single "Default Title" choice): it is the shopper's
     when the wanted option is all sizes and the product's own name shows each ("Dior Sauvage EDT - 100ml" for
@@ -5366,8 +5384,9 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             if not p.image:  # offers read from text (no picture there): the product page's own picture
                 p.image = next((q.image for q in same if q.image), None) or extract_mod.page_image(html, p.url)
             if same and options and html.startswith(shopify.LIVE_MARK) \
-                    and (hit := _option_hit(options, variants := extract_mod.variant_stock(html))
-                         or _only_option(options, same[0].title, variants or (  # (no choices: the one product)
+                    and (pick := _left_to_pick(options, same[0].title)) \
+                    and (hit := _option_hit(pick, variants := extract_mod.variant_stock(html))
+                         or _only_option(pick, same[0].title, variants or (  # (no choices: the one product)
                              [(same[0].title, same[0].in_stock is not False, same[0].price)] if len(same) == 1 else []))):
                 # a Shopify shop's own live data names the shopper's size/color: its stock and price settle it
                 _count_read(False)
