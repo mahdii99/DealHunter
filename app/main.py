@@ -111,7 +111,7 @@ async def _lifespan(app):
     await asyncio.to_thread(websearch.flush_usage)  # and this month's web searches
 
 
-app = FastAPI(title="ScoutMM", lifespan=_lifespan)
+app = FastAPI(title="Catchna", lifespan=_lifespan)
 # Same request again within this time = answered from the price database (instant, saves the free quotas).
 CACHE_TTL = float(os.getenv("CACHE_HOURS", "6")) * 3600
 PLAN_TTL = 24 * 3600  # how long the plan of a first message is reused for the same words
@@ -1297,7 +1297,7 @@ async def event(e: Event, request: Request):
 
 
 def _home_host() -> str:
-    """The site's own domain once it has one: SITE_URL (e.g. https://scoutmm.com). Empty while it's on onrender.com."""
+    """The site's own domain once it has one: SITE_URL (e.g. https://catchna.com). Empty while it's on onrender.com."""
     host = (urlparse(os.getenv("SITE_URL", "")).hostname or "").lower()
     return "" if not host or host.endswith(".onrender.com") else host
 
@@ -1945,11 +1945,11 @@ async def go(request: Request, u: str = Query(..., max_length=2000), rank: int |
 
 GO_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8"><meta name="google" content="notranslate">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>هتخرج من ScoutMM</title><body style="font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;
+<title>هتخرج من Catchna</title><body style="font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;
 padding:0 16px;line-height:1.7"><h1 style="font-size:20px">اللينك ده بيودّي على {HOST}</h1>
 <p>ده مش منتج احنا عرضناه، فمش متأكدين منه. لو انت عارف الموقع ده افتحه:</p>
 <p><a href="{URL}" rel="noopener nofollow" style="word-break:break-all">{URL}</a></p>
-<p><a href="/">ارجع لـ ScoutMM</a></p></body></html>"""
+<p><a href="/">ارجع لـ Catchna</a></p></body></html>"""
 
 
 # ---------- accounts: Google sign-in, preferences, followed products, notifications ----------
@@ -2090,14 +2090,14 @@ def app_token(body: AppToken, request: Request, response: Response):
 
 APP_LOGIN_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="google" content="notranslate">
-<title>سجّل دخولك في ScoutMM</title>
+<title>سجّل دخولك في Catchna</title>
 <style>body{font-family:system-ui,sans-serif;background:#F4F7F6;color:#13221F;margin:0;display:flex;min-height:100vh;
 align-items:center;justify-content:center;text-align:center}main{max-width:360px;padding:24px}h1{font-size:22px}
 p{color:#56665F;line-height:1.6}#g{display:flex;justify-content:center;margin:24px 0}.ok{color:#0F766E;font-weight:700}
 a.back{display:inline-block;margin-top:12px;background:#0F766E;color:#fff;padding:12px 22px;border-radius:24px;
 text-decoration:none;font-weight:700}@media(prefers-color-scheme:dark){body{background:#0C1312;color:#E6EEEC}p{color:#9DAEA9}
 .ok{color:#2DD4BF}}</style>
-<main><img src="/logo-120.png" width="64" height="64" alt=""><h1>سجّل دخولك في ScoutMM</h1>
+<main><img src="/logo-120.png" width="64" height="64" alt=""><h1>سجّل دخولك في Catchna</h1>
 <p id="msg">بنفس حساب جوجل بتاعك. بعد ما تسجّل، ارجع للأبلكيشن وهتلاقي نفسك مسجّل.</p><div id="g"></div></main>
 <script src="https://accounts.google.com/gsi/client" async onload="start()"></script>
 <script>
@@ -2973,7 +2973,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12)}'
              '#sgl li{display:flex;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer}'
              '#sgl li span{font-size:12px;color:var(--muted)}#sgl li:hover,#sgl li[aria-selected=true]{background:var(--soft)}</style>')
-    title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | ScoutMM"
+    title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | Catchna"
     return (_shell("brands", site, style).replace("{TITLE}", title)
             .replace("{DESC}", "كل منتجات البراندات المصرية المحلية (هوديز، فساتين، جينز، تيشيرتات...) بأسعارها والمقاسات "
                                "المتاحة من موقع كل براند، وفلتر بالنوع والمقاس والسعر.")
@@ -3191,9 +3191,9 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
                                    "name": f"أسعار {g['label']}"} for n, g in enumerate(secs)]}
         head = (INDEX_STYLE + '<script type="application/ld+json">'
                 + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>")
-        crumbs = '<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/p">الأسعار</a> › <span>مؤشر الأسعار</span></nav>'
+        crumbs = '<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <a href="/p">الأسعار</a> › <span>مؤشر الأسعار</span></nav>'
         return (_shell("prices", site, head)
-                .replace("{TITLE}", "مؤشر الأسعار في مصر: متوسط أسعار الموبايلات والأجهزة | ScoutMM")
+                .replace("{TITLE}", "مؤشر الأسعار في مصر: متوسط أسعار الموبايلات والأجهزة | Catchna")
                 .replace("{DESC}", "متوسط أسعار الموبايلات والشاشات والأجهزة في مصر حسب المقاس والماركة، وهل الأسعار "
                                    "طالعة ولا نازلة، من أسعار اتأكدنا منها في صفحات المتاجر.")
                 .replace("{H1}", "مؤشر الأسعار").replace("{LEAD}", "متوسط السوق لكل نوع ومقاس وماركة، والأسعار رايحة على "
@@ -3234,7 +3234,7 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
     note = ('<p class="when">كل سعر هنا ظهر في صفحة المتجر في آخر ساعات (بنراجعها كل ساعتين). المتوسط محسوب من أرخص سعر '
             f'لكل منتج، والتغيير من تاريخ السعر اللي بنسجله لكل منتج من {priceindex.DAYS} يوم. الأسعار بتتغير، فبص على '
             'السعر في صفحة المتجر قبل ما تطلب.</p>')
-    crumbs = ('<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/prices">مؤشر الأسعار</a> › '
+    crumbs = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <a href="/prices">مؤشر الأسعار</a> › '
               + (f'<a href="/prices/{e(sec["path"])}">{e(sec["label"])}</a> › ' if g["facet"] and sec else "")
               + f'<span>{e(label)}</span></nav>')
     search = f'/?q={e(quote_plus(label))}'
@@ -3263,7 +3263,7 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
     lead = (f"{g['count']} منتج اتأكدنا من سعرهم في صفحة المتجر. أرخصهم {e(cheap['name'])} بـ {_money(cheap['price'])} "
             f"في {e(cheap['store'])}.")
     return (_shell(f"prices/{path}", site, head)
-            .replace("{TITLE}", e(f"أسعار {label} في مصر النهارده | ScoutMM")).replace("{DESC}", e(desc))
+            .replace("{TITLE}", e(f"أسعار {label} في مصر النهارده | Catchna")).replace("{DESC}", e(desc))
             .replace("{H1}", e(f"أسعار {label} في مصر")).replace("{LEAD}", lead).replace("{BODY}", body))
 
 
@@ -3316,7 +3316,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
     search = f'/?q={quote(name)}'
     cat = pages.category_name(page["category"])
     sec_link = next((g for g in index_links or [] if g["facet"] is None), None)
-    crumbs = (f'<nav class="crumbs" aria-label="مكانك"><a href="/">ScoutMM</a> › <a href="/p">الأسعار</a> › '
+    crumbs = (f'<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <a href="/p">الأسعار</a> › '
               + (f'<a href="/prices/{e(sec_link["path"])}">{e(cat)}</a>' if sec_link else f'<span>{e(cat)}</span>')
               + '</nav>')
     more = "".join(f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}</span>'
@@ -3354,7 +3354,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
             + (f'<h2>قارن بأسعار السوق</h2><ul class="plist">{more}</ul>' if more else "")
             + f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
     return (_shell(f"p/{page['slug']}", site, head)
-            .replace("{TITLE}", e(f"سعر {name} في مصر النهارده | ScoutMM"))
+            .replace("{TITLE}", e(f"سعر {name} في مصر النهارده | Catchna"))
             .replace("{DESC}", e(desc)).replace("{H1}", e(f"سعر {name} في مصر")).replace("{LEAD}", lead)
             .replace("{BODY}", body))
 
@@ -3490,7 +3490,7 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
                 '<p class="when">فتحنا صفحة كل متجر وقرينا السعر منها. دوس على أي منتج تشوف سعره في كل متجر، '
                 'وتاريخ سعره، وتقدر تتابعه ونقولك لما ينزل.</p>' + PRODUCTS_JS)
     return (_shell("p", site, PRODUCTS_STYLE)
-            .replace("{TITLE}", "أسعار الموبايلات والأجهزة في مصر النهارده | ScoutMM")
+            .replace("{TITLE}", "أسعار الموبايلات والأجهزة في مصر النهارده | Catchna")
             .replace("{DESC}", "أسعار موبايلات وشاشات وغسالات ولابتوبات في أمازون وجوميا وغيرهم، اتأكدنا من كل سعر في "
                                "صفحة المتجر.")
             .replace("{H1}", "أسعار النهارده")
@@ -3697,7 +3697,7 @@ def _deals_html(got: dict, site: str) -> str:
                  + FOLLOW_JS + '</dialog>')
     stamp = (f'<p class="when">فتحنا صفحة كل عرض في المتجر وتأكدنا من سعره وإنه متوفر <span data-ts="{when:.0f}"></span>. '
              'الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>' if when else "")
-    return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | ScoutMM")
+    return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | Catchna")
             .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
                                "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
             .replace("{H1}", "أحسن العروض النهارده")
@@ -3731,7 +3731,7 @@ def _coupons_html(rows: list[dict], site: str) -> str:
     names = [v for _, v in sorted(stores.items(), key=lambda x: x[1])][:4]
     where = (" و".join(["، ".join(names[:-1]), names[-1]]) if len(names) > 1 else names[0]) if names else ""
     return (_shell("coupons", site).replace("{TITLE}", (f"أكواد خصم شغالة من {where}" if where else
-                                                        "أكواد خصم من المتاجر نفسها") + " | ScoutMM")
+                                                        "أكواد خصم من المتاجر نفسها") + " | Catchna")
             .replace("{DESC}", (f"أكواد خصم من {where}: " if where else "أكواد خصم ") +
                      "جاية من المتجر نفسه أو شبكته الرسمية بس، ومفيش كود منتهي.")
             .replace("{H1}", "أكواد الخصم")
@@ -3753,7 +3753,7 @@ DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><m
 <title>{TITLE}</title>
 <meta name="description" content="{DESC}">
 <link rel="canonical" href="{SITE}/{PAGE}"><link rel="icon" href="/logo.svg?v=2" type="image/svg+xml">
-<meta property="og:site_name" content="ScoutMM"><meta property="og:type" content="website">
+<meta property="og:site_name" content="Catchna"><meta property="og:type" content="website">
 <meta property="og:url" content="{SITE}/{PAGE}"><meta property="og:title" content="{TITLE}">
 <meta property="og:description" content="{DESC}"><meta property="og:image" content="{SITE}/logo-512.png?v=2">
 <meta property="og:locale" content="ar_EG"><meta name="twitter:card" content="summary">
@@ -3839,11 +3839,11 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 .hstats div{background:var(--bg);border-radius:10px;padding:8px;text-align:center}.hstats small{display:block;font-size:12px;color:var(--muted)}
 .hstats b{font-size:14px}.hnote{font-size:12px;color:var(--muted);margin:10px 0 0}
 </style>{CHART_STYLE}</head><body><main>
-<header><a href="/"><img src="/logo.svg?v=2" width="32" height="32" alt="">ScoutMM</a><nav class="tabs">{TABS}</nav></header>
+<header><a href="/"><img src="/logo.svg?v=2" width="32" height="32" alt="">Catchna</a><nav class="tabs">{TABS}</nav></header>
 <h1>{H1}</h1><p class="lead">{LEAD}</p>
 {BODY}
 <a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
-<footer class="sf"><a href="/about">عن ScoutMM</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
+<footer class="sf"><a href="/about">عن Catchna</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
 </main><script>
 document.querySelectorAll('[data-ts]').forEach(function(el){var d=new Date(el.dataset.ts*1000);
 el.textContent='الساعة '+d.toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+' يوم '+d.toLocaleDateString('ar-EG',{weekday:'long'});});
@@ -3954,7 +3954,7 @@ def bot_info():
 
 BOT_PAGE = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DealHunterBot</title><body style="font-family:system-ui,sans-serif;max-width:640px;margin:40px auto;padding:0 16px;
-line-height:1.6"><h1>DealHunterBot</h1><p>DealHunterBot is the crawler of <a href="/">ScoutMM</a>, a price-comparison
+line-height:1.6"><h1>DealHunterBot</h1><p>DealHunterBot is the crawler of <a href="/">Catchna</a>, a price-comparison
 site for shoppers in Egypt. Once or twice a day it reads a few public category pages of large online stores (for
 example the mobile phones category) to know their current prices, and it sends shoppers to the store's own page to
 buy.</p><ul><li>It obeys robots.txt.</li><li>It opens one page at a time per store, with a pause between pages (a

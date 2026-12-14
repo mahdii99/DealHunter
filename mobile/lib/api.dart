@@ -6,7 +6,7 @@ import 'dart:math';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// The site's address. Build with --dart-define=API_BASE=https://scoutmm.com once the domain is bought.
+/// The site's address. Build with --dart-define=API_BASE=https://catchna.com once the domain is bought.
 const String apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https://dealhunter-opk9.onrender.com');
 
 const _cookieName = 'dh_session';
