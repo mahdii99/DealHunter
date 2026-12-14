@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -223,6 +223,12 @@ async def sitemap(request: Request):
     return Response('<?xml version="1.0" encoding="UTF-8"?>'
                     f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>',
                     media_type="application/xml")
+
+
+@app.get(f"/{indexnow.KEY}.txt")
+def indexnow_key():
+    """IndexNow's proof that the address list came from this site (app/indexnow.py)."""
+    return Response(indexnow.KEY, media_type="text/plain")
 
 
 @app.get("/{name}.html")
@@ -1627,6 +1633,7 @@ async def _clock_pages() -> None:
     finally:
         agent.llm.background_end(token)
         await asyncio.to_thread(give_back_memory)
+    await _tell_search_engines()
 
 
 async def _clock_watches() -> None:
@@ -2571,10 +2578,23 @@ async def build_pages(request: Request, limit: int = Query(pages.MAX_PAGES, ge=1
     _started("pages")
     token = agent.llm.background()  # waits for shoppers' searches
     try:
-        return await pages.build(limit)
+        got = await pages.build(limit)
     finally:
         agent.llm.background_end(token)
         await asyncio.to_thread(give_back_memory)
+    return {**got, "indexnow": await _tell_search_engines()} if isinstance(got, dict) else got
+
+
+async def _tell_search_engines() -> dict:
+    """After the product pages are checked again: Bing and the other IndexNow engines get the pages' addresses
+    (app/indexnow.py), so new and changed prices show up in their results within hours."""
+    try:
+        listed = await _db(pages.listed, default=[]) or []
+        index = await _price_index(listed)
+        return await indexnow.submit(indexnow.page_urls(listed, list(index)))
+    except Exception as e:  # a search-engine ping never fails the price job
+        log.warning("indexnow: %s", type(e).__name__)
+        return {"sent": 0}
 
 
 @app.post("/api/cron/coupons")
