@@ -60,7 +60,9 @@ def test_page_opens_on_real_deals_shoes_and_cosmetics_first():
     claim = _deal("Claimed TV", "tvs", price=8500, was=10000)
     many = [_deal(f"Perfume {i}", "perfumes", price=800, hist=_held(now)) for i in range(main.MIN_SURE_SHOWN)]
     html = main._deals_html({"checked_at": now, "deals": [phone, claim, shoe, lipstick] + many}, "x")
-    assert 'data-kdef="sure"' in html and "💯 عروض حقيقية" in html
+    # one confirmed tab (mahdy 2026-12-14: "real" and "measured" merged), the real ones first in it
+    assert 'data-kdef="ok"' in html and html.count(main.SURE_TAB) == 1 and 'data-v="sure"' not in html
+    assert "عروض حقيقية" not in html and "قسناه بنفسنا" not in html
     order = [html.index('data-u="' + d["url"]) for d in (shoe, lipstick, phone, claim)]
     assert order == sorted(order)  # shoes/cosmetics, then other real deals, then the rest
     card = html[html.index('data-u="' + lipstick["url"]):]
@@ -70,7 +72,7 @@ def test_page_opens_on_real_deals_shoes_and_cosmetics_first():
     claim_card = html[html.index('data-u="' + claim["url"]):]
     assert "data-sure" not in claim_card[:claim_card.index("</div>")]
     few = main._deals_html({"checked_at": now, "deals": [shoe, claim]}, "x")
-    assert 'data-kdef="all"' in few and "💯 عروض حقيقية" in few
+    assert 'data-kdef="all"' in few and main.SURE_TAB in few
 
 
 def test_shoes_and_cosmetics_get_more_places_on_the_deals_page():
@@ -82,3 +84,15 @@ def test_shoes_and_cosmetics_get_more_places_on_the_deals_page():
             + [_deal(f"Nike Sneakers {i}", "shoes", price=1500, was=2500) for i in range(6)])
     first = [d["category"] for d in deals.shopper_order(rows)[:10]]
     assert first.count("makeup") == 4 and first.count("shoes") == 4 and first.count("phones") == 2
+
+
+def test_app_gets_the_real_deals_first_with_our_own_before_price():
+    """The phone app's deals tab matches /deals: the real (💯) deals first and counted as confirmed, with the price
+    we saw ourselves, not the store's crossed-out one."""
+    now = time.time()
+    claim = _deal("Claimed TV", "tvs", price=8500, was=10000)
+    lipstick = _deal("Maybelline Lipstick", "makeup", price=200, was=400, hist=_held(now, 250, then=200))
+    got = main._deals_for_app([claim, lipstick])
+    assert [d["title"] for d in got] == ["Maybelline Lipstick", "Claimed TV"]
+    assert got[0]["proven"] and got[0]["sure"] and got[0]["was"] == 250 and got[0]["pct"] == 20
+    assert not got[1]["proven"] and got[1]["sure"] is None

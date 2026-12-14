@@ -17,7 +17,7 @@ class _DealsScreenState extends State<DealsScreen> {
   List<Map<String, dynamic>>? _deals;
   num? _checkedAt;
   String? _error;
-  String _kind = 'ok'; // ok = measured by us, store = the store's claim, all
+  String _kind = 'ok'; // ok = measured by us (the real 💯 ones first), store = the store's claim, all
   String? _cat;
   String? _store;
   String _sort = ''; // '' best first (the site's order), pct, low, high
@@ -35,11 +35,12 @@ class _DealsScreenState extends State<DealsScreen> {
       final d = await Api.instance.deals();
       final list = (d['deals'] as List? ?? []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
       final ok = list.where((x) => x['proven'] == true).length;
+      final real = list.where((x) => x['sure'] != null).length;
       setState(() {
         _deals = list;
         _checkedAt = asNum(d['checked_at']);
-        // our own measured drops first, when there are enough of them to be worth a tab
-        _kind = ok >= 6 && ok < list.length ? 'ok' : 'all';
+        // opens on the confirmed tab like the site's /deals: enough measured drops, or a few real (💯) ones
+        _kind = (ok >= 12 || real >= 4) && ok < list.length ? 'ok' : 'all';
       });
     } on ApiError catch (e) {
       setState(() => _error = e.friendly);
@@ -99,8 +100,8 @@ class _DealsScreenState extends State<DealsScreen> {
             if (ok > 0 && ok < all.length)
               SegmentedButton<String>(
                 segments: [
-                  ButtonSegment(value: 'ok', label: Text('خصم مؤكد (${arNum(ok)})')),
-                  ButtonSegment(value: 'store', label: Text('كلام المتجر (${arNum(all.length - ok)})')),
+                  ButtonSegment(value: 'ok', label: Text('💯 خصم مؤكد (${arNum(ok)})')),
+                  ButtonSegment(value: 'store', label: Text('🏷️ خصومات المتاجر (${arNum(all.length - ok)})')),
                   const ButtonSegment(value: 'all', label: Text('الكل')),
                 ],
                 selected: {_kind},
@@ -202,8 +203,14 @@ class _DealCard extends StatelessWidget {
     final was = asNum(d['was']) ?? 0;
     final sure = d['proven'] == true;
     final ours = d['was_from'] == 'ours';
-    final good = d['real'] == true || d['kind'] == 'drop';
-    final why = ours
+    final real = d['sure'] is Map;
+    final good = real || d['real'] == true || d['kind'] == 'drop';
+    final days = real
+        ? (((asNum((d['sure'] as Map)['dropped']) ?? 0) - (asNum((d['sure'] as Map)['since']) ?? 0)) / 86400).round()
+        : 0;
+    final why = real
+        ? '💯 عرض حقيقي: شفناه بنفسنا بـ ${money(was)} أو أكتر في نفس الصفحة ${arNum(days)} يوم قبل ما ينزل'
+        : ours
         ? 'أرخص سعر ليه في ٣٠ يوم (كان ${money(was)} عندنا)'
         : d['kind'] == 'drop'
             ? 'أرخص سعر ليه في ٣٠ يوم'
@@ -236,6 +243,8 @@ class _DealCard extends StatelessWidget {
                 start: 8,
                 child: Badge2('خصم ${pct(asNum(d['pct'])!)}', kind: BadgeKind.deal),
               ),
+            if (real)
+              const PositionedDirectional(top: 8, end: 8, child: Badge2('💯 عرض حقيقي', kind: BadgeKind.ok)),
           ]),
           Expanded(
             child: Padding(
