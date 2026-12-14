@@ -46,7 +46,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in)
 from .ranking import rank
 from .stores import ALL_STORES
-from .stores import shopify
+from .stores import shopify, woo
 from .stores.amazon import parse_amazon_cards
 from .stores.base import DEBUG_DIR, HEADERS
 from .utils import join_url, drop_blocks, first_block, normalize, strip_tags
@@ -2678,6 +2678,31 @@ async def _branches_first(picks: list[Product], wanted: list[str]) -> tuple[list
 PLACES_SECONDS = 10  # reading the stores' branches for one answer (each store once a month)
 
 
+async def _woo_read(client: httpx.AsyncClient, url: str, kind: str) -> list[Product] | None:
+    """A WooCommerce page's products from the shop's Store API (app/stores/woo.py): a category's products, or the one
+    product of a product page. None when the shop doesn't answer as WooCommerce (its page is opened instead)."""
+    try:
+        if kind == "category":
+            api = woo.category_url(url)
+        else:
+            api = woo.id_url(url)
+            if not await fetchers.robots_allows(client, api):
+                return None
+            r = await client.get(api, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
+            if (pid := woo.product_id(r.text) if r.status_code == 200 else None) is None:
+                woo.remember(url, False)
+                return None
+            api = woo.product_url(url, pid)
+        if not await fetchers.robots_allows(client, api):
+            return None
+        r = await client.get(api, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
+    except (httpx.HTTPError, asyncio.TimeoutError):
+        return None
+    got = woo.parse(r.text, trust.store_name(url), one=kind == "product") if r.status_code == 200 else None
+    woo.remember(url, got is not None)
+    return got
+
+
 SHOP_TRUST_PREFIX = "__shoptrust__:"  # `searches` rows: a shop's real-shop signals read from its home page
 SHOP_TRUST_DAYS = 7
 
@@ -2785,6 +2810,17 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                         p.trusted = trust.is_known(u)
                         p.trust_score, p.trust_signals = score
                     return got[:MAX_PER_PAGE], ""
+            if (wk := woo.kind(u)) and (got := await _woo_read(client, u, wk)) is not None:
+                # a WooCommerce shop's page (most small furniture and home shops): its products as the shop's own
+                # data, not a 250-500 KB page whose price our readers can't tell from the related products' prices
+                if not got:  # the shop's data has no price for them ("call us"): no page read or LLM call for it
+                    return [], ""
+                score = (100, ["متجر مشهور"]) if trust.is_known(u) else await _shop_trust(client, u)
+                if score is not None:
+                    for p in got:
+                        p.trusted = trust.is_known(u)
+                        p.trust_score, p.trust_signals = score
+                    return got[:MAX_PER_PAGE], ""
             return await _fetch_page(client, sem, u)
         pages = await _within(PAGES_DEADLINE, [open_one(u) for u in urls],
                               more=(KNOWN_PAGES_EXTRA, [trust.is_known(u) for u in urls]))
@@ -2808,6 +2844,9 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                     if done is not None:
                         errors.pop(trust.domain(url), None)
                     page_products, html = res
+                    if not page_products and not html:  # read as the shop's data (WooCommerce): no product priced
+                        errors[trust.domain(url)] = "no price in its data"
+                        continue
                     if not page_products and (cur := extract_mod.foreign_currency(html)):
                         errors[trust.domain(url)] = f"prices in {cur}"  # another country's store: not worth an LLM read
                         continue
@@ -5318,7 +5357,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 if q.in_stock is False:
                     sold.add(id(p))
                     return
-                if by_link and abs(q.price - p.price) >= 1 and (html.startswith(shopify.LIVE_MARK)
+                if by_link and abs(q.price - p.price) >= 1 and (html.startswith((shopify.LIVE_MARK, woo.LIVE_MARK))
                                                                  or _price_moved(html, p.price, q.price)):
                     log.info("agent: %s price now %g (was %g)", p.store, q.price, p.price)
                     p.price, p.old_price, p.coupon_price = q.price, q.old_price, q.coupon_price
@@ -5385,6 +5424,13 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             if shopify.known(p.url) and (res := await shop_data(p)) is not None:
                 checks[i] = asyncio.ensure_future(check(p, res))
                 return res
+            if woo.known(p.url):  # a WooCommerce shop's product: its own live data (price, stock), not its page
+                async with _host_sem(p.url), sem:
+                    got = await _woo_read(client, p.url, "product")
+                if got:
+                    res = (got, woo.LIVE_MARK)
+                    checks[i] = asyncio.ensure_future(check(p, res))
+                    return res
             res = await (_fetch_page(client, sem, p.url, patient=True) if patient else _fetch_page(client, sem, p.url))
             if shopify.is_product_page(p.url, res[1]):  # checked with its live data below; next time data first
                 shopify.remember(p.url)
