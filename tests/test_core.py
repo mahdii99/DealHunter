@@ -2497,7 +2497,7 @@ def test_chat_budget_filters_results_and_carries_to_the_next_turn(monkeypatch):
 
 def test_suggestions_are_limited_to_what_the_agent_can_do():
     for prompt in (agent.UNDERSTAND_PROMPT, agent.JUDGE_PROMPT.format(
-            raw="", req="", prefs="", avoid="", minp=None, maxp=None, items="", codes="", known="", suggested="", kinds="",
+            raw="", req="", options="", prefs="", avoid="", minp=None, maxp=None, items="", codes="", known="", suggested="", kinds="",
             can_do=agent.CAN_DO)):
         assert "Offer ONLY what this site" in prompt and "cheaper offers of the same exact model" in prompt
     assert "أرخص من كده'" not in agent.JUDGE_PROMPT
@@ -2696,7 +2696,7 @@ def test_prompts_put_the_fixed_instructions_first():
     assert _fixed_prefix(one, two) > 0.95 * len(one)
 
     def judge(raw, items):
-        return agent.JUDGE_PROMPT.format(raw=raw, req="[]", prefs="[]", codes="[]", suggested="[]", kinds="", avoid="[]",
+        return agent.JUDGE_PROMPT.format(raw=raw, req="[]", options="", prefs="[]", codes="[]", suggested="[]", kinds="", avoid="[]",
                                          minp=None, maxp=None, known="", items=items, can_do=agent.CAN_DO)
     a, b = judge("سماعة جي بي ال", "0. [Jumia] JBL Tune"), judge("لابتوب لينوفو", "0. [B.TECH] Lenovo IdeaPad")
     assert _fixed_prefix(a, b) > 0.85 * len(a)
@@ -3088,7 +3088,7 @@ def test_guessed_size_is_a_preference_not_a_requirement():
 
 
 def test_judge_sees_preferences_apart_from_requirements():
-    prompt = agent.JUDGE_PROMPT.format(raw="تلاجة نو فروست", req='["No Frost"]', prefs='["smaller capacity"]',
+    prompt = agent.JUDGE_PROMPT.format(raw="تلاجة نو فروست", req='["No Frost"]', options="", prefs='["smaller capacity"]',
                                        codes="[]", suggested="[]", kinds="", avoid="[]", minp=None, maxp=22000,
                                        known="", items="0. [B.TECH] Beko NoFrost 350 L", can_do=agent.CAN_DO)
     assert 'Requirements: ["No Frost"]' in prompt and '["smaller capacity"]' in prompt
