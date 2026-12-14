@@ -25,7 +25,7 @@ ROWS = 300
 
 # how a kind is written on a chip (KIND_WORDS holds folded spellings, e.g. "ثلاجه")
 KIND_LABELS = {
-    "tv": "تليفزيون", "refrigerator": "ثلاجة", "washing machine": "غسالة", "air conditioner": "تكييف",
+    "tv": "تليفزيون", "refrigerator": "ثلاجة", "washing machine": "غسالة", "dishwasher": "غسالة أطباق", "air conditioner": "تكييف",
     "microwave": "ميكروويف", "water heater": "سخان", "cooker": "بوتاجاز", "vacuum": "مكنسة", "air fryer": "قلاية هوائية",
     "tablet": "تابلت", "phone": "موبايل", "laptop": "لابتوب", "earbuds": "سماعات", "speaker": "سماعة سبيكر",
     "watch": "ساعة سمارت", "freezer": "ديب فريزر", "fan": "مروحة", "printer": "طابعة", "router": "راوتر",

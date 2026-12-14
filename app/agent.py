@@ -692,6 +692,7 @@ def keep_followup_words(plan: dict, newest: str, current: str) -> None:
     missing = [a for a in amounts_in(newest)
                if not set(re.findall(r"\d+(?:[.,]\d+)?", _fold(a).translate(_AR_DIGITS))) <= have]
     if not missing:
+        keep_followup_condition(plan, newest, current)
         return
     add = " ".join(missing)
     log.info("agent: the planner left out %r the shopper just wrote: added to the request and the searches", add)
@@ -705,6 +706,33 @@ def keep_followup_words(plan: dict, newest: str, current: str) -> None:
     product = plan.get("product")
     if isinstance(product, dict) and not product.get("size") and len(missing) == 1:
         product["size"] = missing[0]
+    plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", [])
+
+
+def keep_followup_condition(plan: dict, newest: str, current: str) -> None:
+    """A condition the shopper just added ("تكون بتقيس الضغط" after "ساعة ذكية") is searched, when the planner
+    copied the old request word for word and its search fields say nothing of it: the saved answer for "ساعة ذكية"
+    came back with a question instead (live 2026-12-14). A question about the results is not a condition."""
+    request = str(plan.get("request") or "")
+    if _fold(request).strip() != _fold(current).strip() or newest.strip().endswith(("?", "؟")):
+        return
+    said = [t for t in [request, *(plan.get("requirements") or []), *(plan.get("preferences") or []),
+                        *(plan.get("web_queries") or [])] if isinstance(t, str)]
+    if not _not_in(_content_words(newest), said):
+        return
+    add = re.sub(r"\s+", " ", without_budget(newest)).strip(" .،,!")[:80]
+    if not add:
+        return
+    log.info("agent: the planner left out the condition %r the shopper just wrote: added to the request", add)
+    plan["request"] = f"{current} {add}".strip()
+    reqs = [r for r in plan.get("requirements") or [] if isinstance(r, str)]
+    plan["requirements"] = reqs + [add]
+    if isinstance(plan.get("web_queries"), list) and plan["web_queries"]:
+        plan["web_queries"] = [f"{plan['web_queries'][0]} {add}"] + plan["web_queries"][1:]
+    eng = english_words(add)
+    if eng and isinstance(plan.get("queries"), list) and plan["queries"]:
+        plan["queries"] = [f"{plan['queries'][0]} {eng}"] + plan["queries"][1:]
+    plan.pop("asked_while_searching", None)  # (its question asked what matters to them: this message said it)
     plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", [])
 
 
@@ -760,32 +788,39 @@ def own_words_query(plan: dict, said: str) -> None:
     """The shopper's own words are searched as they wrote them when no web query has them: a small planner turned
     "ميكب بيز" (a makeup base / primer, in shop slang) into "مستحضرات تجميل مكياج مصر" and the answer was powders and
     palettes (live 2026-12-14). The shop slang they use is how the stores that sell it name it."""
-    from .query import STOPWORDS, _FOLLOW_WORDS
     queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]
     if not queries or set_kinds(plan):
         return
-    text = _fold(without_budget(said))
-    skip = STOPWORDS | FILLER | _FOLLOW_WORDS | {"عايز", "عاوز", "محتاج", "عايزه", "عاوزه", "محتاجه", "ابغى", "اريد",
-                                                 "بتاع", "بتاعت", "بتاعه", "بتوع", "تكون", "يكون"}
-    words = [w for w in re.findall(r"[^\W\d_]{3,}", text)
-             if w not in skip and w.removeprefix("ال") not in skip and re.search(r"[\u0621-\u064a]", w)]
-    have = _fold(" ".join(queries))
-    def key(w: str) -> str:  # spelling variants alike ("تلاجه"/"ثلاجة", "برفانات"/"برفان")
-        return w.removeprefix("ال").translate(str.maketrans("ثذظ", "تدض"))[:4]
-    keys = {key(w) for w in re.findall(r"[\u0621-\u064a]{3,}", have)}
-    sounds = {ar_skeleton(w) for w in re.findall(r"[\u0621-\u064a]{3,}", have)}
-
-    def covered(w: str) -> bool:  # the word, its spelling variant or its Latin name ("نايكي"/"Nike")
-        return (w in have or _stem(w) in have or key(w) in keys or ar_skeleton(w) in sounds
-                or any(heard_name(q, w) for q in queries))
+    words = _content_words(said)
     if plan.get("need_based") is True or len(words) > OWN_WORDS_MAX:
         return  # a described need ("حاجة أنضف بيها السجاد"): the planner's product name is the search, not the story
-    if words and not all(covered(w) for w in words):
+    if missing := _not_in(words, queries):
         own = re.sub(r"\s+", " ", without_budget(said)).strip()[:120]
         if own and _fold(own) not in {_fold(q) for q in queries}:
             plan["web_queries"] = [own] + queries[:MAX_WEB_QUERIES - 1]
-            log.info("agent: the shopper's own words %r searched too (no web query had %s)", own,
-                     [w for w in words if not covered(w)])
+            log.info("agent: the shopper's own words %r searched too (no web query had %s)", own, missing)
+
+
+def _content_words(text: str) -> list[str]:
+    """The Arabic words of a message that say something about the product (not "عايز", "بتاع", "لو سمحت")."""
+    from .query import STOPWORDS, _FOLLOW_WORDS
+    skip = STOPWORDS | FILLER | _FOLLOW_WORDS | {"عايز", "عاوز", "محتاج", "عايزه", "عاوزه", "محتاجه", "ابغى", "اريد",
+                                                 "بتاع", "بتاعت", "بتاعه", "بتوع", "تكون", "يكون"}
+    return [w for w in re.findall(r"[^\W\d_]{3,}", _fold(without_budget(text)))
+            if w not in skip and w.removeprefix("ال") not in skip and re.search(r"[\u0621-\u064a]", w)]
+
+
+def _not_in(words: list[str], texts: list[str]) -> list[str]:
+    """The words none of these texts has, as written, in another spelling ("تلاجه"/"ثلاجة", "برفانات"/"برفان") or
+    by their Latin name ("نايكي"/"Nike")."""
+    have = _fold(" ".join(texts))
+
+    def key(w: str) -> str:
+        return w.removeprefix("ال").translate(str.maketrans("ثذظ", "تدض"))[:4]
+    found = re.findall(r"[\u0621-\u064a]{3,}", have)
+    keys, sounds = {key(w) for w in found}, {ar_skeleton(w) for w in found}
+    return [w for w in words if not (w in have or _stem(w) in have or key(w) in keys or ar_skeleton(w) in sounds
+                                     or any(heard_name(t, w) for t in texts))]
 
 
 MAX_KINDS = 4  # kinds of a set searched (one web query each: 2 searches per kind)
