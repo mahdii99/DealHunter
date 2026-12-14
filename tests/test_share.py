@@ -41,5 +41,7 @@ def test_every_static_page_names_its_own_address_for_search_engines():
     site = next(x for x in data["@graph"] if x["@type"] == "WebSite")
     assert site["name"] == "Catchna" and "كاتشنا" in site["alternateName"] and site["url"] == "https://example.test/"
     assert '<link rel="canonical" href="https://example.test/">' in home
+    org = next(x for x in data["@graph"] if x["@type"] == "Organization")
+    assert "https://www.instagram.com/catch.na/" in org["sameAs"] and len(org["sameAs"]) == 3
     for page in ("about", "contact", "privacy", "terms"):
         assert f'<link rel="canonical" href="https://example.test/{page}">' in c.get(f"/{page}").text
