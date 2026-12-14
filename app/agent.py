@@ -5700,6 +5700,23 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
     return [p for p in picks if p.verified], unchecked, gone
 
 
+_STORE_WORDS = {name: host for host, name in coupons.STORE_NAMES.items()} | {
+    "امازون": "amazon.eg", "جوميا": "jumia.com.eg", "نون": "noon.com"}
+
+
+def _names_unshown(sentence: str, picks: list[Product]) -> bool:
+    """The sentence names a store, or a Latin-script product name, that no card under it carries (live 2026-12-14:
+    "the best choice is the Miza jacket on Amazon" over one Jumia card: the judge's pick that the page checks dropped)."""
+    shown = " ".join(f"{p.title} {p.store} {urlparse(p.url).netloc}" for p in picks)
+    folded = f" {_fold(shown)} "
+    for word, host in _STORE_WORDS.items():
+        if re.search(rf"(?<![\u0600-\u06ff]){re.escape(word)}(?![\u0600-\u06ff])", sentence) and \
+                not any(host.split(".")[0] in _fold(f"{p.store} {p.url}") for p in picks):
+            return True
+    return any(f" {w} " not in folded and w not in folded
+               for w in re.findall(r"[a-z][a-z0-9]{2,}", _fold(re.sub(r"[\u0600-\u06ff]+", " ", sentence))))
+
+
 def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
@@ -5707,7 +5724,7 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
     sentences = [x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)]
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
-        sentences = [x for x in sentences if _brands_in(x) <= have]
+        sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
     keep = without_counts(" ".join(sentences))
     if not picks:
         return keep
