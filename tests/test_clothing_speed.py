@@ -390,3 +390,13 @@ def test_a_marketplace_product_s_sizes_with_buyable_flags_are_its_options():
     html = ('<html><script>window.__STORE__={"products":[{"simples":['
             '{"sku":"a","name":"43","isBuyable":false},{"sku":"b","name":"44","isBuyable":true}]}]}</script></html>')
     assert extract.variant_stock(html) == [("43", False, None), ("44", True, None)]
+
+
+def test_the_summary_never_recommends_an_item_or_store_that_no_card_shows():
+    """Live 2026-12-14: "the best choice is the Miza jacket on Amazon" over one Jumia card."""
+    from app.models import Product as P
+    picks = [P("Jumia", "جاكيت شتوي أولادي مبطن", 619, "https://www.jumia.com.eg/kids-jacket-123.html")]
+    text = agent._honest_summary("أفضل خيار هو جاكيت Miza المتاح على أمازون. الجاكيت ده مبطن ودافي. "
+                                 "جاكيت جوميا ده مناسب للسن.", picks)
+    assert "Miza" not in text and "أمازون" not in text
+    assert "مبطن ودافي" in text and "مناسب للسن" in text
