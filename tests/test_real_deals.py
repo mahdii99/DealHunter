@@ -1,5 +1,6 @@
 """The real deals section (mahdy 2026-12-11): only drops we saw ourselves on the same store page, the higher price
 held for a week or more before it, never the store's crossed-out number; shoes and cosmetics first."""
+import hashlib
 import time
 
 from app import deals, main
@@ -7,8 +8,14 @@ from app import deals, main
 DAY = 86400
 
 
+def _letters(title: str) -> str:
+    """A stable page name with no digits (hash() changes every run, and a card's link with "400" in it failed a check
+    that the store's 400 isn't shown)."""
+    return hashlib.md5(title.encode()).hexdigest().translate(str.maketrans("0123456789", "ghijklmnop"))
+
+
 def _deal(title, cat="phones", price=100, was=150, hist=None, **kw):
-    return {"title": title, "store": "Jumia", "url": f"https://www.jumia.com.eg/{abs(hash(title))}.html", "image": None,
+    return {"title": title, "store": "Jumia", "url": f"https://www.jumia.com.eg/{_letters(title)}.html", "image": None,
             "price": price, "was": was, "pct": round((was - price) / was * 100), "kind": "store", "category": cat,
             "hist": hist or [], **kw}
 
