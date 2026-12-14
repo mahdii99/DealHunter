@@ -166,3 +166,16 @@ def test_a_question_about_a_named_kind_searches_it_meanwhile(monkeypatch):
     monkeypatch.setattr(llm, "ask_json", gift)
     plan = asyncio.run(agent.plan_turn([{"role": "user", "text": "هدية لماما"}], market_check=False))
     assert plan["action"] == "ask"
+
+
+def test_the_named_brand_gets_the_judge_places_first():
+    """Live 2026-12-14: cheapest-first, no-name and other-brand shoes filled the judge's 50 places and the Nike
+    sneakers (3,000+) never reached it: 0-1 results for "كوتشي نايكي مقاس 43"."""
+    cheap = [Product("Jumia", f"Roadwalker حذاء رياضي رجالي {i}", 300 + i, f"https://jumia.com.eg/r{i}") for i in range(60)]
+    nike = [Product("Jumia", "Nike Air Winflo 11 Running Shoes Black", 3500, "https://jumia.com.eg/n1"),
+            Product("rozks.com", "كوتشي نايك اير فورس", 599, "https://rozks.com/n2")]
+    got = agent._candidates(cheap + nike, {"product": {"kind": "sneakers", "brand": "Nike"}})
+    assert [p.url for p in got[:2]] == ["https://rozks.com/n2", "https://jumia.com.eg/n1"]
+    assert len(got) == agent.MAX_CANDIDATES
+    # no brand named: cheapest first as before
+    assert agent._candidates(cheap + nike, {"product": {"kind": "sneakers"}})[0].price == 300

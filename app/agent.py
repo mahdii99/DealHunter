@@ -35,7 +35,7 @@ from . import extract as extract_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
 from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
-                    unknown_names)
+                    unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
@@ -3231,6 +3231,18 @@ def _misses_named_brand(p: Product, plan: dict, lines: set[str] | None = None) -
         and not (_brands_in(title) & set(brands))
 
 
+def _names_any_brand(title: str, brands: list[str]) -> bool:
+    """The title names one of these brands (English or the Arabic shoppers write: "نايك", "نايكي")."""
+    folded = _fold(title or "")
+    if any(re.search(rf"(?<![a-z0-9]){re.escape(b)}(?![a-z0-9])", folded) or names_brand(title or "", b)
+           for b in brands) or _brands_in(title or "") & set(brands):
+        return True
+    # the brand written in Arabic letters ("نايك", "اديداس"): the same consonants. Only the order of what the judge
+    # sees depends on it, never what is shown
+    sounds = {k for b in brands for k in latin_skeletons(b) if len(k) >= 2}
+    return any(ar_skeleton(w) in sounds for w in re.findall(r"[\u0621-\u064a]{4,}", title or ""))
+
+
 def _brands_in(text: str) -> set[str]:
     """Every brand (query.BRANDS) a text names, in English or Arabic ("جي بي ال", "انكر"), as whole words."""
     words = set(re.findall(r"[a-z0-9]+", _fold(text)))
@@ -3259,6 +3271,17 @@ def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
     """What the judge sees, cheapest first: each store's PER_STORE_FIRST cheapest and every discounted offer get
     in before the remaining places go to the cheapest of the rest. One store's long listing page then can't fill
     every place, and a product that only one store sells still gets all the places it needs."""
+    brands = _named_brands(plan or {})
+    if brands:
+        # the shopper named the brand: its offers get the places first, then the rest (cheapest first in each). By
+        # price alone, cheap no-name and other-brand shoes filled all 50 places and every Nike on Jumia's Nike page
+        # (3,000+) was left out (live 2026-12-14: "كوتشي نايكي مقاس 43", 0-1 results)
+        named = [p for p in pool if _names_any_brand(p.title, brands)]
+        if named:
+            got = _candidates(named, {**(plan or {}), "product": {}})
+            have = {id(p) for p in got}
+            rest = _candidates([p for p in pool if id(p) not in have], {**(plan or {}), "product": {}})
+            return got + rest[:max(0, MAX_CANDIDATES - len(got))]
     pool = _varied(sorted(pool, key=_paid), plan, PER_MODEL_FIRST)  # for a need, every model gets its places
     first, per = [], {}
     for p in pool:
