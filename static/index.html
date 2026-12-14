@@ -957,6 +957,7 @@ function render(d, turn) {  // one assistant turn
     (d.review_failed && (d.query || d.request) ? `<div class="chips"><button class="chip" type="button" data-say="${esc(d.query || d.request)}">${L('جرّب تاني', 'Try again')}</button></div>` : '') +
     (d.deals_link ? `<div class="chips"><a class="deals-btn" href="/deals">${esc(t('dealsBtn'))}</a></div>` : '') +
     (d.more_stores && d.results.length && !d.pending ? `<div class="chips"><button class="chip more" type="button" data-more="1">${t('moreStores')}</button></div>` : '') +
+    (d.ask_after && !d.pending ? `<div class="und">${esc(d.ask_after)}</div>` : '') +
     (d.suggestions && d.suggestions.length ? nexts(d.suggestions)
       : d.results.length ? `<div class="hint-line">${L('عايز تغيّر حاجة؟ اكتبها تحت، مثلاً: ماركة معينة، أرخص، لون تاني.', 'Want to change something? Type it below, e.g. a brand, cheaper, another color.')}</div>` : '');
 }
@@ -965,7 +966,7 @@ function said(d) {  // what the assistant "said", so the next message is underst
   if (d.action === 'answer') return d.answer + (d.table ? ' ' + d.table.rows.map(r => r.join(': ')).join('; ') : '');
   if (d.action === 'recommend') return d.answer + ' Suggested: ' + (d.recommendations || []).map(r => r.name).join('; ');
   const top = d.results.slice(0, 5).map((p, i) => `${i + 1}) ${p.title} - ${p.price} ${d.market || 'EGP'} (${p.store})`).join('; ');
-  return [d.understood, d.summary, top && 'Shown: ' + top].filter(Boolean).join(' ');
+  return [d.understood, d.summary, top && 'Shown: ' + top, d.ask_after].filter(Boolean).join(' ');
 }
 function add(cls, html, scroll = true) {
   const el = document.createElement('div'); el.className = cls; el.innerHTML = html; chat.appendChild(el);
@@ -1076,7 +1077,9 @@ async function send(text, opts = {}) {
     if (myTurns && myTurns !== turns) return;  // the shopper opened another chat meanwhile
     if (d.action === 'search') currentRequest = d.request || currentRequest;
     // what the agent said it understood, as the shopper read it while it searched, stays on the answer
-    if (d.action === 'search' && run.reply && !run.steered.length) d.understood = run.reply;
+    // (not when its question waits under the offers: the line on top says what was found)
+    if (d.action === 'search' && run.reply && !run.steered.length && !d.ask_after) d.understood = run.reply;
+    if (d.action === 'ask' && d.new_request && d.request) currentRequest = d.request;  // a question about a new request
     const msg = {role: 'assistant', text: said(d).slice(0, 1500)};
     if (histIdx === null) { histIdx = history.length; history.push(msg); run.inHistory = true; } else history[histIdx] = msg;
     const idx = earlyIdx ?? (interimShown ? Number(a.dataset.turn) : shown.length);

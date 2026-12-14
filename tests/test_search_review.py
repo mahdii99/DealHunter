@@ -1,0 +1,139 @@
+"""Search review 2026-12-14 (mahdy's screenshots and a live run of 15 requests): "18 قدم" after "عايز تلاجه" was
+lost (the perfumes on screen came back, or the plain fridge answer), Samsung phones in a 10k budget were all "another
+model", three decants of one perfume were the first cards, and the planner's question sat on top of 20 offers."""
+import asyncio
+
+from app import agent, llm, main
+from app.models import Product
+from app.query import amounts_in, another_product, named_model, only_amount, without_budget
+
+
+def test_a_request_with_the_budget_range_added_has_no_budget_number_left():
+    asked = "موبايل سامسونج في حدود 10 الاف"
+    with_range = f"{asked} ({agent.price_range_text(7000, 10500)})"
+    assert without_budget(with_range) == "موبايل سامسونج"
+    assert not named_model(agent.english_words(without_budget(with_range)))  # no "Samsung 10" model
+    a07 = Product("B.TECH", "Samsung Galaxy A07s , 64 GB , 4 GB , 4G LTE , Dual-SIM - Black", 8500, "https://btech.com/a07s")
+    agent._label_other_models([a07], with_range)
+    assert not a07.alternative and not a07.other_model
+    assert without_budget("ريلمي 12 برو") == "ريلمي 12 برو"
+    assert without_budget("تلاجة 18 قدم تحت 30 الف") == "تلاجة 18 قدم"
+
+
+def test_a_size_alone_adds_to_the_request_never_another_product():
+    for said in ("18 قدم", "١٨ قدم", "مقاس 43", "256 جيجا", "1.5 حصان", "13 فرد", "تحت 5000"):
+        assert only_amount(said), said
+        assert not another_product(said, "برفانات لطافة أصلية"), said
+    for said in ("دمبل 10 كيلو", "حلة ضغط 6 لتر", "بس سامسونج", "عايز تلاجه 18 قدم"):
+        assert not only_amount(said), said
+    assert amounts_in("عايزها 16 قدم نو فروست تحت 20 الف") == ["16 قدم"]
+
+
+def test_a_size_the_planner_left_out_of_a_follow_up_is_added():
+    plan = {"action": "search", "request": "تلاجه", "queries": ["refrigerator"],
+            "web_queries": ["اسعار الثلاجات في مصر"], "requirements": [], "product": {"kind": "refrigerator", "size": None},
+            "understood": "تمام، هندور على أسعار الثلاجات"}
+    agent.keep_followup_words(plan, "18 قدم", "تلاجه")
+    assert plan["request"] == "تلاجه 18 قدم"
+    assert plan["queries"] == ["refrigerator 18 ft"] and plan["web_queries"] == ["اسعار الثلاجات في مصر 18 قدم"]
+    assert plan["requirements"] == ["18 قدم"] and plan["product"]["size"] == "18 قدم"
+    assert "18 قدم" in plan["understood"]
+    # the planner kept it, a new request, or no amount at all: nothing changes
+    for p, newest in [({"action": "search", "request": "تلاجة 18 قدم"}, "١٨ قدم"),
+                      ({"action": "search", "request": "حلة ضغط", "new_request": True}, "6 لتر"),
+                      ({"action": "search", "request": "تلاجة نو فروست"}, "عايزها نو فروست")]:
+        before = dict(p)
+        agent.keep_followup_words(p, newest, "تلاجه")
+        assert p == before
+
+
+def test_what_is_written_while_a_new_request_is_understood_waits_for_it(monkeypatch):
+    """Live 2026-12-14: "عايز تلاجه" sent under the Lattafa perfumes, then "18 قدم" while it ran: read against the
+    perfumes (the request of the turn before), it was another product, the fridge search stopped and the perfumes
+    came back. Now it waits for the fridge turn's plan and is read against the fridge."""
+    seen = {}
+
+    async def fake_plan(messages, current="", shown=None, price=(None, None), hits=None, hits_for="",
+                        market_check=True):
+        seen["current"] = current
+        return {"action": "search", "request": "تلاجه 18 قدم", "product": {"kind": "refrigerator"},
+                "new_request": False, "max_price": None, "min_price": None, "reply": "تمام"}
+    monkeypatch.setattr(agent, "plan_turn", fake_plan)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(main, "client_id", lambda request: None)
+    monkeypatch.setattr(main, "STEER_PLAN_WAIT", 3)
+    steer = agent.Steer(None)
+    steer.request, steer.planned = "برفانات لطافة أصلية", False
+    main._STEERS["f1" * 12] = steer
+
+    async def go():
+        import httpx
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+            post = asyncio.create_task(c.post("/api/chat/steer", json={
+                "run_id": "f1" * 12, "request": "برفانات لطافة أصلية",
+                "messages": [{"role": "user", "text": "عايز تلاجه"}, {"role": "user", "text": "18 قدم"}]}))
+            await asyncio.sleep(0.3)
+            token = agent.STEER.set(steer)
+            try:
+                main._settle_steer({"request": "تلاجه", "product": {"kind": "refrigerator"}}, "عايز تلاجه",
+                                   "برفانات لطافة أصلية")
+            finally:
+                agent.STEER.reset(token)
+            return (await post).json()
+    try:
+        got = asyncio.run(go())
+    finally:
+        main._STEERS.pop("f1" * 12, None)
+    assert seen["current"] == "تلاجه"
+    assert got["live"] is True and got["applied"] is True and steer.texts == ["18 قدم"]
+
+
+def test_a_question_about_a_new_request_carries_that_request(monkeypatch):
+    async def fake_plan(*a, **kw):
+        return {"action": "ask", "question": "كام قدم؟", "options": [], "request": "تلاجة", "new_request": True,
+                "max_price": None, "min_price": None, "reply": "كام قدم؟"}
+    monkeypatch.setattr(agent, "plan_turn", fake_plan)
+    monkeypatch.setattr(llm, "available", lambda: True)
+
+    async def no_hits(words):
+        return []
+    monkeypatch.setattr(agent, "shopper_hits", no_hits)
+    turn = main.ChatTurn(messages=[{"role": "user", "text": "برفانات لطافة"}, {"role": "assistant", "text": "دي العروض"},
+                                   {"role": "user", "text": "عايز تلاجه"}], request="برفانات لطافة أصلية",
+                         shown=[{"title": "Lattafa Yara 100ml", "price": 1305, "store": "Bloom"}])
+    d = asyncio.run(main._chat_turn_in_market(turn, None, 0))
+    assert d["action"] == "ask" and d["request"] == "تلاجة" and d["new_request"] is True
+
+
+def test_the_question_asked_with_offers_waits_under_them(monkeypatch):
+    async def fake_plan(*a, **kw):
+        return {"action": "search", "asked_while_searching": True, "request": "برفانات لطافة أصلية",
+                "reply": "تحبي ريحة للنساء ولا للرجال؟", "understood": "تحبي ريحة للنساء ولا للرجال؟",
+                "max_price": None, "min_price": None, "suggestions": ["للنساء", "للرجال"]}
+
+    async def fake_search(q, plan=None, budget_text=None):
+        return {"results": [{"title": "Lattafa Yara 100ml", "price": 1305, "store": "Bloom", "url": "https://b/y"}],
+                "understood": plan["understood"], "suggestions": ["للنساء", "للرجال"]}
+
+    async def no_hits(words):
+        return []
+    monkeypatch.setattr(agent, "plan_turn", fake_plan)
+    monkeypatch.setattr(agent, "shopper_hits", no_hits)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(main, "_search", fake_search)
+    turn = main.ChatTurn(messages=[{"role": "user", "text": "عايز برفانات بتاعت لطافه بس تكون اصليه"}])
+    d = asyncio.run(main._chat_turn_in_market(turn, None, 0))
+    assert d["ask_after"] == "تحبي ريحة للنساء ولا للرجال؟"
+    assert d["understood"] == "دي العروض اللي لقيتها لـبرفانات لطافة أصلية."
+
+
+def test_a_decant_goes_after_the_full_bottles():
+    decant = Product("ourscent.online", "Mishlah Lattafa Perfumes — تقسيمة ٣ مل", 139, "https://ourscent.online/d3")
+    bottle = Product("Bloom Pharmacy", "Lattafa Yara EDP For Women - 100ml", 1305, "https://bloom/yara")
+    agent._judge_flags(decant, {"small": True})
+    agent._judge_flags(bottle, {})
+    assert decant.variant == agent.SMALL_SIZE_LABEL and not decant.best_deal
+    assert [p.url for p in agent._show_order([decant, bottle])] == [bottle.url, decant.url]
+    decant.fit_rank, bottle.fit_rank = 0, 1  # (a need: the judge's order, the small sizes still after)
+    assert [p.url for p in agent._show_order([decant, bottle])] == [bottle.url, decant.url]

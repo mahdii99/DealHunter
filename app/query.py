@@ -136,8 +136,16 @@ def latest_budget(said: str) -> tuple[float | None, float | None, list[str]]:
 def without_budget(text: str) -> str:
     """The request without its budget ("في حدود 15 ألف"): a price is not a product word to search or match."""
     text = normalize(text or "")
-    for phrase in budget_in(text)[2]:
-        text = text.replace(phrase, " ")
+    # every budget it states: "في حدود 10 الاف (السعر من 7000 لحد 10500 ج.م)" (the request with the range in force
+    # added to it) has two, and budget_in reads one at a time (live 2026-12-14: the "10" left behind read as a model
+    # number, "Samsung 10", and every Samsung phone in the budget was shown as "another model")
+    for _ in range(4):
+        phrases = [p for p in budget_in(text)[2] if p.strip() and p in text]
+        if not phrases:
+            break
+        for phrase in phrases:
+            text = text.replace(phrase, " ")
+    text = re.sub(r"\(\s*(?:السعر)?\s*\)", " ", text)  # (the brackets the range was written in)
     return re.sub(r"\s+", " ", text).strip()
 
 
@@ -1084,12 +1092,37 @@ _FOLLOW_WORDS = {
 _FOLLOW_START = re.compile(r"^\s*(?:بس|و|مش|من غير|يكون|تكون|يبقى|ويكون|او|أو|ولا|طب|طيب|لا|بدل)(?:\s|$)")
 
 
+def amounts_in(text: str) -> list[str]:
+    """The sizes and amounts the shopper wrote, without their budget ("18 قدم", "مقاس 43", "256 جيجا", "1.5 حصان"):
+    each number with the word next to it, as they wrote it."""
+    text = without_budget(text)
+    return [re.sub(r"\s+", " ", m.group(0)).strip()
+            for m in re.finditer(r"(?:(?:مقاس|سعة|سعه|size)\s*)?\d+(?:[.,]\d+)?(?:\s*[^\W\d_]+)?", text)]
+
+
+def only_amount(text: str) -> bool:
+    """The message is only a size or an amount ("18 قدم", "مقاس 43", "256 جيجا", "تحت 5000"): it adds to the request
+    being searched, never another product (live 2026-12-14: "18 قدم" right after "عايز تلاجه" was searched as
+    something else)."""
+    t = normalize(text or "")
+    if not re.search(r"\d", t) or kinds_in(english_words(t)):
+        return False
+    words = [w for w in re.split(r"\s+", without_budget(t)) if w and not re.fullmatch(r"\d+(?:[.,]\d+)?", w)]
+    # every other word names the unit or says it's a size ("دمبل 10 كيلو" names a product: not only an amount)
+    return len(words) <= 2 and all(w in _SIZE_WORDS or wanted_sizes(english_words(f"5 {w}")) for w in words)
+
+
+_SIZE_WORDS = {"مقاس", "سعة", "سعه", "size", "فرد", "افراد", "أفراد", "متر", "سم", "cm", "m", "مقاسه", "مقاسها"}
+
+
 def another_product(newest: str, earlier: str) -> bool:
     """With no model to read the chat: whether the newest message asks for another product than the earlier request
     ("حلة ضغط 6 لتر" after "دمبل 10 كيلو"), not something to add to it ("بس يكون خفيف", "اللون الاسود"). Then it is
     searched alone: glued to the earlier request it searched the old product again (live 2026-12-07)."""
     if not (earlier or "").strip():
         return True
+    if only_amount(newest):  # "18 قدم", "مقاس 43": the size of what is being searched
+        return False
     new_kinds = kinds_in(english_words(newest))
     if new_kinds:  # it names a kind of product: another one than the earlier request's
         return not new_kinds & kinds_in(english_words(earlier))

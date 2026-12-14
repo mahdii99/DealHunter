@@ -120,6 +120,7 @@ def _stream_with_steer(monkeypatch, plan_for_steer: dict):
     async def fake_turn(turn, client=None, user=None):
         steer = agent.STEER.get()
         steer.product = {"kind": "washing machine", "brand": "Toshiba"}  # (run() sets it from the first plan)
+        steer.planned = True  # (main._settle_steer, once the turn is understood)
         for _ in range(200):
             if steer.waiting():
                 break
