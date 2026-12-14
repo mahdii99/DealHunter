@@ -90,6 +90,7 @@ async def _load_saved_state() -> None:
             log.info("removed %d old price-drop alerts", n)
     except Exception:
         log.exception("removing old price-drop alerts failed")
+    await _quiet(_read_deals())  # the deals list is ready before the first visitor asks for /deals
 
 
 @asynccontextmanager
@@ -2885,9 +2886,54 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             .replace("{BODY}", form + body + lists + add))
 
 
+DEALS_WAIT = 8               # seconds a visitor waits for the database's list when there's no copy to show
+DEALS_KEEP_SECONDS = 120     # a kept copy older than this is shown while the list is read again in the background
+_DEALS_READ: dict = {}       # {"task": the database read running now}: visitors share one read
+
+
+async def _read_deals() -> dict:
+    """deals.current() from the database, kept for the next visitors (one read at a time, shared)."""
+    task = _DEALS_READ.get("task")
+    if task is None or task.done():
+        task = asyncio.ensure_future(asyncio.to_thread(lambda: deals.remember(deals.current())))
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())  # a failed read is logged by the caller
+        _DEALS_READ["task"] = task
+    return await asyncio.shield(task)
+
+
+async def _deals_now() -> dict | None:
+    """The shown deals list without making a visitor hang on a busy database: the kept copy (read again in the
+    background once it's DEALS_KEEP_SECONDS old), and the database only when no copy is there or a newer list was
+    saved, for at most DEALS_WAIT seconds; then the copy anyway. None only when there's no copy and the database
+    didn't answer (just after a restart): the page says to come back in a moment, never "no deals"."""
+    kept = deals.kept()
+    if kept and not kept["stale"]:
+        if time.time() - kept["at"] > DEALS_KEEP_SECONDS:
+            _later(_quiet(_read_deals()))
+        return deals.still_shown(kept["got"])
+    try:
+        return await asyncio.wait_for(_read_deals(), DEALS_WAIT)
+    except Exception as e:  # busy (the read goes on and is kept when it ends) or failed
+        log.warning("deals list: database %s, showing %s", type(e).__name__ or "busy",
+                    "the kept copy" if kept else "the come-back page")
+        return deals.still_shown(kept["got"]) if kept else None
+
+
+async def _quiet(coro) -> None:
+    try:
+        await coro
+    except Exception as e:
+        log.warning("deals list: background read failed: %s", type(e).__name__)
+
+
+DEALS_NOT_READY = "لحظة، بنجهز العروض. الصفحة هتفتح لوحدها كمان ثواني."
+
+
 @app.get("/api/deals")
 async def deals_api():
-    got = await _db(deals.current, default={"checked_at": None, "deals": []})
+    got = await _deals_now()
+    if got is None:
+        raise HTTPException(503, DEALS_NOT_READY, headers={"Retry-After": "15"})
     _deals_later(got)
     # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
     # (deals.proven) and the section's Arabic name come with each deal
@@ -2907,14 +2953,20 @@ _DEALS_PAGE: dict = {}
 @app.get("/deals")
 async def deals_page(request: Request):
     """Today's best deals, as a plain page search engines can read (people find it from Google)."""
-    got = await _db(deals.current, default={"checked_at": None, "deals": []})
-    _deals_later(got)
+    got = await _deals_now()
     site = _site(request)
+    if got is None:  # just restarted and the database is busy: come back in a moment (search engines: 503 = later)
+        page = (_shell("deals", site, '<meta http-equiv="refresh" content="6">').replace("{TITLE}", "عروض النهارده").replace("{DESC}", DEALS_NOT_READY)
+                .replace("{H1}", "عروض النهارده").replace("{LEAD}", DEALS_NOT_READY).replace("{BODY}", ""))
+        return Response(page, status_code=503, media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-store", "Retry-After": "15"})
+    _deals_later(got)
     key = (got.get("checked_at"), len(got.get("deals") or []), site)
     if _DEALS_PAGE.get("key") != key:  # the list changes twice a day: the page is made once per list, off the loop
         _DEALS_PAGE.update(key=key, html=await asyncio.to_thread(_deals_html, got, site))
-    return Response(_DEALS_PAGE["html"], media_type="text/html; charset=utf-8",
-                    headers={"Cache-Control": "public, max-age=600"})
+    # an empty list is never kept by the browser or Render's edge: the next visit gets the list once it's there
+    cache = "public, max-age=600" if got.get("deals") else "no-store"
+    return Response(_DEALS_PAGE["html"], media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
 
 
 @app.get("/p")

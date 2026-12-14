@@ -124,3 +124,11 @@ def _fresh_site_memory():
     yield
     agent._HOSTS.clear()
     agent._PAGES_KEPT.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_kept_deals():
+    """The deals list kept in memory belongs to one test's database."""
+    from app import deals, main
+    deals.KEPT.clear()
+    main._DEALS_READ.clear()
