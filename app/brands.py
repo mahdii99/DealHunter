@@ -221,7 +221,7 @@ SEASON_NAMES = {"summer": "صيفي", "winter": "شتوي"}
 _SEASON_SAID = {"winter": re.compile(r"winter|\b(aw|fw)\s?\d{2}\b|autumn|fall[- ]winter|شتوي|شتاء|الشتا", re.I),
                 "summer": re.compile(r"summer|\bss\s?\d{2}\b|spring[- ]summer|beach|صيفي|صيف", re.I)}
 _SEASON_STUFF = {"winter": re.compile(r"fleece|wool|knit|puffer|sherpa|velvet|corduroy|thermal|cashmere|mohair|\bfur\b|"
-                                      r"faux fur|quilted|padded|turtle ?neck|long ?sleeve|صوف|فرو|تريكو|قطيفه|قطيفة|"
+                                      r"faux fur|quilted|padded|turtle ?neck|long[- ]?sleeve|صوف|فرو|تريكو|قطيفه|قطيفة|"
                                       r"مبطن|موهير|كم طويل", re.I),
                  "summer": re.compile(r"linen|sleeveless|\btank|short[- ]?sleeves?|\bcrop|sandals?|\bslides?\b|"
                                       r"flip[- ]?flops?|kaftan|كتان|حمالات|نص كم|كت\b|صندل|شبشب", re.I)}

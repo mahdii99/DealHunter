@@ -1368,6 +1368,8 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     if season:
         where.append("season IN (?, '')")
         args.append(season)
+    # a shop's own test product ("Test orders", live 2026-12-14) is no product
+    where.append("LOWER(title) NOT LIKE 'test%'")
     if size:
         where.append("sizes LIKE ?")
         args.append(f"%|{size}|%")
@@ -1379,6 +1381,8 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
         args.append(domain)
     cols = ", ".join(_BP_COLS.split())
     said = "CASE WHEN gender = '' THEN 1 ELSE 0 END, " if gender and not unisex else ""  # the sure ones first
+    if season:  # that season's own products before the ones worn all year
+        said += "CASE WHEN season = '' THEN 1 ELSE 0 END, "
     if order in ("cheap", "dear"):
         return _rows(f"SELECT {cols} FROM brand_products WHERE {' AND '.join(where)} "
                      f"ORDER BY {said}price {'ASC' if order == 'cheap' else 'DESC'}, url LIMIT ?", (*args, limit), _BP_COLS)
