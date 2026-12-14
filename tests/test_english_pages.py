@@ -93,3 +93,24 @@ def test_english_deals_page(monkeypatch):
     arabic = c.get("/deals").text
     assert 'href="/en/deals"' in arabic and "16,000 ج.م" in arabic  # the Arabic page is unchanged, links English
     assert "/en/deals</loc>" in c.get("/sitemap.xml").text
+
+
+def test_english_brands_page_and_its_arabic_twin():
+    main._BRANDS_PAGE.clear()
+    db.brand_add("mavin-wear.com", "Mavin", "active", "owner", "shopify")
+    now = time.time()
+    rows = [{"url": f"https://mavin-wear.com/products/p{i}", "domain": "mavin-wear.com", "title": t, "kind": k,
+             "gender": "men", "price": p, "old_price": None, "image": "", "sizes": s, "all_sizes": s, "seen_at": now}
+            for i, (t, k, p, s) in enumerate([("Zip Hoodie", "hoodie", 1200, "|M|L|"), ("Slim Jeans", "jeans", 900, "|32|")])]
+    db.brand_products_save("mavin-wear.com", rows, now - 1)
+    c = TestClient(main.app, base_url="https://example.test")
+    page = c.get("/en/brands").text
+    assert "Zip Hoodie" in page and "Slim Jeans" in page and "M · L" in page and "EGP 1,200" in page
+    assert 'hreflang="ar" href="https://example.test/brands"' in page and 'lang="en"' in page
+    assert not _no_arabic_words(page), _no_arabic_words(page)
+    only = c.get("/en/brands", params={"kind": "jeans"}).text
+    assert "Slim Jeans" in only and "Zip Hoodie" not in only
+    assert "Zip Hoodie" in c.get("/en/brands", params={"q": "hoodie"}).text
+    arabic = c.get("/brands").text  # the Arabic page stays Arabic and names its twin
+    assert "1,200 ج.م" in arabic and 'hreflang="en" href="https://example.test/en/brands"' in arabic
+    assert "/en/brands" in c.get("/sitemap.xml").text

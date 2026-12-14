@@ -17,7 +17,7 @@ CATEGORY_EN = {
 _UNITS = {"بوصة": "-inch", "كيلو": " kg", "حصان": " HP", "قدم": " ft", "لتر": " L", "تيرا": "TB", "جيجا": "GB"}
 
 # the Arabic pages that have an English twin, and the English path for each (hreflang both ways)
-_TWINS = re.compile(r"^(deals|p|p/[a-z0-9-]+|prices|prices/[a-z0-9_-]+(?:/[a-z0-9-]+)?)$")
+_TWINS = re.compile(r"^(deals|brands|p|p/[a-z0-9-]+|prices|prices/[a-z0-9_-]+(?:/[a-z0-9-]+)?)$")
 
 
 STORE_EN = {"amazon.eg": "Amazon", "noon.com": "noon", "jumia.com.eg": "Jumia", "btech.com": "B.TECH", "2b.com.eg": "2B",
@@ -34,6 +34,24 @@ def store(url: str, fallback: str = "") -> str:
     if dom in STORE_EN:
         return STORE_EN[dom]
     return fallback if fallback and not re.search(r"[\u0600-\u06FF]", fallback) else dom
+
+
+# the local brands page's filters (app/brands.py KIND_NAMES, GENDER_NAMES, SEASON_NAMES) in English
+BRAND_KINDS = {"set": "Sets & co-ords", "pajamas": "Pajamas & loungewear", "jumpsuit": "Jumpsuits & rompers",
+               "tracksuit": "Tracksuits", "suit": "Suits", "hoodie": "Hoodies & sweatshirts", "jacket": "Jackets & coats",
+               "sweater": "Sweaters & knitwear", "dress": "Dresses", "abaya": "Abayas, isdals & scarves", "jeans": "Jeans",
+               "shorts": "Shorts", "skirt": "Skirts", "pants": "Pants", "tshirt": "T-shirts & tops", "shirt": "Shirts",
+               "underwear": "Underwear", "swim": "Swimwear", "shoes": "Shoes", "bag": "Bags", "accessory": "Accessories"}
+GENDERS = {"women": "Women", "men": "Men", "kids": "Kids"}
+SEASONS = {"summer": "Summer", "winter": "Winter"}
+
+
+def size_label(size: str) -> str:
+    """brands.size_label in English: "6-7Y" -> "6-7 years", "ONE SIZE" -> "One size"."""
+    if m := re.fullmatch(r"([\d-]+)([YM])", size):
+        n, unit = m.group(1), ("year" if m.group(2) == "Y" else "month")
+        return f"{n} {unit}" + ("" if n == "1" else "s")
+    return "One size" if size == "ONE SIZE" else size
 
 
 def category(key: str) -> str:
@@ -153,6 +171,19 @@ FRAME += [
      """'<p class="hnote">Prices from the product's page in the store itself'+(since>=1?', last '+Math.min(since,90)+' days.':'. We just started following it.')+'</p>';"""),
     ("textContent='معرفناش نجيب تاريخ السعر دلوقتي، جرّب تاني.';", "textContent='We couldn\\'t load the price history now, try again.';"),
     ("s.textContent='اتنسخ ✓';},function(){s.textContent='انسخه بإيدك';}", "s.textContent='Copied ✓';},function(){s.textContent='Copy it by hand';}"),
+]
+
+# the brands page's search-by-photo script
+BRANDS_PHOTO = [
+    ('say("مقدرتش أفتح الصورة دي. جرّب JPG أو سكرين شوت.")', 'say("Could not open this photo. Try a JPG or a screenshot.")'),
+    ('say("بشوف الصورة...")', 'say("Looking at the photo...")'),
+    ('lang:"ar",look:true', 'lang:"en",look:true'),
+    ('"مش قادر أشوف الصور دلوقتي."', '"Photos can not be checked right now."'),
+    ('say("مش لاقي منتج واضح في الصورة. صوّره لوحده وقريب، أو اكتب نوعه.")',
+     'say("No clear product in the photo. Take it alone and close, or type what it is.")'),
+    ('say("بجيبلك الحاجات اللي شبهها...");location.href="/brands?look="',
+     'say("Finding things that look like it...");location.href="/en/brands?look="'),
+    ('say("شايف في الصورة: "+d.label);location.href="/brands?q="', 'say("I see: "+d.label);location.href="/en/brands?q="'),
 ]
 
 AFF_NOTE = ("Some store links carry our affiliate code: if you buy, we may earn a small commission from the store, at no "
