@@ -111,12 +111,47 @@ def facts(cand: dict, ctx: dict) -> dict[str, float]:
     f["discount"] = min(float(cand.get("discount") or 0), 90) / 100
     f["title_len"] = math.log1p(len(title))
     f["pool"] = math.log1p(float(ctx.get("n") or 0))
+    # the kind of product: the request's kinds (its words, the planner's request and picks) against the title's
+    kinds_req = query.kinds_in(eng) | query.kinds_in(query.english_words(ctx.get("request") or ""))
+    for s in ctx.get("suggested") or []:
+        kinds_req |= query.kinds_in(query.english_words(str(s)))
+    kinds_have = query.kinds_in(query.english_words(title) + " " + title.lower())
+    f["kind_hit"] = 1.0 if kinds_req & kinds_have else 0.0
+    f["kind_other"] = 1.0 if kinds_req and kinds_have and not kinds_req & kinds_have else 0.0
+    f["kind_unsaid"] = 1.0 if kinds_req and not kinds_have else 0.0
+    # the numbers the request names (sizes, models, capacities): how many the title shows, and another one in place
+    nums_req = {w for w in asked | eng_words if any(c.isdigit() for c in w) and len(w) <= 12}
+    nums_have = {w for w in have if any(c.isdigit() for c in w)}
+    f["nums_share"] = len(nums_req & nums_have) / len(nums_req) if nums_req else 1.0
+    f["nums_none"] = 0.0 if nums_req else 1.0
+    f["sug_best_hit"] = 1.0 if best >= 0.99 else 0.0
     return f
 
 
 def score(f: dict, w: dict) -> float:
-    z = w.get("bias", 0.0) + sum(w.get(k, 0.0) * x for k, x in f.items())
+    """The chance the candidate fits: the learned trees' sum (weights "_trees"), else the logistic weights."""
+    if trees := w.get("_trees"):
+        z = w.get("_base", 0.0) + w.get("_rate", 0.1) * sum(_tree(t, f) for t in trees)
+    else:
+        z = w.get("bias", 0.0) + sum(w.get(k, 0.0) * x for k, x in f.items())
     return 1 / (1 + math.exp(-max(-30, min(30, z))))
+
+
+def _tree(t: list, f: dict) -> float:
+    """One small regression tree as a flat list of nodes: [feature, threshold, left, right] or [value]."""
+    i = 0
+    while len(node := t[i]) == 4:
+        i = node[2] if f.get(node[0], 0.0) <= node[1] else node[3]
+    return node[0]
+
+
+def cut_no(f: dict) -> bool:
+    """The small judge is sure enough that this candidate doesn't fit to leave it out of the LLM judge's list: only
+    below the trained "_no_cut" (chosen on requests it never saw so that it almost never drops an offer the LLM kept)."""
+    w = _load()
+    if not ENABLED or not w or not isinstance(w.get("_no_cut"), (int, float)):
+        return False
+    return score(f, w) <= w["_no_cut"]
 
 
 def cand_of(p, slug: str, price: float) -> dict:

@@ -107,7 +107,8 @@ def report(text: str, got: dict) -> str:
              "  results checks: " + ("; ".join(", ".join(f"{k} {v}" for k, v in r.items())
                                                for r in d.get("verify_rounds") or []) or "-")]
     lines.append("  small judge beside the LLM: " + ("; ".join(
-        f"{r['agree']}/{r['n']} agree, sure {r['sure']} ({r['sure_agree']} agree, {r['sure_no_but_fit']} dropped what the LLM kept)"
+        (f"left out {r['cut']} of {r['n']} before the LLM judge" if r.get("cut") else
+         f"{r['agree']}/{r['n']} agree, sure {r['sure']} ({r['sure_agree']} agree, {r['sure_no_but_fit']} dropped what the LLM kept)")
         for r in d.get("judge_shadow") or []) or "-"))
     if d.get("no_llm_funnel"):
         lines.append("  no-model steps: " + ", ".join(f"{k} {v}" for k, v in d["no_llm_funnel"].items()))
