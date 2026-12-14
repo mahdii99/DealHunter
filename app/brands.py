@@ -153,6 +153,20 @@ def kind_of(*texts: str) -> str:
     return ""
 
 
+_CLOTHES = re.compile(r"cloth|outfit|wear|dress|ملابس|لبس|هدوم|فستان", re.I)
+_SET_ITSELF = re.compile(r"co-?ords?|two[- ]piece", re.I)
+
+
+def asked_kind(text: str) -> str:
+    """kind_of for a shopper's request: "set" alone is any set ("bedroom furniture set", "طقم حلل"), a clothes set
+    only when the request says clothes or whose they are (live 2026-12-14: a bedroom search brought clothing shops'
+    co-ord sets to the judge)."""
+    kind = kind_of(text)
+    if kind == "set" and not (_SET_ITSELF.search(text) or _CLOTHES.search(text) or gender_of(text)):
+        return ""
+    return kind
+
+
 def gender_of(text: str) -> str:
     if KIDS.search(text or ""):
         return "kids"
@@ -906,9 +920,9 @@ def search_offers(texts: list[str], request: str, max_price: float | None = None
     PER_BRAND each so many brands show. Each is still checked on its own shop before it's shown."""
     from .models import Product
     from .stores import shopify
-    if not query.kinds_in(" ".join(texts + [request])) & query.WEAR_KINDS and not kind_of(" ".join(texts + [request])):
+    kind = asked_kind(" ".join(texts + [request]))
+    if not query.kinds_in(" ".join(texts + [request])) & query.WEAR_KINDS and not kind:
         return []
-    kind = kind_of(" ".join(texts + [request]))
     gender = ""
     for g in ("women", "men"):
         if re.search(query.GENDERS[g], query._folded(request + " " + " ".join(texts))):

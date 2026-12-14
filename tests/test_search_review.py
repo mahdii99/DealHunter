@@ -272,3 +272,11 @@ def test_a_broken_link_on_a_store_page_is_skipped():
                                "/products/modern-living-room-3"])) + "</body></html>")
     got = cards.listing_cards(html, "shop.com", "https://shop.com/collections/living")  # no exception
     assert all("offer_link" not in p.url for p in got)
+
+
+def test_a_furniture_set_is_not_a_clothes_set():
+    """Live 2026-12-14: "bedroom furniture set" brought clothing shops' co-ord sets to the judge."""
+    from app import brands
+    assert brands.asked_kind("bedroom furniture set") == "" == brands.asked_kind("طقم حلل")
+    assert brands.asked_kind("طقم حريمي صيفي") == "set" == brands.asked_kind("co-ord set")
+    assert brands.search_offers(["bedroom furniture set"], "غرفة نوم مودرن") == []
