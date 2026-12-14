@@ -167,6 +167,10 @@ class ChatController extends ChangeNotifier {
       running = null;
       send(query, into: turn);
     } on ApiError catch (e) {
+      if (e.status == 0 || (e.status >= 500 && e.message.isEmpty)) {  // (a message = the server's own answer)
+        Api.instance.reportError('image', e.status == 0 ? 'network' : 'http',
+            status: e.status, step: 'بشوف الصورة...', request: words, error: e.toString());
+      }
       stop(e.friendly);
     }
   }
@@ -209,18 +213,30 @@ class ChatController extends ChangeNotifier {
           if (!answered) {
             turn.error = ApiError(e.status ?? 500, e.text ?? '').friendly;
             history.removeLast();
+            _report('chat', e, turn.status, text);
           }
           turn.running = false;
       }
       notifyListeners();
     }, onDone: () {
-      if (!answered && turn.error == null) turn.error = ApiError(0).friendly;
+      if (!answered && turn.error == null) {
+        turn.error = ApiError(0).friendly;
+        Api.instance.reportError('chat', 'no_answer', step: turn.status, request: text, error: 'stream ended');
+      }
       turn.running = false;
       if (running == turn) running = null;
       watch.stop();
       if (answered) _save();
       notifyListeners();
     });
+  }
+
+  /// A stream error the app saw itself (not an error line from the server, which saved it already): to /admin.
+  void _report(String where, StreamEvent e, String step, String request) {
+    final kind = e.data?['local'];
+    if (kind is! String) return;
+    Api.instance.reportError(where, kind,
+        status: e.status, step: step, request: request, error: (e.data?['error'] ?? '').toString());
   }
 
   void _answer(Turn turn, Map<String, dynamic> d, bool again) {
@@ -259,7 +275,10 @@ class ChatController extends ChangeNotifier {
     await for (final e in Api.instance.moreStores(req)) {
       if (e.type == 'status') turn.moreStatus = e.text ?? turn.moreStatus;
       if (e.type == 'done') got = e.data;
-      if (e.type == 'error') err = ApiError(e.status ?? 500, e.text ?? '').friendly;
+      if (e.type == 'error') {
+        err = ApiError(e.status ?? 500, e.text ?? '').friendly;
+        _report('more', e, turn.moreStatus, req);
+      }
       notifyListeners();
     }
     turn.moreBusy = false;

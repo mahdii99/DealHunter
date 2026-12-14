@@ -287,6 +287,7 @@ CREATE TABLE IF NOT EXISTS brand_products (
     title TEXT NOT NULL,
     kind TEXT NOT NULL,                 -- brands.KINDS key, or ''
     gender TEXT NOT NULL,               -- women / men / kids / ''
+    season TEXT NOT NULL DEFAULT '',    -- summer / winter / '' (all year): brands.season_of
     price {FLOAT} NOT NULL,             -- the cheapest size for sale, as the shop's own data said at seen_at
     old_price {FLOAT},
     image TEXT NOT NULL,
@@ -309,7 +310,8 @@ _ADDED_COLUMNS = ["ALTER TABLE watches ADD COLUMN wanted TEXT NOT NULL DEFAULT '
                   "ALTER TABLE catalog ADD COLUMN trust INTEGER",
                   "ALTER TABLE catalog ADD COLUMN attrs TEXT NOT NULL DEFAULT ''",
                   "ALTER TABLE catalog ADD COLUMN keywords TEXT NOT NULL DEFAULT ''",
-                  "ALTER TABLE catalog ADD COLUMN norm_at DOUBLE PRECISION"]
+                  "ALTER TABLE catalog ADD COLUMN norm_at DOUBLE PRECISION",
+                  "ALTER TABLE brand_products ADD COLUMN season TEXT NOT NULL DEFAULT ''"]
 PG_RETRY = 300  # seconds on the local file after Postgres couldn't be reached, before trying it again
 BLOCK_AFTER = 2  # failed searches in a row before a site is skipped (one failure can be a slow moment)
 
@@ -1111,7 +1113,8 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
     devices = _rows("SELECT action, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND at > ? "
                     "GROUP BY action", (since,), "device people")
     recent = _rows("SELECT at, kind, client, member, detail, request, store, title, price, action, results, cached "
-                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm', 'job') AND at > ? ORDER BY at DESC LIMIT 80",
+                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm', 'job', 'chat_error') AND at > ? "
+                   "ORDER BY at DESC LIMIT 80",
                    (since,),
                    "at kind client member detail request store title price action results cached")
     for r in recent:
@@ -1144,6 +1147,25 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
                      "ORDER BY 3 DESC", (since,), "kind n last")
     problem_log = _rows("SELECT at, action, detail, request FROM events WHERE kind = 'problem' AND at > ? "
                         "ORDER BY at DESC LIMIT 40", (since,), "at kind detail request")
+    # errors shoppers saw in the chat, site and app (app/chaterrors.py): counts per kind and per place, the latest ones
+    chat_errors = {
+        "by_kind": _rows("SELECT action, COUNT(*), COUNT(DISTINCT client), MAX(at) FROM events WHERE kind = 'chat_error' "
+                         "AND at > ? GROUP BY action ORDER BY 2 DESC", (since,), "kind n people last"),
+        "by_place": _rows("SELECT title, COUNT(*) FROM events WHERE kind = 'chat_error' AND at > ? GROUP BY title "
+                          "ORDER BY 2 DESC", (since,), "place n"),
+        "by_store": _rows("SELECT store, COUNT(*) FROM events WHERE kind = 'chat_error' AND store <> '' AND at > ? "
+                          "GROUP BY store ORDER BY 2 DESC LIMIT 10", (since,), "store n"),
+        "today": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'chat_error' AND at > ?", (now - 86400,))[0][0],
+        "log": _rows("SELECT at, action, title, request, store, results, detail, client, member FROM events "
+                     "WHERE kind = 'chat_error' AND at > ? ORDER BY at DESC LIMIT 60", (since,),
+                     "at kind place request store status detail client member"),
+    }
+    for r in chat_errors["log"]:
+        r["client"] = r["client"][:6]
+        try:
+            r.update({k: v for k, v in json.loads(r.pop("detail") or "{}").items() if k in ("step", "error", "code")})
+        except ValueError:
+            pass
     # LLM calls per step (main._track_llm): one 'turn' row per chat turn with its total, one row per step
     llm_steps = _rows("SELECT action, COUNT(*), SUM(results), SUM(price) FROM events WHERE kind = 'llm' AND at > ? "
                       "GROUP BY action ORDER BY 3 DESC", (since,), "step turns calls tokens")
@@ -1165,7 +1187,7 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
             "actions": actions, "searches": searches, "empty_searches": empty, "stores": stores,
             "products": products, "ranks": ranks, "sources": sources, "devices": devices, "recent": recent,
             "accounts": accounts, "feedback": feedback, "reports": reports,
-            "problems": problems, "problem_log": problem_log,
+            "problems": problems, "problem_log": problem_log, "chat_errors": chat_errors,
             "people": people, "chat_without_visit": no_visit, "click_sources": click_sources, "first_at": first_at,
             "llm": {"steps": llm_steps, "by_action": llm_by_action, "daily": llm_daily, "models": llm_models},
             "blocked_sites": _db.run("SELECT COUNT(*) FROM blocked_sites WHERE blocked = 1")[0][0]}
@@ -1267,7 +1289,7 @@ def delete_coupon(coupon_id: int) -> bool:
 
 # ---- Egyptian local clothing brands (app/brands.py) ----
 _BRAND_COLS = "domain name platform status source note instagram products checked_at added_at"
-_BP_COLS = "url domain title kind gender price old_price image sizes all_sizes seen_at"
+_BP_COLS = "url domain title kind gender season price old_price image sizes all_sizes seen_at"
 
 
 def brand_add(domain: str, name: str, status: str, source: str, platform: str = "", instagram: str = "") -> bool:
@@ -1312,15 +1334,15 @@ def brand_products_save(domain: str, rows: list[dict], started: float) -> None:
     cols = _BP_COLS.split()
     _db.run_many(f"INSERT INTO brand_products ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
                  "ON CONFLICT (url) DO UPDATE SET " + ", ".join(f"{c} = excluded.{c}" for c in cols[1:]),
-                 [tuple(r[c] for c in cols) for r in rows])
+                 [tuple(r.get(c, "") if c == "season" else r[c] for c in cols) for r in rows])
     _db.run("DELETE FROM brand_products WHERE domain = ? AND seen_at < ?", (domain, started))
 
 
 def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
                         max_price: float | None = None, domain: str = "", limit: int = 120,
-                        order: str = "new", unisex: bool = False) -> list[dict]:
+                        order: str = "new", unisex: bool = False, season: str = "") -> list[dict]:
     """Brand products seen since `since` that have all of these title words, the kind, gender (a men's search
-    shows unisex too), size for sale, price cap and shop asked for."""
+    shows unisex too), season (with the ones worn all year), size for sale, price cap and shop asked for."""
     where, args = ["seen_at > ?"], [since]
     for w in words[:6]:
         where.append("LOWER(title) LIKE ?")
@@ -1333,6 +1355,9 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     if gender:  # (a search counts products for both too; the page's filter only that gender's)
         where.append("gender IN (?, '')" if unisex else "gender = ?")
         args.append(gender)
+    if season:
+        where.append("season IN (?, '')")
+        args.append(season)
     if size:
         where.append("sizes LIKE ?")
         args.append(f"%|{size}|%")

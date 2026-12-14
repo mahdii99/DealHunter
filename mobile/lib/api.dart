@@ -20,7 +20,9 @@ class ApiError implements Exception {
   /// What the shopper reads: the server's own Arabic message when it sends one, otherwise a plain one.
   String get friendly {
     if (message.isNotEmpty && RegExp(r'[؀-ۿ]').hasMatch(message)) return message;
-    if (status == 429) return 'وصلت لحد البحث النهارده، جرّب تاني بكره أو سجّل دخولك عشان تاخد بحث أكتر.';
+    // the daily search limit always comes with the server's own Arabic words (above); a bare 429 is the server or
+    // its host asking for a short pause, also while only browsing brands or deals (mahdy 2026-12-14)
+    if (status == 429) return 'الموقع عليه ضغط دلوقتي، جرّب تاني كمان شوية.';
     if (status == 401) return 'محتاج تسجّل دخولك الأول.';
     if (status == 0) return 'مفيش اتصال بالنت، اتأكد من النت وجرّب تاني.';
     return 'حصلت مشكلة عندنا، جرّب تاني بعد شوية.';
@@ -157,8 +159,8 @@ class Api {
     http.StreamedResponse r;
     try {
       r = await _client.send(req).timeout(const Duration(seconds: 90));
-    } catch (_) {
-      yield StreamEvent('error', null, null, 0);
+    } catch (e) {
+      yield StreamEvent('error', null, _local('network', e), 0);
       return;
     }
     await _keepSession(r);
@@ -169,7 +171,7 @@ class Api {
         final d = jsonDecode(text);
         if (d is Map && d['detail'] is String) msg = d['detail'] as String;
       } catch (_) {}
-      yield StreamEvent('error', msg, null, r.statusCode);
+      yield StreamEvent('error', msg, _local('http', 'HTTP ${r.statusCode}'), r.statusCode);
       return;
     }
     try {
@@ -178,9 +180,31 @@ class Api {
         final e = StreamEvent.parse(line);
         if (e != null) yield e;
       }
-    } catch (_) {
-      yield StreamEvent('error', null, null, 0);
+    } catch (e) {
+      yield StreamEvent('error', null, _local('network', e), 0);
     }
+  }
+
+  /// An error seen here, not sent by the server ("local"): the app reports it with [reportError].
+  static Map<String, dynamic> _local(String kind, Object error) =>
+      {'local': kind, 'error': error.toString().length > 300 ? error.toString().substring(0, 300) : error.toString()};
+
+  /// An error the shopper saw that the server couldn't see itself (the connection dropped, the host answered while
+  /// the server restarted, no answer came), for the owner's /admin page. Only the request and the step on screen
+  /// are sent. Never throws.
+  Future<void> reportError(String where, String kind,
+      {int? status, String step = '', String request = '', String error = ''}) async {
+    String cut(String s, int n) => s.length > n ? s.substring(0, n) : s;
+    try {
+      await _send('POST', '/api/chat/error', body: {
+        'where': where,
+        'kind': kind,
+        'status': status == 0 ? null : status,
+        'step': cut(step, 300),
+        'request': cut(request, 600),
+        'error': cut(error, 300),
+      });
+    } catch (_) {}
   }
 
   // --- accounts (Google sign-in makes the same session cookie as on the site) ---

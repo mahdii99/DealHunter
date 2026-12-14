@@ -40,7 +40,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, choices, coupons, db, deals, english, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import give_back_memory  # noqa: E402
@@ -452,15 +452,22 @@ async def more_stream(turn: MoreTurn, request: Request):
         agent.new_search()
         agent.NO_LLM.set(no_llm)
         token = market.use(user and user["market"])
-        progress = agent.PROGRESS.set(lambda text: queue.put_nowait({"type": "status", "text": text}))
+        step = [""]  # the last progress line the shopper read: where it broke, for /admin
+
+        def status(text: str) -> None:
+            step[0] = text
+            queue.put_nowait({"type": "status", "text": text})
+        progress = agent.PROGRESS.set(status)
         try:
             with agent.llm.live():
                 queue.put_nowait({"type": "done", "data": await _more_stores(turn.request, client, user)})
         except HTTPException as e:
+            await _chat_error(request, client, user, "more", turn.request, step[0], e)
             queue.put_nowait({"type": "error", "status": e.status_code})
         except Exception as e:
             log.exception("more stores failed")
             problems.note("server_error", f"more stores: {type(e).__name__}: {e}"[:300], request=turn.request)
+            await _chat_error(request, client, user, "more", turn.request, step[0], e)
             queue.put_nowait({"type": "error", "status": 500})
         finally:
             agent.PROGRESS.reset(progress)
@@ -624,7 +631,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
         agent.new_search()
         agent.NO_LLM.set(no_llm)
         agent.STEER.set(steer)
-        token = agent.PROGRESS.set(lambda text: queue.put_nowait({"type": "status", "text": text}))
+        step = [""]  # the last progress line the shopper read: where it broke, for /admin
+
+        def status(text: str) -> None:
+            step[0] = text
+            queue.put_nowait({"type": "status", "text": text})
+        token = agent.PROGRESS.set(status)
         said = agent.REPLY.set(lambda text: queue.put_nowait({"type": "reply", "text": text}))  # typed as it comes
         early = agent.PARTIAL.set(lambda data: queue.put_nowait({"type": "partial", "data": data}))  # first results
         try:
@@ -636,10 +648,12 @@ async def chat_stream(turn: ChatTurn, request: Request):
             # background job doesn't start from this one's peak on the 512 MB server
             _later(asyncio.to_thread(give_back_memory))
         except HTTPException as e:
+            await _chat_error(request, client, user, "chat", turn.messages[-1].text, step[0], e)
             queue.put_nowait({"type": "error", "status": e.status_code})
         except Exception as e:  # the page shows a friendly error; the details are in the server log and /admin
             log.exception("chat stream failed")
             problems.note("server_error", f"chat: {type(e).__name__}: {e}"[:300], request=turn.messages[-1].text)
+            await _chat_error(request, client, user, "chat", turn.messages[-1].text, step[0], e)
             queue.put_nowait({"type": "error", "status": 500})
         finally:
             agent.PARTIAL.reset(early)
@@ -695,6 +709,49 @@ async def chat_stream(turn: ChatTurn, request: Request):
                 task.cancel()
 
     return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+
+async def _chat_error(request: Request, client: str | None, user: dict | None, where: str, text: str, step: str,
+                      e: BaseException) -> None:
+    """An error the shopper is about to see in the chat, for /admin "أخطاء شات العملاء" (app/chaterrors.py).
+    Our own scheduled checks (CRON_SECRET) aren't shoppers: not saved."""
+    if _from_cron(request):
+        return
+    source = chaterrors.source_of(request.headers.get("user-agent", ""))
+    if isinstance(e, HTTPException):
+        kind = "limit" if e.status_code == 429 else "refused"
+        saving = chaterrors.note(client, bool(user), kind=kind, where=where, source=source, request=text,
+                                 status=e.status_code, error=str(e.detail or ""), step=step)
+    else:
+        saving = chaterrors.note(client, bool(user), kind="server", where=where, source=source, request=text,
+                                 status=500, error=chaterrors.short_error(e), step=step, code=chaterrors.code_line(e))
+    if saving is not None:
+        await saving  # (a quick insert off the event loop; _save never raises)
+
+
+class ChatErrorReport(BaseModel):
+    """Sent by the page or the app when the shopper saw an error the server couldn't see itself: the connection
+    dropped, the host answered for a server that was restarting (502/503), or the answer never came."""
+    where: str = Field("chat", pattern="^(chat|more|image)$")
+    kind: str = Field(pattern="^(network|http|no_answer)$")
+    status: int | None = Field(None, ge=0, le=999)
+    step: str = Field("", max_length=300)       # the last progress line on screen
+    request: str = Field("", max_length=600)    # the shopper's message
+    error: str = Field("", max_length=300)      # the browser's / app's own short error text
+
+
+@app.post("/api/chat/error", status_code=204)
+async def chat_error_report(r: ChatErrorReport, request: Request):
+    """For /admin only (nothing is shown back). A device sends at most a few per 10 minutes."""
+    client = client_id(request)
+    if not _from_cron(request) and chaterrors.allow_client(client):
+        member = bool(request.cookies.get(accounts.COOKIE))  # signed in (no database call for a count)
+        saving = chaterrors.note(client, member, kind=r.kind, where=r.where,
+                                 source=chaterrors.source_of(request.headers.get("user-agent", "")), request=r.request,
+                                 status=r.status, error=r.error, step=r.step)
+        if saving is not None:
+            await saving
+    return Response(status_code=204)
 
 
 # the searches running now that the shopper can still add to, by the page's run_id (one server: kept in memory)
@@ -2694,12 +2751,13 @@ BRANDS_PER_PAGE = 60
 
 
 async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: str, sort: str, page: int,
-                       look: str) -> tuple[list[dict], dict, list[dict], dict]:
+                       look: str, season: str = "") -> tuple[list[dict], dict, list[dict], dict]:
     """The products the /brands page (and the app's brands tab, /api/brands) shows for these filters: (rows, facets,
     brands listed, the filters as applied). What's typed in the search box counts as filters too."""
     q = " ".join(q.split())[:60]
     kind = kind if kind in brands.KIND_NAMES else ""
     g = g if g in brands.GENDER_NAMES else ""
+    season = season if season in brands.SEASON_NAMES else ""
     size = brands.size_name(size)[:12] if size else ""
     top = float(max) if re.fullmatch(r"\d{2,6}", max or "") else None
     brand = brand if re.fullmatch(r"(ig:)?[a-z0-9._-]{1,80}", brand or "") else ""
@@ -2721,7 +2779,8 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
             _BRANDS_PAGE["facets"] = facets
         # what was typed in the search box counts as filters too ("هودي حريمي XL mavin"), over a filter picked before
         said.update(brands.read_search(q, {b["domain"]: b["name"] for b in facets[2] if b["platform"] != "instagram"}))
-        pick = dict(kind=said["kind"] or kind, gender=said["g"] or g, size=said["size"] or size, domain=said["brand"] or brand)
+        pick = dict(kind=said["kind"] or kind, gender=said["g"] or g, size=said["size"] or size, domain=said["brand"] or brand,
+                    season=said["season"] or season)
         words = tuple(said["words"])
         if look:  # a shopper's photo: its look-alike products, most alike first, with the filters picked on them
             said.update(pick)
@@ -2732,6 +2791,7 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
             rows = [r for r in db.brand_products_by_urls(urls) if r["seen_at"] > since
                     and (not pick["kind"] or r["kind"] == pick["kind"])
                     and (not pick["gender"] or r["gender"] in (pick["gender"], ""))
+                    and (not pick["season"] or r.get("season", "") in (pick["season"], ""))
                     and (not pick["size"] or f'|{pick["size"]}|' in r["sizes"])
                     and (top is None or r["price"] <= top) and (not pick["domain"] or r["domain"] == pick["domain"])]
             if sort in ("cheap", "dear"):
@@ -2749,7 +2809,8 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
         return rows, facets[1], facets[2]
     rows, facets, listed = await _db(load, default=([], {"shops": {}, "kinds": {}, "sizes": {}}, [])) or \
         ([], {"shops": {}, "kinds": {}, "sizes": {}}, [])
-    f = dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g), size=said.get("size", size),
+    f = dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g), season=said.get("season", season),
+             size=said.get("size", size),
              max=max if top else "", brand=said.get("domain", brand), sort=sort,
              loose=" ".join(said.get("words") or []) if said.get("loose") else "",
              hist=said.get("hist") or {}, look=look, look_gone=bool(said.get("look_gone")), page=page)
@@ -2758,15 +2819,15 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
 
 @app.get("/brands")
 async def brands_page(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
-                      brand: str = "", sort: str = "new", page: int = 1, look: str = ""):
+                      brand: str = "", sort: str = "new", page: int = 1, look: str = "", season: str = ""):
     """Egyptian local clothing brands in one place: every product with its price and sizes for sale, read from the
     brand's own shop (app/brands.py). Filters are a plain form (works with no script, and search engines read it)."""
     site = _site(request)
-    key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look)
+    key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season)
     hit = _BRANDS_PAGE.get(key)
     if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
         return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
-    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look)
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page)
     if len(_BRANDS_PAGE) > 400:
@@ -2780,9 +2841,9 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
 
 @app.get("/api/brands")
 async def brands_api(q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "", brand: str = "",
-                     sort: str = "new", page: int = 1, look: str = ""):
+                     sort: str = "new", page: int = 1, look: str = "", season: str = ""):
     """The /brands page as data, for the phone app's brands tab: the same products, filters and choices."""
-    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look)
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
     page = f.pop("page")
     got = await asyncio.to_thread(_brands_data, rows, facets, listed, f, page)
     return JSONResponse(got, headers={"Cache-Control": "private, max-age=300" if look else "public, max-age=300"})
@@ -2815,7 +2876,7 @@ def _brand_card(r: dict, shops: dict, hist: dict, now: float) -> dict:
     """One product as both the page and the app show it: sizes from our one dictionary (XS-6XL, numbers, children's
     ages), a drop only when we measured it ourselves."""
     kids = r.get("gender") == "kids"
-    return {"name": (shops.get(r["domain"]) or {}).get("name") or r["domain"],
+    return {"name": (shops.get(r["domain"]) or {}).get("name") or r["domain"], "image": brands.small_image(r.get("image") or ""),
             "sizes": [brands.size_label(x) for x in brands.clean_sizes(r["sizes"], kids)],
             "every": [brands.size_label(x) for x in brands.clean_sizes(r["all_sizes"], kids)],
             "drop": brands.real_drop(r["price"], hist.get(r["url"], []), now),
@@ -2832,14 +2893,15 @@ def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, pa
     for r in rows:
         c = _brand_card(r, shops, f.get("hist") or {}, now)
         out.append({"url": r["url"], "title": r["title"], "price": r["price"], "old_price": r.get("old_price"),
-                    "image": r.get("image") or "", "brand": c["name"], "domain": r["domain"], "kind": r.get("kind") or "",
+                    "image": c["image"], "brand": c["name"], "domain": r["domain"], "kind": r.get("kind") or "",
                     "sizes": c["sizes"], "every": c["every"] if not r["sizes"] else [], "drop": c["drop"],
                     "hours": c["hours"]})
     return {"products": out, "more": more, "page": page,
-            "filters": {k: f.get(k) or "" for k in ("q", "kind", "g", "size", "max", "brand", "sort", "look")},
+            "filters": {k: f.get(k) or "" for k in ("q", "kind", "g", "season", "size", "max", "brand", "sort", "look")},
             "loose": f.get("loose") or "", "look_gone": bool(f.get("look_gone")),
             "kinds": [{"v": k, "name": t} for k, t in kinds],
             "genders": [{"v": k, "name": v} for k, v in brands.GENDER_NAMES.items()],
+            "seasons": [{"v": k, "name": v} for k, v in brands.SEASON_NAMES.items()],
             "sizes": [{"v": z, "name": brands.size_label(z)} for z in sizes],
             "brands": [{"v": d, "name": shops[d]["name"], "n": facets.get("shops", {}).get(d, 0)}
                        for d, _ in shop_opts],
@@ -2866,10 +2928,10 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
                   f'<span class="claim"><s>{_money(r["old_price"])}</s> حسب البراند</span>' if r.get("old_price") else "")
         cards.append(
             f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
-            f'<span class="pic">{_pic(r.get("image"), "", "👕")}</span>'
+            f'<span class="pic">{_pic(c["image"], "", "👕")}</span>'
+            f'<span class="bn" dir="auto">{e(name)}</span>'
             f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{_money(r["price"])}</span>{strike}'
-            f'{sz}<span class="chk">السعر والمقاسات من موقع البراند من {hours} ساعة</span>'
-            f'<span class="st">{e(name)}</span></a></div>')
+            f'{sz}<span class="chk">السعر والمقاسات من موقع البراند من {hours} ساعة</span></a></div>')
 
     def opts(pairs, chosen):
         return "".join(f'<option value="{e(v)}"{" selected" if v == chosen else ""}>{e(t)}</option>' for v, t in pairs)
@@ -2881,6 +2943,8 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             f'<select name="kind" aria-label="النوع"><option value="">كل الأنواع</option>{opts(kinds, f["kind"])}</select>'
             f'<select name="g" aria-label="لمين"><option value="">الكل</option>'
             f'{opts(list(brands.GENDER_NAMES.items()), f["g"])}</select>'
+            f'<select name="season" aria-label="الموسم"><option value="">صيفي وشتوي</option>'
+            f'{opts(list(brands.SEASON_NAMES.items()), f["season"])}</select>'
             f'<select name="size" aria-label="المقاس"><option value="">أي مقاس</option>'
             f'{opts([(z, brands.size_label(z)) for z in sizes], f["size"])}</select>'
             f'<input name="max" value="{e(f["max"])}" inputmode="numeric" placeholder="أقصى سعر" aria-label="أقصى سعر">'
@@ -2924,9 +2988,10 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             [["kind", k, brands.KIND_NAMES[k], f'{brands.KIND_NAMES[k]} {brands.KIND_WORDS.get(k, "")}']
              for k, _ in kinds] +
             [["g", k, v, f"{v} {brands.GENDER_WORDS.get(k, '')}"] for k, v in brands.GENDER_NAMES.items()] +
+            [["season", k, v, f"{v} {brands.SEASON_WORDS.get(k, '')}"] for k, v in brands.SEASON_NAMES.items()] +
             [["size", z, f"مقاس {brands.size_label(z)}", z] for z in sizes])
     form += ('<script>(function(){var T=' + json.dumps(tips, ensure_ascii=False).replace("</", "<\\/") + ','
-             'L={brand:"براند",kind:"نوع",g:"لمين",size:"مقاس"},f=document.getElementById("bf"),i=f.q,u=document.getElementById("sgl"),cur=-1;'
+             'L={brand:"براند",kind:"نوع",g:"لمين",season:"موسم",size:"مقاس"},f=document.getElementById("bf"),i=f.q,u=document.getElementById("sgl"),cur=-1;'
              'function fd(x){return String(x).toLowerCase().replace(/[أإآ]/g,"ا").replace(/ة/g,"ه").replace(/ى/g,"ي")}'
              'function show(){var w=fd(i.value).trim().split(/\\s+/).pop()||"",h=[];cur=-1;'
              'if(w.length>=2)T.forEach(function(t){var ws=fd(t[3]).split(/[\\s._-]+/);var s=ws.some(function(x){return x.indexOf(w)==0})?0:fd(t[3]).indexOf(w)>=0?1:2;if(s<2)h.push([s,t])});'
@@ -2986,14 +3051,28 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              '.sg{position:relative}#sgl{position:absolute;top:100%;inset-inline:0;z-index:5;list-style:none;margin:4px 0 0;padding:4px;'
              'background:var(--card);border:1px solid var(--border);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12)}'
              '#sgl li{display:flex;justify-content:space-between;gap:8px;padding:9px 10px;border-radius:8px;cursor:pointer}'
-             '#sgl li span{font-size:12px;color:var(--muted)}#sgl li:hover,#sgl li[aria-selected=true]{background:var(--soft)}</style>')
+             '#sgl li span{font-size:12px;color:var(--muted)}#sgl li:hover,#sgl li[aria-selected=true]{background:var(--soft)}'
+             # the brand's name right under the picture, where the eye looks first (mahdy 2026-12-14)
+             '.deal .bn{align-self:flex-start;max-width:100%;margin:6px 0 2px;padding:2px 9px;border-radius:20px;'
+             'background:var(--soft);color:var(--ink);font-size:12.5px;font-weight:700;white-space:nowrap;overflow:hidden;'
+             'text-overflow:ellipsis}'
+             '#totop{position:fixed;bottom:18px;inset-inline-end:18px;z-index:20;width:46px;height:46px;border-radius:50%;'
+             'border:0;background:var(--accent);color:var(--on);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}'
+             '</style>')
     title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | Catchna"
     return (_shell("brands", site, style).replace("{TITLE}", title)
             .replace("{DESC}", "كل منتجات البراندات المصرية المحلية (هوديز، فساتين، جينز، تيشيرتات...) بأسعارها والمقاسات "
                                "المتاحة من موقع كل براند، وفلتر بالنوع والمقاس والسعر.")
             .replace("{H1}", "براندات لبس مصرية في مكان واحد")
             .replace("{LEAD}", "كل منتجات اللوكال براندز بالسعر والمقاسات المتاحة، من موقع كل براند نفسه.")
-            .replace("{BODY}", form + body + lists + add))
+            .replace("{BODY}", form + body + lists + add + TO_TOP))
+
+
+# a long list of products: once scrolled down, one tap goes back to the search and filters (mahdy 2026-12-14)
+TO_TOP = ('<button id="totop" type="button" aria-label="ارجع لفوق" title="ارجع لفوق" hidden>↑</button>'
+          '<script>(function(){var b=document.getElementById("totop");function s(){b.hidden=scrollY<900}'
+          'addEventListener("scroll",s,{passive:true});s();'
+          'b.addEventListener("click",function(){scrollTo({top:0,behavior:"smooth"})})})()</script>')
 
 
 DEALS_WAIT = 8               # seconds a visitor waits for the database's list when there's no copy to show

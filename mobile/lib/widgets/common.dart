@@ -5,9 +5,13 @@ import '../api.dart';
 
 /// A store picture through our server's copy, then the store's own picture, then a placeholder: never an empty box.
 class StoreImage extends StatefulWidget {
-  const StoreImage(this.url, {super.key, this.size = 96});
+  const StoreImage(this.url, {super.key, this.size = 96, this.direct = false});
   final String? url;
   final double size;
+
+  /// The shop's own address first (already card-sized, e.g. Shopify's ?width=), then our copy: for the brands tab,
+  /// whose pictures come from fast shop CDNs, so one small server isn't between the shopper and 60 pictures.
+  final bool direct;
 
   @override
   State<StoreImage> createState() => _StoreImageState();
@@ -27,12 +31,14 @@ class _StoreImageState extends State<StoreImage> {
     );
     final u = widget.url ?? '';
     if (!u.startsWith('http') || _try > 1) return placeholder;
-    final src = _try == 0 ? imgUrl(u) : u;
+    final src = (_try == 0) != widget.direct ? imgUrl(u) : u;
     return Image.network(
       src,
       key: ValueKey(src),
       width: widget.size,
       height: widget.size,
+      // decoded at the size shown: a shop's 5000 px photo decoded whole was slow and could leave the card blank
+      cacheWidth: (widget.size * MediaQuery.devicePixelRatioOf(context)).round(),
       fit: BoxFit.contain,
       errorBuilder: (_, _, _) {
         WidgetsBinding.instance.addPostFrameCallback((_) {

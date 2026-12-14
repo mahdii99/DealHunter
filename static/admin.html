@@ -115,6 +115,8 @@
     </section>
 
     <div class="grid">
+      <section class="card wide" id="chatErrorsCard"><h2 id="chatErrorsTitle">أخطاء شات العملاء</h2><p class="muted">كل مرة عميل شاف رسالة خطأ في الشات (زي «حصلت مشكلة عندنا، جرّب تاني بعد شوية») على الموقع أو الأبلكيشن: إمتى، طلبه كان إيه، كان واقف عند أنهي خطوة، والخطأ نفسه. مش بنحفظ أي بيانات شخصية: العميل ليه كود قصير بس.</p>
+        <div id="chatErrorCounts"></div><div class="scroll" id="chatErrorLog" style="margin-top:10px"></div></section>
       <section class="card wide"><h2>مشاكل السيرفر</h2><p class="muted">الحد المجاني لكل موديل ولخدمات البحث: اتصرف منه كام وفاضل كام. الزوار مش بيشوفوا الكلام ده.</p>
         <h3 class="sub">الموديلات: الحد اليومي</h3><p class="muted" id="llmReset"></p><div class="scroll" id="llmLimits"></div>
         <h3 class="sub">البحث: الحد الشهري</h3><p class="muted" id="searchReset"></p><div class="scroll" id="searchLimits"></div>
@@ -189,6 +191,10 @@ const KINDS = {complaint: 'شكوى', suggestion: 'اقتراح', result: 'مش�
 const PROBLEMS = {llm_busy: 'كل موديلات الـ LLM مشغولة أو بطيئة', llm_quota: 'موديل خلص الحد اليومي المجاني',
                   search_error: 'مشكلة في خدمة البحث', server_error: 'خطأ في السيرفر',
                   llm_budget: 'كل الموديلات وصلت حصتها اليومية (أو حصة شغل الخلفية)'};
+const CHAT_ERRORS = {server: 'خطأ في السيرفر', http: 'السيرفر مردّش (اتقفل أو بيصحى)', network: 'النت قطع عند العميل',
+                     no_answer: 'البحث وقف من غير رد', limit: 'وصل لحد البحث', refused: 'الطلب اترفض'};
+const PLACES = {site: 'الموقع', app: 'الأبلكيشن', chat: 'الشات', more: 'دوّر في متاجر أكتر', image: 'البحث بالصورة'};
+const place = p => String(p || '').split(':').map(x => PLACES[x] || x).join(' · ');
 const REASONS = {wrong_product: 'منتج تاني', wrong_price: 'السعر غلط', bad_store: 'متجر مش موثوق', sold_out: 'خلصان', other: 'حاجة تانية'};
 const METRICS = [['visitors', 'الزوار'], ['visits', 'الزيارات'], ['turns', 'رسائل الشات'], ['clicks', 'ضغطات على المتاجر']];
 let data = null, metric = 'visitors';
@@ -415,6 +421,7 @@ function draw() {
     ['التفاصيل', r => r.kind !== 'turn'
       ? `<td class="t" dir="auto"><a href="${safeUrl(r.detail)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title || r.detail)}</a> <span class="muted">${money(r.price)}</span></td>`
       : `<td class="t" dir="auto">${esc(r.detail)}${r.request && r.request.toLowerCase() !== r.detail.toLowerCase() ? `<div class="muted">← ${esc(r.request)}</div>` : ''}${r.results != null ? ` <span class="muted">(${num(r.results)} نتيجة)</span>` : ''}</td>`]]);
+  drawChatErrors();
   const probs = data.problems || [];
   $('#problemsSummary').textContent = `تفاصيل الأخطاء (${num(probs.reduce((t, r) => t + r.n, 0))})`;
   $('#problems').innerHTML = probs.length ? share(probs, 'n', r => `<span class="pill warn">${esc(PROBLEMS[r.kind] || r.kind)}</span> <span class="muted">آخر مرة ${when(r.last)}</span>`)
@@ -433,6 +440,25 @@ function draw() {
   drawLimits();
   drawJobs();
   $('#updated').textContent = '· اتحدثت ' + new Date().toLocaleTimeString('ar-EG', {hour: 'numeric', minute: '2-digit'});
+}
+
+function drawChatErrors() {
+  const ce = data.chat_errors || {by_kind: [], by_place: [], by_store: [], log: [], today: 0};
+  const total = ce.by_kind.reduce((t, r) => t + r.n, 0);
+  $('#chatErrorsTitle').textContent = `أخطاء شات العملاء (${num(total)})`;
+  if (!total) {
+    $('#chatErrorCounts').innerHTML = '<p class="empty">مفيش عميل شاف خطأ في المدة دي.</p>'; $('#chatErrorLog').innerHTML = '';
+    return;
+  }
+  $('#chatErrorCounts').innerHTML = `<p>آخر ٢٤ ساعة: <b>${num(ce.today)}</b> خطأ</p>` +
+    share(ce.by_kind, 'n', r => `<span class="pill ${r.kind === 'limit' ? 'limit' : 'bad'}">${esc(CHAT_ERRORS[r.kind] || r.kind)}</span> <span class="muted">${num(r.people)} عميل · آخر مرة ${when(r.last)}</span>`) +
+    `<h3 class="sub">فين</h3>` + share(ce.by_place, 'n', r => esc(place(r.place))) +
+    (ce.by_store.length ? `<h3 class="sub">المتجر اللي في الخطأ</h3>` + share(ce.by_store, 'n', r => esc(r.store)) : '');
+  $('#chatErrorLog').innerHTML = table(ce.log, [
+    ['الوقت', r => `<td class="n muted">${when(r.at)}<div><span class="pill">${esc(r.client)}</span>${r.member ? ' <span class="pill search">بحساب</span>' : ''}</div></td>`],
+    ['الخطأ', r => `<td><span class="pill ${r.kind === 'limit' ? 'limit' : 'bad'}">${esc(CHAT_ERRORS[r.kind] || r.kind)}</span>${r.status ? ` <span class="muted">${esc(r.status)}</span>` : ''}<div class="muted">${esc(place(r.place))}</div></td>`],
+    ['الطلب والخطوة', r => `<td class="t" dir="auto">${esc(r.request) || '<span class="muted">—</span>'}${r.step ? `<div class="muted">الخطوة: ${esc(r.step)}</div>` : ''}${r.store ? `<div class="muted">المتجر: ${esc(r.store)}</div>` : ''}</td>`],
+    ['التفاصيل', r => `<td class="t" dir="ltr" style="font-size:12px">${esc(r.error)}${r.code ? `<div class="muted">${esc(r.code)}</div>` : ''}</td>`]]);
 }
 
 async function load() {
