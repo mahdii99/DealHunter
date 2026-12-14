@@ -1369,7 +1369,8 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
         where.append("season IN (?, '')")
         args.append(season)
     # a shop's own test product ("Test orders", live 2026-12-14) is no product
-    where.append("LOWER(title) NOT LIKE 'test%'")
+    where.append("LOWER(title) NOT LIKE ?")  # (a parameter: a bare % in the text breaks Postgres's placeholders)
+    args.append("test%")
     if size:
         where.append("sizes LIKE ?")
         args.append(f"%|{size}|%")

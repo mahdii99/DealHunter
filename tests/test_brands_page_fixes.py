@@ -153,3 +153,9 @@ def test_a_season_filter_shows_that_seasons_products_first_and_no_test_products(
     got = [r["title"] for r in db.brand_products_find(brands.shown_since(), season="winter", order="cheap")]
     assert got == ["Zip Hoodie", "Slim Jeans"]
     assert brands.season_of("Asymmetric Long-Sleeve Top", "tshirt") == "winter"
+
+
+def test_brand_queries_carry_no_bare_percent_sign():
+    # Postgres's driver reads a % in the query text as a placeholder: the whole page came back empty (live 2026-12-14)
+    src = (ROOT / "app/db.py").read_text(encoding="utf-8")
+    assert not re.search(r"LIKE '[^']*%", src)
