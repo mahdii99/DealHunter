@@ -20,11 +20,12 @@ import json
 import logging
 import re
 import time
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import httpx
 
 from . import catalog, db, fetchers, market, query
+from .utils import join_url
 
 log = logging.getLogger("uvicorn.error")
 
@@ -172,6 +173,20 @@ def kind_of(*texts: str) -> str:
             if text and rx.search(text):
                 return k
     return ""
+
+
+_CLOTHES = re.compile(r"cloth|outfit|wear|dress|ملابس|لبس|هدوم|فستان", re.I)
+_SET_ITSELF = re.compile(r"co-?ords?|two[- ]piece", re.I)
+
+
+def asked_kind(text: str) -> str:
+    """kind_of for a shopper's request: "set" alone is any set ("bedroom furniture set", "طقم حلل"), a clothes set
+    only when the request says clothes or whose they are (live 2026-12-14: a bedroom search brought clothing shops'
+    co-ord sets to the judge)."""
+    kind = kind_of(text)
+    if kind == "set" and not (_SET_ITSELF.search(text) or _CLOTHES.search(text) or gender_of(text)):
+        return ""
+    return kind
 
 
 # what only women wear: a product that says no gender but is one of these is women's (a mixed brand writes "For Him"
@@ -701,7 +716,7 @@ async def product_pages(client: httpx.AsyncClient, domain: str) -> list[str]:
     """The shop's product pages from its sitemap(s), newest first, one language of each."""
     base = f"https://{domain}"
     robots = await _page(client, f"{base}/robots.txt")
-    todo = [urljoin(base + "/", s) for s in re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots)][:5] \
+    todo = [join_url(base + "/", s) for s in re.findall(r"(?im)^\s*sitemap:\s*(\S+)", robots)][:5] \
         or [f"{base}/sitemap.xml"]
     seen_maps, found, named = set(), [], False
     while todo and len(seen_maps) < LD_SITEMAPS:
@@ -714,7 +729,7 @@ async def product_pages(client: httpx.AsyncClient, domain: str) -> list[str]:
             kids = [u for u, _ in _locs(xml)]
             products = [u for u in kids if "product" in u.lower()]
             named = named or bool(products)
-            todo = [urljoin(sm, u) for u in products + todo + ([] if products else kids)]
+            todo = [join_url(sm, u) for u in products + todo + ([] if products else kids)]
         else:
             whole = "product" in sm.lower()
             found += [(u, mod) for u, mod in _locs(xml) if whole or _PRODUCT_PATH.search(urlparse(u).path)]
@@ -984,9 +999,9 @@ def search_offers(texts: list[str], request: str, max_price: float | None = None
     PER_BRAND each so many brands show. Each is still checked on its own shop before it's shown."""
     from .models import Product
     from .stores import shopify
-    if not query.kinds_in(" ".join(texts + [request])) & query.WEAR_KINDS and not kind_of(" ".join(texts + [request])):
+    kind = asked_kind(" ".join(texts + [request]))
+    if not query.kinds_in(" ".join(texts + [request])) & query.WEAR_KINDS and not kind:
         return []
-    kind = kind_of(" ".join(texts + [request]))
     gender = ""
     for g in ("women", "men"):
         if re.search(query.GENDERS[g], query._folded(request + " " + " ".join(texts))):

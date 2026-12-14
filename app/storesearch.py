@@ -25,13 +25,14 @@ import logging
 import re
 import time
 from collections import Counter
-from urllib.parse import quote_plus, urljoin, urlparse
+from urllib.parse import quote_plus, urlparse
 
 import httpx
 
 from . import db, fetchers, llm, market, trust
 from .catalog import BOT_HEADERS, read_listing
 from .stores import shopify
+from .utils import join_url
 
 log = logging.getLogger("uvicorn.error")
 
@@ -82,7 +83,7 @@ def guesses(html: str, base: str) -> list[str]:
     host = trust.domain(base)
 
     def add(u: str) -> None:
-        u = urljoin(base, u.replace("&amp;", "&"))
+        u = join_url(base, u.replace("&amp;", "&"))
         if trust.domain(u) == host and "{q}" in u and u not in out:
             out.append(u)
     for m in _SEARCH_ACTION.finditer(html):

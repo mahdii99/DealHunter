@@ -120,3 +120,14 @@ def give_back_memory() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except (OSError, AttributeError):  # not glibc (macOS, Windows): nothing to do
         pass
+
+
+def join_url(base: str, href: str) -> str:
+    """A link on a page made whole, or '' when it can't be one: a page's broken link ("http://[offer_link]", a
+    template left unfilled) made urljoin raise, and one such link ended a whole search (live 2026-12-14)."""
+    from urllib.parse import urljoin
+    try:
+        return urljoin(base, href)
+    except ValueError:
+        return ""
+

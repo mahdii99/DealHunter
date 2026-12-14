@@ -1173,7 +1173,8 @@ async function send(text, opts = {}) {
     if (earlyIdx !== null) {  // the first offers stay on screen (their prices were checked): only the rest failed
       a.querySelector('.meta.live')?.remove(); a.querySelector('.sum[hidden]')?.remove();
       a.insertAdjacentHTML('beforeend', `<div class="err">${t('error')}</div>`);
-    } else a.innerHTML = `<div class="err">${t('error')}</div>`;
+    } else a.innerHTML = (run.reply ? `<div class="sum">${SPARK}<div><span>${esc(run.reply)}</span></div></div>` : '')
+                         + `<div class="err">${t('error')}</div>`;  // what we understood stays above the error
   } finally {
     clearInterval(timer); clearTimeout(run.giveUp);
     if (running === run) { running = null; q.placeholder = t('placeholder'); }

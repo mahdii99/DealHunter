@@ -540,9 +540,12 @@ class _SearchScreenState extends State<SearchScreen> {
           ]),
         ),
       ),
-      if (t.error != null)
-        _box(cs.errorContainer, Text(t.error!, style: TextStyle(color: cs.onErrorContainer)))
-      else if (t.d == null) ...[
+      if (t.error != null) ...[
+        // what we understood and the offers already checked stay above the error, like on the site
+        if (t.reply.isNotEmpty) _sum(t.reply),
+        if (t.early != null) ..._early(t.early!).skip(1),  // (without "still searching": it stopped)
+        _box(cs.errorContainer, Text(t.error!, style: TextStyle(color: cs.onErrorContainer))),
+      ] else if (t.d == null) ...[
         if (t.reply.isNotEmpty) _sum(t.reply),
         if (t.early != null) ..._early(t.early!),
         _live(t),

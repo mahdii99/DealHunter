@@ -2339,6 +2339,24 @@ def test_enough_offers_all_from_one_store_search_other_stores_by_themselves(monk
     assert {"B", "C"} <= {r["store"] for r in out["results"]} and "OTHER stores (not A)" in asked[0]
 
 
+def test_enough_offers_from_two_stores_search_other_stores_too(monkeypatch):
+    """Live 2026-12-14: furniture answers came from 2 shops while the web had many more."""
+    from app.models import Product
+    first = [Product("A" if i % 2 else "D", f"Nike Air {i}", 2000 + i,
+                     f"https://{'a' if i % 2 else 'd'}.com/p/nike-{i}") for i in range(4)]
+    plan, rounds, steps = _widen_setup(monkeypatch, first)
+    asked = []
+    ask = agent.llm.ask_json
+
+    async def spy(prompt, **kw):
+        if kw.get("step") == "widen":
+            asked.append(prompt)
+        return await ask(prompt, **kw)
+    monkeypatch.setattr(agent.llm, "ask_json", spy)
+    asyncio.run(agent.run("كوتشي نايكي مقاس 46", plan=plan))
+    assert len(rounds) == 2 and "widen" in steps and "OTHER stores (not A or D)" in asked[0]
+
+
 def test_the_search_more_stores_button_runs_the_round_and_keeps_it_for_the_next_shopper(monkeypatch):
     from app import db, main, market
     from app.models import Product

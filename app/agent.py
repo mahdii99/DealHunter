@@ -24,7 +24,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from html import unescape
-from urllib.parse import quote_plus, unquote, urljoin, urlparse
+from urllib.parse import quote_plus, unquote, urlparse
 
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
@@ -48,13 +48,14 @@ from .stores import ALL_STORES
 from .stores import shopify
 from .stores.amazon import parse_amazon_cards
 from .stores.base import DEBUG_DIR, HEADERS
-from .utils import drop_blocks, first_block, normalize, strip_tags
+from .utils import join_url, drop_blocks, first_block, normalize, strip_tags
 
 log = logging.getLogger("uvicorn.error")
 MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = more tokens per search
 PER_MODEL_FIRST = 3  # for a need: each model's cheapest offers reach the judge before more colors of one model
 PER_BRAND_SHOWN = 3  # ... and at most this many of one brand when other brands were found
 PER_MODEL_SHOWN = 2  # ... and are shown before a third color/store of the same model
+FEW_STORES = 2  # checked offers from this many stores or fewer: one more round in other stores while there's time
 PER_STORE_FIRST = 8  # candidates from one store before other stores get their turn (more stores reach the judge)
 JUDGE_DOWN_RESULTS = 12  # no model could judge: the cheapest candidates, all marked "check it"
 MAX_PAGES = 20          # store pages opened per search
@@ -1679,7 +1680,7 @@ async def _llm_read_page(url: str, html: str, query: str, spread: int = 0, focus
         price = x.get("price")
         if not isinstance(price, (int, float)) or price < 5 or not x.get("title"):
             continue
-        link = urljoin(url, x.get("url") or url)
+        link = join_url(url, x.get("url") or url)
         if not trust.is_shop_candidate(link):  # e.g. a link to another country's store
             continue
         cond = x.get("condition")
@@ -2770,52 +2771,56 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                     if isinstance(res, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)) or code == 429:
                         timed_out.append(url)  # (429: "too many at once", a shop's answer to the whole burst)
                     continue
-                if done is not None:
-                    errors.pop(trust.domain(url), None)
-                page_products, html = res
-                if not page_products and (cur := extract_mod.foreign_currency(html)):
-                    errors[trust.domain(url)] = f"prices in {cur}"  # another country's store: not worth an LLM read
-                    continue
-                if not page_products and _is_article(html):
-                    errors[trust.domain(url)] = "article page (not a store)"  # news / blog: nothing to buy, no LLM read
-                    continue
-                if not page_products and _page_id(url) and (main := extract_mod.main_product(html)):
-                    # a clear product page (one product named, one price right by its name): no LLM read. Its price is
-                    # still checked on the page before it's shown, like any other
-                    page_products = [Product(store=trust.store_name(url), title=main[0], price=main[1], url=url,
-                                             image=extract_mod.page_image(html, url), trusted=trust.is_known(url),
-                                             in_stock=False if extract_mod._page_says_sold_out(
-                                                 html, extract_mod._visible_text(html), main[0]) else None)]
-                if not page_products and _page_id(url) and (got := recipes.read(url, html)) \
-                        and (name := extract_mod.page_title(html)):
-                    # a product page of a store whose layout the LLM already learned (app/recipes.py): its recipe reads
-                    # the main product's price, no LLM call (the price is checked again before it's shown)
-                    page_products = [Product(store=trust.store_name(url), title=name, price=got[0], url=url,
-                                             image=extract_mod.page_image(html, url), trusted=trust.is_known(url),
-                                             in_stock=got[1])]
-                if not page_products and _page_id(url) and (box := buybox.read(html, url)):
-                    # a product page whose buy box (its <h1> and the one price beside it) is clear: no LLM read. The
-                    # price is checked again on the live page before it's shown. The store learns from it too
-                    _in_thread(recipes.after_clear_read, url, html, box[1])
-                    page_products = [Product(store=trust.store_name(url), title=box[0], price=box[1], url=url,
-                                             image=extract_mod.page_image(html, url), trusted=trust.is_known(url),
-                                             in_stock=box[2])]
-                if not page_products and (listed := _listed_products(html, url, f"{want} {focus}")):
-                    # a listing page whose product cards show their own name, link and price: read with no LLM call
-                    # (each offer's price is still checked on its own page before it's shown)
-                    page_products = listed
-                if page_products:
-                    _count_read(False)
-                if not page_products:
-                    # Little visible text = a JavaScript-only page; a reader service renders it better.
-                    if len(re.sub(r"\s+", "", strip_tags(drop_blocks(html, ("script",)), ""))) < 1500:
-                        failed.append(url)
-                    else:
-                        unread.append((url, html))
-                for p in page_products:
-                    if (p.url, p.title) not in seen:
-                        seen.add((p.url, p.title))
-                        products.append(p)
+                try:
+                    if done is not None:
+                        errors.pop(trust.domain(url), None)
+                    page_products, html = res
+                    if not page_products and (cur := extract_mod.foreign_currency(html)):
+                        errors[trust.domain(url)] = f"prices in {cur}"  # another country's store: not worth an LLM read
+                        continue
+                    if not page_products and _is_article(html):
+                        errors[trust.domain(url)] = "article page (not a store)"  # news / blog: nothing to buy, no LLM read
+                        continue
+                    if not page_products and _page_id(url) and (main := extract_mod.main_product(html)):
+                        # a clear product page (one product named, one price right by its name): no LLM read. Its price is
+                        # still checked on the page before it's shown, like any other
+                        page_products = [Product(store=trust.store_name(url), title=main[0], price=main[1], url=url,
+                                                 image=extract_mod.page_image(html, url), trusted=trust.is_known(url),
+                                                 in_stock=False if extract_mod._page_says_sold_out(
+                                                     html, extract_mod._visible_text(html), main[0]) else None)]
+                    if not page_products and _page_id(url) and (got := recipes.read(url, html)) \
+                            and (name := extract_mod.page_title(html)):
+                        # a product page of a store whose layout the LLM already learned (app/recipes.py): its recipe reads
+                        # the main product's price, no LLM call (the price is checked again before it's shown)
+                        page_products = [Product(store=trust.store_name(url), title=name, price=got[0], url=url,
+                                                 image=extract_mod.page_image(html, url), trusted=trust.is_known(url),
+                                                 in_stock=got[1])]
+                    if not page_products and _page_id(url) and (box := buybox.read(html, url)):
+                        # a product page whose buy box (its <h1> and the one price beside it) is clear: no LLM read. The
+                        # price is checked again on the live page before it's shown. The store learns from it too
+                        _in_thread(recipes.after_clear_read, url, html, box[1])
+                        page_products = [Product(store=trust.store_name(url), title=box[0], price=box[1], url=url,
+                                                 image=extract_mod.page_image(html, url), trusted=trust.is_known(url),
+                                                 in_stock=box[2])]
+                    if not page_products and (listed := _listed_products(html, url, f"{want} {focus}")):
+                        # a listing page whose product cards show their own name, link and price: read with no LLM call
+                        # (each offer's price is still checked on its own page before it's shown)
+                        page_products = listed
+                    if page_products:
+                        _count_read(False)
+                    if not page_products:
+                        # Little visible text = a JavaScript-only page; a reader service renders it better.
+                        if len(re.sub(r"\s+", "", strip_tags(drop_blocks(html, ("script",)), ""))) < 1500:
+                            failed.append(url)
+                        else:
+                            unread.append((url, html))
+                    for p in page_products:
+                        if (p.url, p.title) not in seen:
+                            seen.add((p.url, p.title))
+                            products.append(p)
+                except Exception as e:  # one odd page (a link like "http://[offer_link]") never ends the whole search
+                    log.warning("agent: reading %s failed: %s: %s", url, type(e).__name__, e)
+                    errors[trust.domain(url)] = f"page not read ({type(e).__name__})"
         await asyncio.to_thread(triage)
         _funnel("opened", [u for u, res in zip(urls, pages) if not isinstance(res, Exception)])
         ours = {trust.domain(u) for u, res in zip(urls, pages) if not isinstance(res, Exception)}
@@ -4483,8 +4488,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         # enough checked offers, but every one from one store: the shopper wants a choice of stores (mahdy
         # 2026-12-10), so the round in other stores runs by itself while there's time for it, else it's the button
         # (with only 1-3 offers it stays the button: that round costs ~1 min and ~10 LLM calls, PR #36)
-        one_store = not few and bool(picks) and len({trust.domain(p.url) for p in picks}) == 1 and source == "web" \
-            and llm.available()
+        # (two stores too: furniture answers came from 2 shops while the web had many more, mahdy 2026-12-14)
+        one_store = not few and bool(picks) and len({trust.domain(p.url) for p in picks}) <= FEW_STORES \
+            and source == "web" and llm.available()
         varied_now = one_store and SEARCH_TARGET - (time.monotonic() - t0) >= WIDEN_MIN
         seen_urls = {_page_id(p.url) or p.url for p in pool}
         if (few or one_store) and picks and not varied_now:
@@ -4495,7 +4501,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                     "seen": sorted(seen_urls)[:300], "found": [p.to_dict() for p in picks]}
         if few and not picks and not shelf_all or varied_now:
             if varied_now:
-                log.info("agent: every offer is from %s: one more round in other stores", trust.domain(picks[0].url))
+                log.info("agent: every offer is from %s: one more round in other stores",
+                         sorted({trust.domain(p.url) for p in picks}))
             # nothing at all to show (and no checked price page in the budget either): a shopper with an empty page leaves, so look in other stores before answering
             tw, times = time.monotonic(), dict(TIMES)
             try:
@@ -5072,8 +5079,8 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
     shops = sorted({p.store or trust.domain(p.url) for p in found})
     prompt = WIDEN_PROMPT.format(
         request=plan.get("request") or raw, n=len(found),
-        stores_note=(f" All of them are from {shops[0]}: the shopper wants a choice of stores, so look for OTHER "
-                     f"stores (not {shops[0]})." if len(shops) == 1 else ""),
+        stores_note=(f" All of them are from {' and '.join(shops)}: the shopper wants a choice of stores, so look for "
+                     f"OTHER stores (not {' or '.join(shops)})." if 0 < len(shops) <= FEW_STORES else ""),
         queries=json.dumps(plan.get("web_queries", []), ensure_ascii=False),
         option_note=f" (with {options} in stock)" if options else "",
         found="; ".join(f"{p.title[:60]} at {p.store}" for p in found) or "none")

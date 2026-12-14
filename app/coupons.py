@@ -22,11 +22,12 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import httpx
 
 from . import affiliate, db, fetchers, market
+from .utils import join_url
 
 log = logging.getLogger("uvicorn.error")
 
@@ -264,7 +265,7 @@ def promo_pages(page: str, url: str) -> list[str]:
     for href, label in _PROMO_LINK.findall(page):
         if not _PROMO_WORDS.search(_visible(label)) and not _PROMO_WORDS.search(href):
             continue
-        link = urljoin(url, htmllib.unescape(href))
+        link = join_url(url, htmllib.unescape(href))
         if domain_of(link) == host and link.startswith("https://") and link not in out and link.rstrip("/") != url.rstrip("/"):
             out.append(link)
     return out[:2]
