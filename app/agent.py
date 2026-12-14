@@ -1996,11 +1996,18 @@ _SIZE_NAMES = [(re.compile(p, re.I), n) for p, n in (
     (r"\bsmall\b|(?<!اكس )(?<!اكس)سمول", "s"))]
 
 
+# a unit written in Arabic or another way ("مل", "جيجا", "بوصة") is the same word as the store's ("ML", "GB", "inch"),
+# and a number written onto its unit ("100ml", "256GB") is the number and the unit
+_UNIT_WORDS = [(re.compile(rf"(?:{pat})"), unit) for unit, pat in AR_UNITS.items() if unit not in ("gram", "w")]
+_GLUED_UNIT = re.compile(r"(?<![a-z])(\d+(?:\.\d+)?)(ml|gb|tb|kg|inch|مل|جيجا|كيلو)(?![a-z])")
+
+
 def _size_words(text: str) -> set[str]:
-    text = normalize(text)
+    text = _GLUED_UNIT.sub(r"\1 \2", normalize(text))
     for pattern, name in _SIZE_NAMES:
         text = pattern.sub(f" {name} ", text)
-    return {w for w in re.split(r"[\s،,/|:()-]+", text) if w}
+    words = {w for w in re.split(r"[\s،,/|:()-]+", text) if w}
+    return {next((unit for pat, unit in _UNIT_WORDS if pat.fullmatch(w)), w) for w in words}
 
 
 def _option_hit(wanted: str, variants: list) -> tuple | None:
@@ -2015,6 +2022,22 @@ def _option_hit(wanted: str, variants: list) -> tuple | None:
         hits = [h for h in hits if extra[h[0]] <= min(extra.values()) + 1]
     # one size written two ways ("43" and "43 EU") is one size when the page says the same of both
     return hits[0] if hits and len({ok for _, ok, _ in hits}) == 1 and len({pr for _, _, pr in hits}) == 1 else None
+
+
+def _only_option(wanted: str, title: str, variants: list) -> tuple | None:
+    """A product sold in one option only (a shop's data lists a single "Default Title" choice): it is the shopper's
+    when the wanted option is all sizes and the product's own name shows each ("Dior Sauvage EDT - 100ml" for
+    "100 مل"). That one option, else None."""
+    if len(variants) != 1:
+        return None
+    sizes = []
+    for part in wanted.split("،"):
+        eng = english_words(part)
+        got = wanted_sizes(eng)
+        if not got or eng.strip() != " ".join(f"{n} {u}" for n, u in got):
+            return None  # a color or another feature: the page is read for it
+        sizes += got
+    return variants[0] if all(shows_size(title, n, u) for n, u in sizes) else None
 
 
 def _by_variant(url: str, html: str, title: str, wanted: str, variants: list) -> Product | None:
@@ -4049,7 +4072,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     every candidate has one, no LLM call at all. `known`: offers already checked and shown for this request, given to
     the judge for comparison (prices, summary) but not judged again. `info["failed"]` = True when no model judged.
     Returns (candidates judged, picks, summary, typical price, follow-up suggestions)."""
-    pool = [p for p in products if (maxp is None or _paid(p) <= maxp) and (minp is None or p.price >= minp)]
+    pool = [p for p in products if (maxp is None or _paid(p) <= maxp) and (minp is None or p.price >= minp)
+            and not trust.not_a_store(p.url)]  # (a card's "order on WhatsApp" link isn't a product page to check)
     sold_out = [p for p in pool if p.in_stock is False]
     if sold_out:
         log.info("agent: dropped %d sold-out items: %s", len(sold_out), [p.store for p in sold_out][:10])
@@ -5342,7 +5366,9 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             if not p.image:  # offers read from text (no picture there): the product page's own picture
                 p.image = next((q.image for q in same if q.image), None) or extract_mod.page_image(html, p.url)
             if same and options and html.startswith(shopify.LIVE_MARK) \
-                    and (hit := _option_hit(options, extract_mod.variant_stock(html))):
+                    and (hit := _option_hit(options, variants := extract_mod.variant_stock(html))
+                         or _only_option(options, same[0].title, variants or (  # (no choices: the one product)
+                             [(same[0].title, same[0].in_stock is not False, same[0].price)] if len(same) == 1 else []))):
                 # a Shopify shop's own live data names the shopper's size/color: its stock and price settle it
                 _count_read(False)
                 _, ok, own = hit
@@ -5578,7 +5604,8 @@ def _settled_without_llm(p: Product, page: str, sold: set[int], options: str, ne
         top = _page_text(page, words, NEAR_TITLE_CHARS, base_url=p.url, top=True)
         named = sum(w.lower() in top.lower() for w in words)
         if (not words or named < max(2, len(words) * 0.6) or not shows(_shown_numbers(top), p.price)) \
-                and not shows(_shown_numbers(_near_heading(page, p.url)), p.price):
+                and not shows(_shown_numbers(_near_heading(page, p.url)), p.price) \
+                and not any(shows(_shown_numbers(spot), p.price) for spot in _after_own_name(page, p.url)):
             return False
     elif not shows(_shown_numbers(page), p.price):
         return False
@@ -5617,6 +5644,26 @@ def _near_heading(page: str, url: str) -> str:
 
 
 _HEADING_MARK = "\u2063heading\u2063"
+NAMED_PRICE_CHARS = 160  # a price written right after the page's own full product name ("This item: <name> EGP 825")
+
+
+def _after_own_name(page: str, url: str) -> list[str]:
+    """The short texts right after each place the page writes its product's whole name (its heading) again, lower
+    down: a "bought together" box's "this item: <name> <price>", a sticky buy bar. A price there is the product's own:
+    another product never carries this product's whole name."""
+    try:
+        got = buybox._heading(HTMLParser(page))
+    except Exception:
+        return []
+    if not got or len(got[1]) < 25:  # (a short name could be part of another product's)
+        return []
+    name = got[1]
+    text = _page_text(page, [], 10 ** 7, base_url=url)
+    out, at = [], text.find(name)
+    while at >= 0 and len(out) < 6:
+        out.append(text[at + len(name):at + len(name) + NAMED_PRICE_CHARS])
+        at = text.find(name, at + len(name))
+    return out
 
 
 def _size_option_shown(options: str, title: str, page: str) -> bool:
