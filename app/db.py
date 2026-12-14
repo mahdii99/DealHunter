@@ -1338,6 +1338,9 @@ def brand_products_save(domain: str, rows: list[dict], started: float) -> None:
     _db.run("DELETE FROM brand_products WHERE domain = ? AND seen_at < ?", (domain, started))
 
 
+BRAND_OTHER_GENDER = {"women": "men", "men": "women"}
+
+
 def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
                         max_price: float | None = None, domain: str = "", limit: int = 120,
                         order: str = "new", unisex: bool = False, season: str = "") -> list[dict]:
@@ -1352,12 +1355,21 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
         args.append(kind)
     else:  # a product we can't tell the kind of is often not clothes at all (a sports shop's cones)
         where.append("kind <> ''")
-    if gender:  # (a search counts products for both too; the page's filter only that gender's)
+    if gender and (unisex or gender not in BRAND_OTHER_GENDER):  # a search counts products for both too
         where.append("gender IN (?, '')" if unisex else "gender = ?")
         args.append(gender)
+    elif gender:
+        # the page's filter: that gender's products first, then the ones that say nothing from brands that never
+        # write the other gender (most brands sell one gender and don't write it: Stem & Stitch showed nothing under
+        # "حريمي", live 2026-12-14); a brand that marks some products "For Him" keeps its unmarked ones out of "رجالي"
+        where.append("(gender = ? OR (gender = '' AND domain NOT IN (SELECT domain FROM brand_products "
+                     "WHERE gender = ? AND seen_at > ?)))")
+        args.extend([gender, BRAND_OTHER_GENDER[gender], since])
     if season:
         where.append("season IN (?, '')")
         args.append(season)
+    # a shop's own test product ("Test orders", live 2026-12-14) is no product
+    where.append("LOWER(title) NOT LIKE 'test%'")
     if size:
         where.append("sizes LIKE ?")
         args.append(f"%|{size}|%")
@@ -1368,14 +1380,17 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
         where.append("domain = ?")
         args.append(domain)
     cols = ", ".join(_BP_COLS.split())
+    said = "CASE WHEN gender = '' THEN 1 ELSE 0 END, " if gender and not unisex else ""  # the sure ones first
+    if season:  # that season's own products before the ones worn all year
+        said += "CASE WHEN season = '' THEN 1 ELSE 0 END, "
     if order in ("cheap", "dear"):
         return _rows(f"SELECT {cols} FROM brand_products WHERE {' AND '.join(where)} "
-                     f"ORDER BY price {'ASC' if order == 'cheap' else 'DESC'}, url LIMIT ?", (*args, limit), _BP_COLS)
+                     f"ORDER BY {said}price {'ASC' if order == 'cheap' else 'DESC'}, url LIMIT ?", (*args, limit), _BP_COLS)
     # brands in turn (each brand's newest first): newest-first alone filled the page with the brand read last, so
     # every filter seemed to show the same products (live 2026-12-13). Within a turn the brands read last come first
     # (the shops are read in no fixed order): by name, the brands starting with A led every page
     return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY seen_at DESC, url) "
-                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY turn, seen_at DESC, domain LIMIT ?",
+                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY {said}turn, seen_at DESC, domain LIMIT ?",
                  (*args, limit), _BP_COLS)
 
 

@@ -122,3 +122,34 @@ def test_the_app_tab_has_the_same_and_doesnt_call_browsing_a_search_limit():
     assert "_pick('season'" in tab and "resizeToAvoidBottomInset: false" in tab and "ارجع لفوق" in tab
     assert "direct: true" in tab and "secondaryContainer" in tab  # shop's card-sized picture first; brand name chip
     assert "cacheWidth" in (ROOT / "mobile/lib/widgets/common.dart").read_text(encoding="utf-8")
+
+
+def test_a_brand_that_never_writes_a_gender_still_shows_under_the_gender_filter():
+    # live: Stem & Stitch writes "women" on a few products only, and showed nothing under "حريمي" or "رجالي"
+    now = time.time()
+    shops = {"stem.com": ["women", "", ""], "mixed.com": ["men", ""], "sure.com": ["women"]}
+    for d, genders in shops.items():
+        db.brand_add(d, d, "active", "owner", "shopify")
+        db.brand_products_save(d, [{"url": f"https://{d}/products/{i}", "domain": d, "title": f"Jacket {i}",
+                                    "kind": "jacket", "gender": g, "price": 100, "old_price": None, "image": "",
+                                    "sizes": "|M|", "all_sizes": "|M|", "seen_at": now} for i, g in enumerate(genders)],
+                               now - 1)
+    women = db.brand_products_find(brands.shown_since(), gender="women")
+    assert {r["url"] for r in women} == {"https://stem.com/products/0", "https://stem.com/products/1",
+                                         "https://stem.com/products/2", "https://sure.com/products/0"}
+    assert [r["gender"] for r in women] == ["women", "women", "", ""]  # the sure ones first
+    men = {r["url"] for r in db.brand_products_find(brands.shown_since(), gender="men", order="cheap")}
+    # mixed.com writes "men" only: its unmarked one too; stem.com writes "women": its unmarked ones stay out
+    assert men == {"https://mixed.com/products/0", "https://mixed.com/products/1"}
+
+
+def test_a_season_filter_shows_that_seasons_products_first_and_no_test_products():
+    _save()
+    now = time.time()
+    db.brand_products_save("other.com", [{"url": "https://other.com/products/t", "domain": "other.com",
+                                          "title": "Test orders", "kind": "tshirt", "gender": "", "season": "",
+                                          "price": 1, "old_price": None, "image": "", "sizes": "", "all_sizes": "",
+                                          "seen_at": now}], now - 1)
+    got = [r["title"] for r in db.brand_products_find(brands.shown_since(), season="winter", order="cheap")]
+    assert got == ["Zip Hoodie", "Slim Jeans"]
+    assert brands.season_of("Asymmetric Long-Sleeve Top", "tshirt") == "winter"
