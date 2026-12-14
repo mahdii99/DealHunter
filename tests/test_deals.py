@@ -542,3 +542,49 @@ def test_shoes_and_cosmetics_get_two_of_a_stores_places_a_turn(monkeypatch):
                               "price": 800, "old_price": 1000}], "EG", cat)
     got = [d["category"] for d in deals.candidates()]
     assert got.count("makeup") == 4 and got.count("phones") == 2
+
+
+def test_a_busy_database_never_turns_the_deals_page_empty(monkeypatch):
+    """mahdy 2026-12-14: /deals hung, then said there were no deals. The one database connection was held by a job:
+    the page waited up to 90 s, then showed the empty list (and told browsers to keep it 10 minutes)."""
+    from app import main
+    monkeypatch.setenv("CRON_SECRET", "s3")
+    monkeypatch.setattr(main, "DEALS_WAIT", 0.3)
+    c = TestClient(main.app)
+    _seen("https://j.eg/a", "Galaxy A56", 26000, days_ago=5)
+    _seen("https://j.eg/a", "Galaxy A56", 23000)
+
+    async def checked(picks, options="", patient=False, use_llm=True):
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    assert c.post("/api/cron/deals", headers={"X-Cron-Secret": "s3"}).json()["deals"] == 1
+    first = c.get("/deals")
+    assert "Galaxy A56" in first.text and "max-age=600" in first.headers["cache-control"]
+
+    real = deals.current
+
+    def busy():
+        time.sleep(1)
+        raise TimeoutError("price db busy for 90 s")
+    monkeypatch.setattr(deals, "current", busy)
+    deals.kept()["stale"] = True  # a newer list was saved, and the database is busy now: the kept list is shown
+    started = time.time()
+    page = c.get("/deals")
+    assert "Galaxy A56" in page.text and "لسه مفيش عروض" not in page.text and time.time() - started < 3
+    assert c.get("/api/deals").json()["deals"][0]["title"] == "Galaxy A56"
+
+    deals.KEPT.clear()  # just restarted, nothing kept and the database busy: "come back in a moment", not "no deals"
+    page = c.get("/deals")
+    assert page.status_code == 503 and "لسه مفيش عروض" not in page.text and page.headers["cache-control"] == "no-store"
+    assert 'http-equiv="refresh"' in page.text
+    assert c.get("/api/deals").status_code == 503
+
+    monkeypatch.setattr(deals, "current", real)
+    main._DEALS_READ.clear()
+    assert "Galaxy A56" in c.get("/deals").text  # the database answers again
+
+
+def test_an_empty_deals_page_is_not_kept_by_browsers():
+    from app import main
+    page = TestClient(main.app).get("/deals")
+    assert "لسه مفيش عروض" in page.text and page.headers["cache-control"] == "no-store"
