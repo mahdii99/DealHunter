@@ -89,3 +89,13 @@ def test_what_the_products_name_says_is_not_left_to_pick():
     assert agent._left_to_pick("او دو بارفان، 100 مل", "Sauvage Eau de Toilette for Men") == "او دو بارفان، 100 مل"
     labels = [("3.4 OZ / 100 ML EAU DE TOILETTE SPRAY", True, 8180.0), ("6.8 OZ / 200 ML EAU DE TOILETTE SPRAY", True, 1.0)]
     assert agent._option_hit(agent._left_to_pick("EDT، 100ml", "Dior Sauvage EDT"), labels)[2] == 8180.0
+
+
+def test_an_arabic_color_is_the_stores_english_color():
+    assert agent._option_hit("لون أسود", [("Black", True, None), ("White", False, None)])[0] == "Black"
+    assert "black" in agent._size_words("الأسود")
+    page = "<html><h1>Anker Soundcore R50i Earbuds , Black - A3949H21</h1></html>"
+    assert agent._size_option_shown("لون أسود", "Anker Soundcore R50i Earbuds , Black - A3949H21", page)
+    assert not agent._size_option_shown("لون أبيض", "Anker Soundcore R50i Earbuds , Black - A3949H21", page)
+    arabic = "<html><h1>سماعة انكر ساوند كور R50i، اسود - A3949H11</h1></html>"
+    assert agent._size_option_shown("لون أسود", "Anker SoundCore R50i Earbuds, Black - A3949H11", arabic)

@@ -2003,12 +2003,29 @@ _UNIT_WORDS = [(re.compile(rf"(?:{pat})"), unit) for unit, pat in AR_UNITS.items
 _GLUED_UNIT = re.compile(r"(?<![a-z])(\d+(?:\.\d+)?)(ml|gb|tb|kg|inch|مل|جيجا|كيلو)(?![a-z])")
 
 
+# a color written in Arabic is the store's English color name ("أسود" / "سودا" = "black"), so an Arabic request
+# matches a page's "Black" option or name
+_COLOR_EN = {"اسود": "black", "سودا": "black", "سوداء": "black", "ابيض": "white", "بيضا": "white", "بيضاء": "white",
+             "فضي": "silver", "سيلفر": "silver", "ذهبي": "gold", "دهبي": "gold", "جولد": "gold", "ازرق": "blue",
+             "زرقا": "blue", "زرقاء": "blue", "كحلي": "navy", "احمر": "red", "حمرا": "red", "حمراء": "red", "اخضر": "green",
+             "خضرا": "green", "خضراء": "green", "رمادي": "grey", "رصاصي": "grey", "جراي": "grey", "وردي": "pink",
+             "بينك": "pink", "بمبي": "pink", "بنفسجي": "purple", "موف": "purple", "بني": "brown", "بيج": "beige",
+             "اصفر": "yellow", "صفرا": "yellow", "برتقالي": "orange", "اورانج": "orange"}
+
+
+def _color_en(word: str) -> str:
+    w = _fold(word)
+    w = w[2:] if w.startswith("ال") and w[2:] in _COLOR_EN else w
+    return _COLOR_EN.get(w, word)
+
+
 def _size_words(text: str) -> set[str]:
     text = _GLUED_UNIT.sub(r"\1 \2", normalize(text))
     for pattern, name in _SIZE_NAMES:
         text = pattern.sub(f" {name} ", text)
     words = {w for w in re.split(r"[\s،,/|:()-]+", text) if w}
-    return {next((unit for pat, unit in _UNIT_WORDS if pat.fullmatch(w)), w) for w in words}
+    words = {next((unit for pat, unit in _UNIT_WORDS if pat.fullmatch(w)), w) for w in words}
+    return {_color_en(w) for w in words} | {w.replace("gray", "grey") for w in words if w == "gray"}
 
 
 def _option_hit(wanted: str, variants: list) -> tuple | None:
@@ -5701,7 +5718,8 @@ def _size_option_shown(options: str, title: str, page: str) -> bool:
         got = wanted_sizes(eng)
         if got and eng.strip() == " ".join(f"{n} {u}" for n, u in got):
             sizes += got
-        elif words := (eng.split() or normalize(part).split()):
+        elif words := [_color_en(w) for w in ((eng.split() + [w for w in normalize(part).split() if _color_en(w) != w])
+                                              or normalize(part).split()) if w.lower() not in _OPTION_WORDS]:
             features.append(words)  # not a size ("4K", "Black", "اسود"): its words must name the product
         else:
             return False
@@ -5716,6 +5734,7 @@ def _size_option_shown(options: str, title: str, page: str) -> bool:
         return False
     for words in features:  # "4K", a color: the page's own name says it (our listing's title may be cut short)
         have = set(re.split(r"\W+", english_words(name).lower())) | set(re.split(r"\W+", _fold(normalize(name))))
+        have |= {_color_en(w) for w in have}  # (an Arabic name's color: "اسود" is "black")
         # a word or its longer form ("cool" -> "cooling", "heat" -> "heating")
         if not all(_fold(w) in have or len(w) >= 4 and any(h.startswith(_fold(w)) for h in have) for w in words):
             return False
