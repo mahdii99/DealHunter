@@ -36,6 +36,7 @@ from . import extract as extract_mod
 from . import places as places_mod
 from .extract import extract_products
 from .models import ParsedQuery, Product
+from .query import _folded as query_fold
 from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
@@ -4246,6 +4247,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             named = set_kinds(plan) + [re.sub(r"\([^)]*\)", "", x) for x in plan.get("suggested_products") or []]
             guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries + named)
                                if _matches_request(p, eng)])
+            if len(guess) < MIN_RESULTS:  # (style words like "مودرن" outweighed the product's own name)
+                guess += [p for p in _head_noun_pick(fresh, [raw, plan.get("request") or ""])
+                          if p not in guess and _matches_request(p, eng)]
             guess = _heard_first(guess, raw)[0][:JUDGE_DOWN_RESULTS]
             for p in guess:
                 p.unconfirmed = True
@@ -6322,6 +6326,31 @@ def _fallback_pick(pool: list[Product], queries: list[str], keep: float = 0.6, o
         # words left out; the brand and size the shopper wrote are still required after this (_matches_request)
         return _fallback_pick(pool, queries, keep, only_said=True)
     return got
+
+
+HEAD_SHARE = 0.25  # a request word in this share of the candidates' titles names the kind of product searched
+
+
+def _head_noun_pick(pool: list[Product], queries: list[str]) -> list[Product]:
+    """No model could judge and the word scores kept too few: the Arabic titles that START with the product's own
+    name. That name is the request's word most candidates share (they all came from searches for it), and an Arabic
+    title names its product first: "انتريه نوفا" is a living-room set, "ترابيزه انتريه" a table for one (live
+    2026-12-14: "انتريه مودرن", 1 of 58 kept, the style word "مودرن" outweighed the name). A model number or size the
+    request has must be in the title too. Cheapest first."""
+    def words(text: str) -> list[str]:
+        return [w.removeprefix("ال") for w in re.findall(r"\w+", query_fold(text))]
+    titles = [words(p.title) for p in pool]
+    n = len(pool)
+    for q in queries:
+        asked = [w for w in dict.fromkeys(words(q)) if w not in _SEARCH_NOISE and (len(w) > 2 or w.isdigit())]
+        heads = {w for w in asked if re.search(r"[\u0621-\u064a]", w)
+                 and sum(w in t for t in titles) >= max(2, HEAD_SHARE * n)}
+        musts = [w for w in asked if re.search(r"\d", w)]
+        if not heads:
+            continue
+        return sorted((p for p, t in zip(pool, titles) if t and t[0] in heads and all(m in t for m in musts)),
+                      key=_paid)
+    return []
 
 
 OUTLIER_RATIO = 0.6  # a match under 60% of the typical (median) price of the other matches looks wrong
