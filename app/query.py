@@ -899,6 +899,30 @@ def narrower_kind(title: str, request: str) -> str | None:
     return None
 
 
+# The form a product comes in. A shopper who names one ("كريم مرطب") reads another form of the same kind (a lotion)
+# as the wrong item: it stays, labelled with its form, after the ones in the form asked (live 2026-12-15: three
+# CeraVe lotions came before the cream for "كريم مرطب سيرافي"). Patterns on _folded text; the label goes on its card.
+FORMS = (
+    (r"\bcreams?\b|\bكريم\b", "كريم"),
+    (r"\blotions?\b|\bلوشن\b", "لوشن"),
+    (r"\bgels?\b|\b(?:جل|جيل)\b", "جل"),
+    (r"\bsprays?\b|\bmists?\b|\b(?:سبراي|بخاخ|اسبراي)\b", "سبراي"),
+    (r"\bfoam\b|\bmousse\b|\b(?:فوم|رغوه|موس)\b", "فوم"),
+    (r"\bpowders?\b|\b(?:بودره|باودر)\b", "بودرة"),
+)
+FORM_LABELS = {label for _, label in FORMS}
+
+
+def other_form(title: str, request: str) -> str | None:
+    """The form (FORMS) the title is, when the request named another one and the title doesn't name that one too,
+    as its card's label ("لوشن" for "كريم مرطب"), else None."""
+    t, r = _folded(title), _folded(request)
+    asked = [pat for pat, _ in FORMS if re.search(pat, r)]
+    if not asked or any(re.search(pat, t) for pat in asked):
+        return None
+    return next((label for pat, label in FORMS if pat not in asked and re.search(pat, t)), None)
+
+
 FT_LITERS = 28.3  # liters in a cubic foot: Egyptian stores name a fridge's size in feet or in liters
 # How far a fridge's liters may be from its feet (x 28.3): stores sell it by its gross feet and often write its net
 # liters, which run up to about a quarter under (Toshiba "14.5 cu ft" = 411 L net; a "14 قدم" fridge 330-400 L).

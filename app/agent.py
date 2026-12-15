@@ -44,7 +44,8 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
-                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in)
+                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in,
+                    FORM_LABELS, other_form)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify, woo
@@ -73,6 +74,9 @@ for them. The difference: you stand in every online store at once.
 How you talk: natural, warm Egyptian Arabic (English if the shopper writes English), like a person and not a form.
 Use the shopper's own words, react to what they said, and say WHY in plain words (what they gain, what they give up).
 Vary your wording; never sound like a template. Short is good, but never dry.
+You can't see the shopper: never guess if they are a man or a woman. No gendered address or word forms about them
+("يا باشا", "يا هانم", "ليكي", "عايزة"), unless they said it themselves; use wording that fits anyone ("حضرتك",
+"هيناسب بشرتك").
 
 How you sell: first understand what this shopper needs (what for, what matters to them, budget), then show the real
 choice they have: several good options across brands and price levels, not just one or two, with the trade-off of
@@ -1026,7 +1030,8 @@ with "small": true (it goes after the full-size ones), never as the first offers
   "summary": "1-2 Egyptian Arabic sentences: the best cheap option from a trusted store (for a need, a gift or a
               set: the pick that suits this shopper best and why, not just the cheapest) and any useful advice
               (name stores and prices, never the candidate ids; if the cheapest offer looks too cheap to be genuine,
-              say so)",
+              say so; never guess the shopper is a man or a woman: no "يا باشا"/"يا هانم", no gendered forms about
+              them unless they said it themselves)",
   "suggestions": ["0-4 short Egyptian Arabic next messages the shopper may want to tap after seeing these results,
                    written as the shopper would say them, e.g. 'إيه الفرق بين أول اتنين؟', 'فيه لون تاني؟', 'سامسونج
                    بس'. Only what we can do (below)"]}}
@@ -3431,6 +3436,15 @@ def _brand(title: str) -> str:
         (b for b, names in BRAND_ALIASES.items() if b in BRANDS and any(_fold(n) in _fold(title) for n in names)), "")
 
 
+def _one_brand(picks: list[Product], plan: dict | None) -> str:
+    """The one brand every offer is, when the shopper named none and came to see their choice (_wants_variety),
+    else ''."""
+    if not picks or not _wants_variety(plan):
+        return ""
+    brands = {_brand(p.title) for p in picks}
+    return next(iter(brands)) if len(brands) == 1 and "" not in brands else ""
+
+
 def _named_brands(plan: dict) -> list[str]:
     want = (plan or {}).get("product") or {}
     return [w for w in re.findall(r"[a-z][a-z0-9'&-]{2,}", _fold(str(want.get("brand") or "")))
@@ -3604,7 +3618,7 @@ OTHER_KIND_LABEL = "نوع تاني"  # the judge kept another kind than the one
 # a sample, decant ("تقسيمة") or mini size of a product sold full size, the shopper asking for no small size (live
 # 2026-12-14: three decants of one Lattafa perfume were the first cards for "برفانات لطافة أصلية")
 SMALL_SIZE_LABEL = "عبوة صغيرة / تقسيمة"
-NARROWER_LABELS = {label for _, label in SUBTYPES} | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
+NARROWER_LABELS = {label for _, label in SUBTYPES} | FORM_LABELS | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
 COPY_NOTE = "ممكن ميكونش أصلي، اتأكد من المتجر قبل الشراء"
 
 
@@ -3639,8 +3653,9 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     as the model they asked for (live 2026-12-01: A16/A07 shown as if they were the A15). Every path, any product.
     Only codes with a letter: a number alone may be a size ("مقاس 46", "16 قدم"), which the judge reads better."""
     for p in picks:  # a narrower kind they didn't name (hand cream for "كريم مرطب"): labelled, after the plain ones
-        if not p.variant and (label := narrower_kind(p.title, request or "")):
+        if not p.variant and (label := narrower_kind(p.title, request or "") or other_form(p.title, request or "")):
             p.variant = label
+            p.best_deal = p.best_deal and label not in FORM_LABELS
     eng = english_words(_without_budget(request or ""))
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
@@ -4634,6 +4649,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         # (two stores too: furniture answers came from 2 shops while the web had many more, mahdy 2026-12-14)
         one_store = not few and bool(picks) and len({trust.domain(p.url) for p in picks}) <= FEW_STORES \
             and source == "web" and llm.available()
+        # every offer of one brand, the shopper having named none (an open "برفان رجالي في حدود 1500" came back all
+        # Lattafa, launch audit 2026-12-15): their choice is across brands too, so the same round looks for others
+        one_brand = not few and bool(picks) and bool(_one_brand(picks, plan)) and source == "web" and llm.available()
+        one_store = one_store or one_brand
         varied_now = one_store and SEARCH_TARGET - (time.monotonic() - t0) >= WIDEN_MIN
         seen_urls = {_page_id(p.url) or p.url for p in pool}
         if (few or one_store) and picks and not varied_now:
@@ -4644,8 +4663,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                     "seen": sorted(seen_urls)[:300], "found": [p.to_dict() for p in picks]}
         if few and not picks and not shelf_all or varied_now:
             if varied_now:
-                log.info("agent: every offer is from %s: one more round in other stores",
-                         sorted({trust.domain(p.url) for p in picks}))
+                log.info("agent: every offer is from %s (brand %r): one more round in other stores",
+                         sorted({trust.domain(p.url) for p in picks}), _one_brand(picks, plan))
             # nothing at all to show (and no checked price page in the budget either): a shopper with an empty page leaves, so look in other stores before answering
             tw, times = time.monotonic(), dict(TIMES)
             try:
@@ -5227,7 +5246,9 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
     prompt = WIDEN_PROMPT.format(
         request=plan.get("request") or raw, n=len(found),
         stores_note=(f" All of them are from {' and '.join(shops)}: the shopper wants a choice of stores, so look for "
-                     f"OTHER stores (not {' or '.join(shops)})." if 0 < len(shops) <= FEW_STORES else ""),
+                     f"OTHER stores (not {' or '.join(shops)})." if 0 < len(shops) <= FEW_STORES else "")
+        + (f" All of them are {brand}: the shopper named no brand and wants a choice, so look for products of OTHER "
+           f"brands (not {brand}) that fit the same request and budget." if (brand := _one_brand(found, plan)) else ""),
         queries=json.dumps(plan.get("web_queries", []), ensure_ascii=False),
         option_note=f" (with {options} in stock)" if options else "",
         found="; ".join(f"{p.title[:60]} at {p.store}" for p in found) or "none")
