@@ -301,3 +301,12 @@ def test_with_no_model_titles_starting_with_the_products_name_are_kept():
     tvs = [Product("S", t, 1000 + i, f"https://s.com/t/{i}") for i, t in enumerate(
         ["شاشة سامسونج 55 بوصة", "شاشة سامسونج 43 بوصة", "شاشة ال جي 55 بوصة", "حامل شاشة 55 بوصة"])]
     assert [p.title for p in agent._head_noun_pick(tvs, ["شاشة سامسونج 55"])] == ["شاشة سامسونج 55 بوصة", "شاشة ال جي 55 بوصة"]
+
+
+def test_a_saved_answer_names_its_alternatives_once():
+    """Live 2026-12-15: a saved answer read again said "وتحت النتايج دي فيه بدائل قريبة ..." twice."""
+    from app.models import Product
+    picks = [Product("Amazon.eg", "Sofa", 2500, "https://amazon.eg/dp/1"),
+             Product("Forbed", "انتريه نوفا", 30000, "https://forbed.com/p/1", alternative=True, other_model=True)]
+    once = agent._honest_summary("", picks)
+    assert once.count(agent.ALTS_BELOW) == 1 and agent._honest_summary(once, picks).count(agent.ALTS_BELOW) == 1

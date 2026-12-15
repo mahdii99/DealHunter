@@ -4264,7 +4264,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             named = set_kinds(plan) + [re.sub(r"\([^)]*\)", "", x) for x in plan.get("suggested_products") or []]
             guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries + named)
                                if _matches_request(p, eng)])
-            if len(guess) < MIN_RESULTS:  # (style words like "مودرن" outweighed the product's own name)
+            if len(guess) < JUDGE_DOWN_RESULTS:  # (style words like "مودرن" outweighed the product's own name)
                 guess += [p for p in _head_noun_pick(fresh, [raw, plan.get("request") or ""])
                           if p not in guess and _matches_request(p, eng)]
             guess = _heard_first(guess, raw)[0][:JUDGE_DOWN_RESULTS]
@@ -5815,11 +5815,15 @@ def _names_unshown(sentence: str, picks: list[Product]) -> bool:
                for w in re.findall(r"[a-z][a-z0-9]{2,}", _fold(re.sub(r"[\u0600-\u06ff]+", " ", sentence))))
 
 
+ALTS_BELOW = "وتحت النتايج دي فيه بدائل قريبة"
+
+
 def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
     the answer says so first, and the alternatives are named as alternatives."""
-    sentences = [x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)]
+    sentences = [x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)
+                 and not x.startswith(ALTS_BELOW)]  # (our own line, made again below: a saved answer said it twice)
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
         sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
@@ -5853,7 +5857,7 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         alts = [p for p in picks if p.alternative]
         which = ("نفس الموديل بسعة تانية" if all(p.other_size for p in alts) else "سعة تانية أو موديلات تانية"
                  if any(p.other_size for p in alts) else "موديلات تانية")
-        lead += f" وتحت النتايج دي فيه بدائل قريبة ({which}) متعلم عليها إنها بدائل."
+        lead += f" {ALTS_BELOW} ({which}) متعلم عليها إنها بدائل."
     return f"{lead} {keep}".strip()
 
 
