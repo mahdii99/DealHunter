@@ -2318,7 +2318,7 @@ def test_too_few_offers_means_a_search_more_stores_button(monkeypatch):
     more = asyncio.run(agent.more_stores(ctx))
     assert rounds[1] == ["كوتشي نايكي رجالي 46", "Nike men sneakers size 46 Egypt"]
     assert sorted(r["store"] for r in more["results"]) == ["B", "C"] and more["candidates_checked"] == 2
-    assert "2 عرض زيادة" in more["summary"] and "widen" in more["timings"]
+    assert "عرضين زيادة" in more["summary"] and "widen" in more["timings"]
 
 
 def test_no_offer_at_all_still_searches_other_stores_by_itself(monkeypatch):
@@ -2327,7 +2327,7 @@ def test_no_offer_at_all_still_searches_other_stores_by_itself(monkeypatch):
     out = asyncio.run(agent.run("كوتشي نايكي مقاس 46", plan=plan))
     assert len(rounds) == 2 and "widen" in steps and out["more_stores"] is False and out["_more"] is None
     assert sorted(r["store"] for r in out["results"]) == ["A", "B", "C"]
-    assert "widen" in out["timings"] and "عرض زيادة" in out["summary"]
+    assert "widen" in out["timings"] and "3 عروض زيادة" in out["summary"]
 
 
 def test_enough_offers_need_no_button(monkeypatch):
