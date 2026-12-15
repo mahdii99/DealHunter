@@ -1012,7 +1012,9 @@ it with "other_kind": true and a note naming its kind. When the shopper describe
 product meet, keep the matches of one kind together in your order (best kind first), never mixed.
 A sample, decant ("تقسيمة"), travel or mini size, tester, refill or a few-ml/g portion of a product normally sold in
 a full size is not what a shopper asking for that product means unless they asked for a small size: keep it only
-with "small": true (it goes after the full-size ones), never as the first offers. Real discounts are a plus. Reply JSON:
+with "small": true (it goes after the full-size ones), never as the first offers. Real discounts are a plus.
+Write every Arabic text in Egyptian colloquial (عامية مصرية, not فصحى) and never guess if the shopper is a man or a
+woman: no gendered address or forms about them ("كنتِ", "تبحثين", "يا باشا", "ليكي"), unless they said it. Reply JSON:
 {{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check",
                  "kind": "what kind of product it is, in 1-3 English words (e.g. 'necktie', 'car cover')",
                  "copy": true only if it may not be genuine, "other_kind": true only if it's another kind (above),

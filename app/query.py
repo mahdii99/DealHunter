@@ -914,13 +914,14 @@ FORM_LABELS = {label for _, label in FORMS}
 
 
 def other_form(title: str, request: str) -> str | None:
-    """The form (FORMS) the title is, when the request named another one and the title doesn't name that one too,
-    as its card's label ("لوشن" for "كريم مرطب"), else None."""
+    """The form (FORMS) the title names first, when the request named another one, as its card's label ("لوشن" for "كريم مرطب"), else None."""
     t, r = _folded(title), _folded(request)
     asked = [pat for pat, _ in FORMS if re.search(pat, r)]
-    if not asked or any(re.search(pat, t) for pat in asked):
+    if not asked:
         return None
-    return next((label for pat, label in FORMS if pat not in asked and re.search(pat, t)), None)
+    # the form named first is what it is: "Body Lotion ... | Moisturising Body Cream" is a lotion (live 2026-12-15)
+    named = sorted((m.start(), pat, label) for pat, label in FORMS if (m := re.search(pat, t)))
+    return named[0][2] if named and named[0][1] not in asked else None
 
 
 FT_LITERS = 28.3  # liters in a cubic foot: Egyptian stores name a fridge's size in feet or in liters

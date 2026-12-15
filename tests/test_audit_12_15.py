@@ -38,3 +38,9 @@ def test_one_brand_only_for_open_requests():
     assert agent._one_brand(picks, {"product": {"kind": "perfume", "brand": "Lattafa"}}) == ""
     mixed = picks + [Product("Amazon.eg", "Armaf Club De Nuit Intense Man EDT", 1450, "https://www.amazon.eg/dp/C")]
     assert agent._one_brand(mixed, open_plan) == ""
+
+
+def test_form_named_first_decides():
+    from app.query import other_form
+    assert other_form("CeraVe Body Lotion with Pump | Moisturising Body Cream", "كريم مرطب سيرافي") == "لوشن"
+    assert other_form("CeraVe Moisturising Cream 454g, richer than a lotion", "كريم مرطب سيرافي") is None
