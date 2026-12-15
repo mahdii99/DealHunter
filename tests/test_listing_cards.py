@@ -134,7 +134,9 @@ def test_a_size_option_the_product_name_shows_needs_no_llm_read():
     # the page lets the shopper pick another storage: the price shown may be another size's
     assert not agent._size_option_shown("256 جيجا", title, page.replace(
         "<button>", "<div>128GB</div><div>256GB</div><button>"))
-    assert not agent._size_option_shown("256 جيجا، لون أسود", title, page)  # a color: the LLM reads it
+    # a color the page's own name says, on a page with no choices: that is the product sold here
+    assert agent._size_option_shown("256 جيجا، لون أسود", title, page)
+    assert not agent._size_option_shown("256 جيجا، لون أبيض", title, page)
     assert not agent._size_option_shown("مقاس 46", "Nike Air shoe 46", page)  # a clothing size too
     assert not agent._size_option_shown("128 جيجا", title, page)
 
