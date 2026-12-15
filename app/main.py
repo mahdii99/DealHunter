@@ -6,6 +6,7 @@ import copy
 import base64
 import hashlib
 import hmac
+import html as htmllib
 import io
 import ipaddress
 import json
@@ -170,11 +171,33 @@ async def index(request: Request):
 _PAGES: dict[str, str] = {}  # static pages, read once (they only change with a new deploy)
 
 
+def _share_tags(page: str) -> str:
+    """A page shared on WhatsApp / Facebook shows a picture, a title and a line: the tags a page doesn't write itself
+    are made from its <title>, description and address, with the logo as its picture (launch audit 2026-12-15:
+    /about, /contact, /privacy shared as bare links)."""
+    if 'property="og:image"' in page or "</head>" not in page:
+        return page
+    def found(rx: str) -> str:
+        m = re.search(rx, page, re.I | re.S)
+        return htmllib.escape(htmllib.unescape(m.group(1).strip()), quote=True) if m else ""
+    title = found(r"<title>(.*?)</title>")
+    desc = found(r'<meta name="description" content="([^"]*)"')
+    url = found(r'<link rel="canonical" href="([^"]*)"')
+    tags = [f'<meta property="og:type" content="website">', f'<meta property="og:site_name" content="Catchna">',
+            f'<meta property="og:image" content="{SHARE_SITE}/logo-512.png?v=2">',
+            '<meta property="og:image:width" content="512">', '<meta property="og:image:height" content="512">',
+            '<meta name="twitter:card" content="summary">']
+    tags += [f'<meta property="og:title" content="{title}">'] if title and 'property="og:title"' not in page else []
+    tags += [f'<meta property="og:description" content="{desc}">'] if desc and 'property="og:description"' not in page else []
+    tags += [f'<meta property="og:url" content="{url}">'] if url and 'property="og:url"' not in page else []
+    return page.replace("</head>", "\n".join(tags) + "\n</head>", 1)
+
+
 def _own_address_page(name: str, request: Request) -> Response:
     """A static page whose full addresses (canonical, share tags, JSON-LD) name the address it is served on."""
     if name not in _PAGES:
         _PAGES[name] = (ROOT / "static" / name).read_text(encoding="utf-8")
-    page = _PAGES[name].replace(SHARE_SITE, _site(request))
+    page = _share_tags(_PAGES[name]).replace(SHARE_SITE, _site(request))
     return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
