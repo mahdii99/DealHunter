@@ -288,3 +288,16 @@ def test_with_no_model_a_place_name_no_title_has_does_not_hide_every_offer():
         + [Product("Damson", "سفرة كلاسيك", 30000, "https://d.com/p/9")]
     got = agent._fallback_pick(pool, ["انتريه مودرن دمياط الزقازيق"])
     assert [p.title for p in got] == ["انتريه مودرن كوبرا", "انتريه مودرن ايفا", "انتريه مودرن نوفا"]
+
+
+def test_with_no_model_titles_starting_with_the_products_name_are_kept():
+    """Live 2026-12-14: "انتريه مودرن" with every judge model busy kept 1 of 58: the style word outweighed the name."""
+    from app.models import Product
+    titles = ["انتريه نوفا", "انتريه سينا", "كنبه نوڤا ثلاثيه", "ترابيزه انتريه اوبل", "طقم ترابيزه انتريه دمعة",
+              "ترابيزة انتريه نجمة", "أنتريه مودرن لازوردي", "Sofa cover for living room", "غرفة نوم ايكو"]
+    pool = [Product("S", t, 1000 + i, f"https://s.com/p/{i}") for i, t in enumerate(titles)]
+    assert [p.title for p in agent._head_noun_pick(pool, ["انتريه مودرن"])] == \
+        ["انتريه نوفا", "انتريه سينا", "أنتريه مودرن لازوردي"]  # (tables for one are not living-room sets)
+    tvs = [Product("S", t, 1000 + i, f"https://s.com/t/{i}") for i, t in enumerate(
+        ["شاشة سامسونج 55 بوصة", "شاشة سامسونج 43 بوصة", "شاشة ال جي 55 بوصة", "حامل شاشة 55 بوصة"])]
+    assert [p.title for p in agent._head_noun_pick(tvs, ["شاشة سامسونج 55"])] == ["شاشة سامسونج 55 بوصة", "شاشة ال جي 55 بوصة"]
