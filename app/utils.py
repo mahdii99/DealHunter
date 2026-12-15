@@ -131,3 +131,30 @@ def join_url(base: str, href: str) -> str:
     except ValueError:
         return ""
 
+
+
+# Arabic counted nouns: 1 "عرض واحد", 2 "عرضين", 3-10 the plural ("3 عروض"), 11 and up the singular ("15 عرض").
+# Written "3 عرض" / "5 مناسب" read wrong to shoppers (outside review 2026-12-15).
+AR_COUNTED = {
+    "عرض": ("عرض واحد", "عرضين", "عروض"),
+    "منتج": ("منتج واحد", "منتجين", "منتجات"),
+    "متجر": ("متجر واحد", "متجرين", "متاجر"),
+    "صفحة": ("صفحة واحدة", "صفحتين", "صفحات"),
+    "سعر": ("سعر واحد", "سعرين", "أسعار"),
+    "مناسب": ("واحد مناسب", "اتنين مناسبين", "مناسبين"),
+    "مطابق": ("واحد مطابق", "اتنين مطابقين", "مطابقين"),
+    "بديل": ("بديل واحد", "بديلين", "بدائل"),
+}
+
+
+def count_ar(n: int, noun: str) -> str:
+    """'3 عروض', 'عرضين', '15 عرض': a number with the Arabic noun it counts, in the form that number takes."""
+    one, two, few = AR_COUNTED[noun]
+    n = int(n)
+    if n == 1:
+        return one
+    if n == 2:
+        return two
+    if n == 0 or 3 <= n <= 10:
+        return f"{n} {few}"
+    return f"{n} {noun}"

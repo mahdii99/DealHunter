@@ -680,15 +680,15 @@ class _SearchScreenState extends State<SearchScreen> {
     final checked = asNum(d['candidates_checked'])?.toInt() ?? 0;
     String meta;
     if (pending) {
-      meta = 'لحد دلوقتي اتأكدنا من ${arNum(all.length)} عرض، ولسه بنراجع باقي المتاجر';
+      meta = 'لحد دلوقتي اتأكدنا من ${countAr(all.length, 'عرض')}، ولسه بنراجع باقي المتاجر';
     } else if (all.isEmpty && unchecked > 0) {
-      meta = 'راجعنا ${arNum(checked)} منتج ولقينا ${arNum(unchecked)} ممكن يناسبوا، بس مقدرناش نتأكد من سعرهم دلوقتي';
+      meta = 'راجعنا ${countAr(checked, 'منتج')} ولقينا ${arNum(unchecked)} ممكن يناسبوا، بس مقدرناش نتأكد من سعرهم دلوقتي';
     } else if (all.isEmpty && checked > 0 && (asNum(d['sold_out_dropped'])?.toInt() ?? 0) > 0) {
-      meta = 'راجعنا ${arNum(checked)} منتج، واللي يناسب منهم خلصان${(d['options'] ?? '').toString().isNotEmpty ? ' أو المقاس مش متاح' : ''}';
+      meta = 'راجعنا ${countAr(checked, 'منتج')}، واللي يناسب منهم خلصان${(d['options'] ?? '').toString().isNotEmpty ? ' أو المقاس مش متاح' : ''}';
     } else if (all.isEmpty && checked > 0) {
-      meta = 'راجعنا ${arNum(checked)} منتج ومالقيناش منهم حاجة مناسبة لطلبك بالظبط';
+      meta = 'راجعنا ${countAr(checked, 'منتج')} ومالقيناش منهم حاجة مناسبة لطلبك بالظبط';
     } else {
-      meta = all.isEmpty ? 'ملقيناش عروض سعرها متأكد منه دلوقتي' : '${arNum(all.length)} عرض سعرهم متأكد منه';
+      meta = all.isEmpty ? 'ملقيناش عروض سعرها متأكد منه دلوقتي' : '${countAr(all.length, 'عرض')} سعرهم متأكد منه';
     }
     return [
       if (d['demo'] == true) _hint('وضع تجريبي: نتايج من صفحات عينة مش أسعار حقيقية', warn: true),

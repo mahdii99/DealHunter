@@ -40,10 +40,10 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, answer_lang, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
-from .utils import give_back_memory  # noqa: E402
+from .utils import count_ar, give_back_memory  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
 # a crash inside C code (segfault: Render's "Exited with status 139") writes every thread's Python stack to the log
@@ -440,6 +440,7 @@ MORE_PREFIX = "__more__:"  # `searches` rows: what another round in more stores 
 
 class MoreTurn(BaseModel):
     request: str = Field(min_length=2, max_length=600)  # the answer's request (its saved search's key)
+    lang: str = Field("", pattern="^(|ar|en)$")  # the page's language ("" from the app): the answer's language
 
 
 @app.post("/api/more/stream")
@@ -460,13 +461,17 @@ async def more_stream(turn: MoreTurn, request: Request):
         token = market.use(user and user["market"])
         step = [""]  # the last progress line the shopper read: where it broke, for /admin
 
+        en = answer_lang.wants_english(turn.request, turn.lang)
+        answer_lang.LANG.set("en" if en else "ar")
+
         def status(text: str) -> None:
             step[0] = text
-            queue.put_nowait({"type": "status", "text": text})
+            queue.put_nowait({"type": "status", "text": answer_lang.status(text) if en else text})
         progress = agent.PROGRESS.set(status)
         try:
             with agent.llm.live():
-                queue.put_nowait({"type": "done", "data": await _more_stores(turn.request, client, user)})
+                got = await _more_stores(turn.request, client, user)
+                queue.put_nowait({"type": "done", "data": await answer_lang.to_english(got) if en else got})
         except HTTPException as e:
             await _chat_error(request, client, user, "more", turn.request, step[0], e)
             queue.put_nowait({"type": "error", "status": e.status_code})
@@ -580,6 +585,7 @@ class ChatTurn(BaseModel):
     budget_max: float | None = Field(None, ge=0, le=10_000_000)
     # the page's id for this search, so what the shopper adds while it runs reaches it (/api/chat/steer)
     run_id: str = Field("", pattern="^[0-9a-f]{0,40}$")
+    lang: str = Field("", pattern="^(|ar|en)$")  # the page's language ("" from the app): see answer_lang.wants_english
 
 
 @app.post("/api/chat")
@@ -588,6 +594,7 @@ async def chat(turn: ChatTurn, request: Request):
     'سامسونج بس' narrows the previous request instead of starting a new search."""
     agent.new_search()
     user = await asyncio.to_thread(current_user, request)
+    answer_lang.LANG.set("en" if answer_lang.wants_english(turn.messages[-1].text, turn.lang) else "ar")
     d = await _chat_turn(turn, None if _from_cron(request) else client_id(request), user)
     await _track_turn(request, turn.messages[-1].text, d)
     return d
@@ -638,13 +645,17 @@ async def chat_stream(turn: ChatTurn, request: Request):
         agent.NO_LLM.set(no_llm)
         agent.STEER.set(steer)
         step = [""]  # the last progress line the shopper read: where it broke, for /admin
+        # a shopper writing English reads English: progress lines and the previews' lines too (answer_lang)
+        en = answer_lang.wants_english(turn.messages[-1].text, turn.lang)
+        answer_lang.LANG.set("en" if en else "ar")
 
         def status(text: str) -> None:
             step[0] = text
-            queue.put_nowait({"type": "status", "text": text})
+            queue.put_nowait({"type": "status", "text": answer_lang.status(text) if en else text})
         token = agent.PROGRESS.set(status)
         said = agent.REPLY.set(lambda text: queue.put_nowait({"type": "reply", "text": text}))  # typed as it comes
-        early = agent.PARTIAL.set(lambda data: queue.put_nowait({"type": "partial", "data": data}))  # first results
+        early = agent.PARTIAL.set(lambda data: queue.put_nowait(  # first results
+            {"type": "partial", "data": answer_lang.without_arabic(data) if en else data}))
         try:
             d = await _chat_turn(turn, client, user)
             queue.put_nowait({"type": "done", "data": d})
@@ -943,6 +954,8 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
         await asyncio.to_thread(_personalize, d, user)
     if d.get("action") == "search":
         d = agent.match_cards(d)  # (last: the shopper's own filter above may hide cards too)
+    if answer_lang.english():  # the shopper wrote English: every line they read in English
+        d = await answer_lang.to_english(d)
     return d
 
 
@@ -1033,7 +1046,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     # a first message with nothing else around it (no chat, no results, no price range) is planned once a day: the
     # next shopper writing the same words gets the same plan with no LLM call and no web search
     users = [m for m in messages if m["role"] == "user"]
-    plan_key = (PLAN_VERSION + db.cache_key(newest, market.current().code)
+    plan_key = (PLAN_VERSION + ("en:" if answer_lang.english() else "") + db.cache_key(newest, market.current().code)
                 if len(users) == len(messages) == 1 and not turn.shown and not turn.request and not rng else "")
     if agent.NO_LLM.get():
         log.info("chat: the live check asks for the answer with no model")
@@ -3371,7 +3384,7 @@ def _stores_note(item: dict) -> str:
 def _index_links(groups: list[dict]) -> str:
     from html import escape as e
     return '<ul class="plist">' + "".join(
-        f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}<small>{g["count"]} منتج'
+        f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}<small>{count_ar(g["count"], "منتج")}'
         + (f' · {_pct(g["advice"]["change"])}' if g.get("advice") else "") + '</small></span>'
         f'<b>متوسط {_money(g["avg"])}</b></a></li>' for g in groups) + "</ul>"
 
@@ -3405,9 +3418,9 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
     sec = index.get(g["section"])
     label, cheap = g["label"], g["cheapest"]
     adv = g["advice"]
-    basis = f"من تاريخ سعر {adv['known']} منتج" if adv else "محتاجين تاريخ أطول"
+    basis = f"من تاريخ سعر {count_ar(adv['known'], 'منتج')}" if adv else "محتاجين تاريخ أطول"
     tiles = (f'<div class="tiles"><div class="tile"><small>متوسط السعر</small><b>{_money(g["avg"])}</b>'
-             f'<i>{g["count"]} منتج</i></div>'
+             f'<i>{count_ar(g["count"], "منتج")}</i></div>'
              f'<div class="tile"><small>أرخص سعر</small><b>{_money(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
              f'<div class="tile"><small>من لحد</small><b>{_money(g["low"])} – {_money(g["high"])}</b></div>'
              f'<div class="tile"><small>التغيير في آخر {adv["days"] if adv else priceindex.DAYS} يوم</small>'
@@ -3460,9 +3473,9 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
             + "</script>")
     trend = (f"، والأسعار {'طالعة' if adv['change'] >= priceindex.FLAT else 'نازلة' if adv['change'] <= -priceindex.FLAT else 'ثابتة'}"
              f" في آخر {adv['days']} يوم" if adv else "")
-    desc = (f"أسعار {label} في مصر النهارده: {g['count']} منتج من {_money(g['low'])} لحد {_money(g['high'])}، متوسط "
+    desc = (f"أسعار {label} في مصر النهارده: {count_ar(g['count'], 'منتج')} من {_money(g['low'])} لحد {_money(g['high'])}، متوسط "
             f"{_money(g['avg'])}{trend}. أسعار اتأكدنا منها في صفحات المتاجر.")
-    lead = (f"{g['count']} منتج اتأكدنا من سعرهم في صفحة المتجر. أرخصهم {e(cheap['name'])} بـ {_money(cheap['price'])} "
+    lead = (f"{count_ar(g['count'], 'منتج')} اتأكدنا من سعرهم في صفحة المتجر. أرخصهم {e(cheap['name'])} بـ {_money(cheap['price'])} "
             f"في {e(cheap['store'])}.")
     return (_shell(f"prices/{path}", site, head)
             .replace("{TITLE}", e(f"أسعار {label} في مصر النهارده | Catchna")).replace("{DESC}", e(desc))
@@ -3522,7 +3535,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
               + (f'<a href="/prices/{e(sec_link["path"])}">{e(cat)}</a>' if sec_link else f'<span>{e(cat)}</span>')
               + '</nav>')
     more = "".join(f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}</span>'
-                   f'<b>{g["count"]} منتج</b></a></li>' for g in index_links or [])
+                   f'<b>{count_ar(g["count"], "منتج")}</b></a></li>' for g in index_links or [])
     if offers:
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
@@ -3665,7 +3678,7 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
     order = {c: i for i, c in enumerate(pages.CATEGORY_ORDER)}
     cats = sorted(by, key=lambda c: (order.get(c, 99), c))
     sections = "".join(
-        f'<section class="psec" data-cat="{e(c)}"><h2>{e(pages.category_name(c))}<small>{len(by[c])} منتج</small></h2>'
+        f'<section class="psec" data-cat="{e(c)}"><h2>{e(pages.category_name(c))}<small>{count_ar(len(by[c]), "منتج")}</small></h2>'
         f'<div class="pgrid">{"".join(x[2] for x in sorted(by[c], key=lambda x: (x[0], x[1])))}</div></section>'
         for c in cats)
     index_strip = ""
@@ -3750,7 +3763,8 @@ var s=document.createElement('script');s.src='https://accounts.google.com/gsi/cl
 google.accounts.id.initialize({client_id:c.google_client_id,ux_mode:'popup',callback:function(res){
 fetch('/api/auth/google',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({credential:res.credential})})
 .then(function(r){if(r.ok&&pend){document.getElementById('gbtn').innerHTML='';follow(pend);}else say('مقدرناش ندخلك، جرب تاني.');});}});
-google.accounts.id.renderButton(document.getElementById('gbtn'),{theme:'outline',size:'large',text:'signin_with'});};
+google.accounts.id.renderButton(document.getElementById('gbtn'),{theme:'outline',size:'large',text:'signin_with',
+locale:document.documentElement.lang||'ar'});};
 document.head.appendChild(s);});}
 document.addEventListener('click',function(e){var b=e.target.closest('.follow');if(b&&!b.classList.contains('on'))follow(b);});})();
 </script>"""

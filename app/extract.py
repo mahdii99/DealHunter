@@ -136,6 +136,32 @@ def _norm(t: str) -> str:
     return re.sub(r"[^a-z0-9\u0600-\u06ff]+", " ", t.lower()).strip()
 
 
+def _own_anchor(anchors: list[tuple[str, str]], title: str, hints: list[str]) -> str | None:
+    """The link of a product that has none in its data, among the page's <a> tags: the one carrying its address or
+    SKU (any link of the page first), else the one whose text is its whole name, else the one link whose text starts
+    with its name. A shared start is no proof: one product's colours ("Jbl Tune 520BT ... , Black" / ", White") start
+    alike, and the first link of them all went to every colour (outside review 2026-12-15: a B.TECH card named
+    White opened the blue headphones at the blue one's price)."""
+    links = [(href, text) for href, text in anchors if not _ACCOUNT_LINK.search(href)]
+    # (a sign-in, cart or reviews link carries the product's address or SKU too: "login/?return=/a56-...html")
+    for href, _ in links:
+        if any(h and len(h) > 3 and h.lower() in href.lower() for h in hints):
+            return href
+    name = _norm(title)
+    if not name:
+        return None
+    whole = {href for href, text in links if _norm(text) == name}
+    if len(whole) == 1:
+        return whole.pop()
+    inside = {href for href, text in links if name in _norm(text)}
+    if len(inside) == 1:
+        return inside.pop()
+    if whole or inside:  # several links carry the whole name: no telling which is this one
+        return None
+    start = {href for href, text in links if name[:40] in _norm(text)}
+    return start.pop() if len(start) == 1 else None
+
+
 # a product object needs a price under one of these keys (_as_product, _num): a script with none of them as a key
 # holds no product, and isn't decoded (Amazon's product pages carry ~160 code scripts, ~0.5 MB, none with a product:
 # decoding every "{" in them was most of the time reading the page on the free server, live 2026-12-02)
@@ -320,13 +346,8 @@ def extract_products(html: str, store: str, base_url: str, url_pattern: str | No
         if p.url.rstrip("/") == page:
             own.append(p)
             anchors = anchors if anchors is not None else _anchors(html)
-            title = _norm(p.title)[:40]
-            for href, text in anchors:
-                if _ACCOUNT_LINK.search(href):
-                    continue  # a sign-in, cart or reviews link carrying the product's address or SKU ("login/?return=/a56-...html")
-                if any(h and len(h) > 3 and h.lower() in href.lower() for h in hints) or (title and title in _norm(text)):
-                    p.url = join_url(base_url, href)
-                    break
+            if (href := _own_anchor(anchors, p.title, hints)) is not None:
+                p.url = join_url(base_url, href)
         others = [q.url for q, _ in found.values() if q.url != p.url]
         if p.url.rstrip("/") != page:
             if p.condition is None:

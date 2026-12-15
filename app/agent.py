@@ -29,7 +29,7 @@ from urllib.parse import quote_plus, unquote, urlparse
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from . import buybox, pricemodel
+from . import answer_lang, buybox, pricemodel
 from . import cards as cards_mod
 from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
 from . import extract as extract_mod
@@ -50,7 +50,7 @@ from .stores import ALL_STORES
 from .stores import shopify, woo
 from .stores.amazon import parse_amazon_cards
 from .stores.base import DEBUG_DIR, HEADERS
-from .utils import join_url, drop_blocks, first_block, normalize, strip_tags
+from .utils import count_ar, join_url, drop_blocks, first_block, normalize, strip_tags
 
 log = logging.getLogger("uvicorn.error")
 MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = more tokens per search
@@ -578,6 +578,8 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     block = _chat_block(messages, current, shown, price)
     if hits:
         block += HITS_BLOCK.format(words=hits_for[:200], hits=_hits_text(hits))
+    if answer_lang.english():  # (after the fixed instructions: the cached start of the prompt stays the same)
+        block += answer_lang.PLAN_LINE
     plan = await llm.ask_json(UNDERSTAND_PROMPT.replace("{chat}", block), timeout=12, prefer="strong", step="plan",
                               budget=PLAN_BUDGET,
                               on_text=on_text if live else None,
@@ -2028,6 +2030,16 @@ def _size_words(text: str) -> set[str]:
     return {_color_en(w) for w in words} | {w.replace("gray", "grey") for w in words if w == "gray"}
 
 
+def _colors_named(title: str) -> set[str]:
+    """The colour words a product's name gives, in English ("أسود" = "black"): {} when it names none."""
+    words = {_color_en(w) for w in re.findall(r"[a-z\u0600-\u06ff]+", _fold(title.lower()))}
+    return {w.replace("gray", "grey") for w in words} & _PLAIN_COLORS
+
+
+_PLAIN_COLORS = {"black", "white", "silver", "gold", "blue", "red", "green", "grey", "pink", "purple", "orange",
+                 "yellow", "brown", "beige", "navy", "teal", "mint", "cream", "lavender", "burgundy", "olive"}
+
+
 def _option_hit(wanted: str, variants: list) -> tuple | None:
     """The one option of the page's options data (extract.variant_stock) named with every word of the shopper's
     ("46", "XL", "Black"): (name, in stock, its own price or None); None when none or more than one is."""
@@ -2849,7 +2861,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         _funnel("found", [u for lst in picked.values() for u in lst])
         _funnel("cut", [u for lst in picked.values() for u in lst if u not in urls])
         log.info("web: %d store pages to open: %s", len(urls), [trust.domain(u) for u in urls])
-        _progress(f"لقيت {len(urls)} صفحة في {len({trust.domain(u) for u in urls})} متجر، بفتحها وبجمع الأسعار...")
+        _progress(f"لقيت {count_ar(len(urls), 'صفحة')} في {count_ar(len({trust.domain(u) for u in urls}), 'متجر')}، بفتحها وبجمع الأسعار...")
         # every page at once (HOST_PARALLEL per site): with a few at a time, pages queued behind a site that never
         # answers hit the deadline before they were even asked for (live 2026-11-27: Jumia, B.TECH... "TimeoutError")
         sem = asyncio.Semaphore(MAX_PAGES)
@@ -2961,7 +2973,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
 
         TIMES["pages"] = round(time.monotonic() - t - TIMES["search"], 1)
         if unread or failed:
-            _progress(f"جمعت {len(products)} سعر لحد دلوقتي، وبقرا {len(unread) + len(failed)} صفحة كمان...")
+            _progress(f"جمعت {count_ar(len(products), 'سعر')} لحد دلوقتي، وبقرا {count_ar(len(unread) + len(failed), 'صفحة')} كمان...")
         llm_sem = asyncio.Semaphore(LLM_READ_PARALLEL)
         n_read = [0]
 
@@ -4162,7 +4174,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                                 + "\n".join(f"- [{q.store}] {_paid(q):g} | {q.title[:100]}" for q in before[:12])
                                 + "\n") if before else "")
         log.info("agent: judging %d candidates", len(fresh))
-        _progress(f"بقارن {len(fresh)} عرض من {len({p.store for p in fresh})} متجر وبشيل اللي مش مطابق...")
+        _progress(f"بقارن {count_ar(len(fresh), 'عرض')} من {count_ar(len({p.store for p in fresh}), 'متجر')} وبشيل اللي مش مطابق...")
         tj = time.monotonic()
         try:
             reqs, picked = _page_checked(plan)
@@ -4339,7 +4351,7 @@ def _index(v) -> int | None:
 
 
 # the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
-UNCONFIRMED_ONLY = ("لقينا {n} عرض ممكن يناسبوا طلبك، بس مقدرناش نتأكد من سعرهم{what} من صفحة المتجر دلوقتي، "
+UNCONFIRMED_ONLY = ("لقينا {n} ممكن يناسبوا طلبك، بس مقدرناش نتأكد من سعرهم{what} من صفحة المتجر دلوقتي، "
                     "فمش بنعرضهم عشان ميطلعش سعر غلط. جرب تاني كمان شوية.")
 NOTHING_FIT = ("مالقيناش عرض متأكدين إنه مطابق لطلبك{what} وسعره ظاهر على صفحة المتجر دلوقتي. جرب تكتب الطلب "
                "بشكل أوسع شوية (ماركة أو مواصفة أقل) أو جرب تاني كمان شوية.")
@@ -4436,8 +4448,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     vkey = verdict_key(plan, raw, options)
     # a budget and no exact model: our checked price pages in the budget, shown right away and kept for the answer
     shelf_all = await asyncio.to_thread(budget_shelf, plan, raw, minp, maxp)
-    if shelf_all:
-        firsts = _shown_varied(_ordered(_label_other_models(_keep_budget(shelf_all[:SHELF_MAX], minp, maxp)[0], raw)),
+    if shelf_all and (shown_shelf := shelf_firsts(shelf_all, plan)):
+        firsts = _shown_varied(_ordered(_label_other_models(_keep_budget(shown_shelf[:SHELF_MAX], minp, maxp)[0], raw)),
                                plan)
         SHELF_SHOWN.set(None)
         _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts), "request": plan.get("request") or raw,
@@ -4446,7 +4458,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         SHELF_SHOWN.set([p.to_dict() for p in firsts])
     else:
         SHELF_SHOWN.set(None)
-    shelf_ranked = asyncio.create_task(rank_shelf(shelf_all, plan.get("request") or raw)) if shelf_all else None
+    shelf_ranked = asyncio.create_task(rank_shelf(shelf_all, plan.get("request") or raw, need=_need_fit(plan),
+                                                  planned=shelf_firsts(shelf_all, plan))) if shelf_all else None
     # what our own price list (the big stores' category pages, read every day) already has for this request. Its
     # titles are English: a request with no English word gets them from a light model first
     shelf = web_queries + queries
@@ -4664,10 +4677,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         _label_other_models(picks, raw)
         summary = _honest_summary(summary, picks)
         if widened := len(picks) - len(first_picks):
-            summary += f" (دورت كمان في متاجر تانية ولقيت {widened} عرض زيادة.)"
+            summary += f" (دورت كمان في متاجر تانية ولقيت {count_ar(widened, 'عرض')} زيادة.)"
         if gone:
-            summary += (f" (شلت {gone} عرض لما فتحت صفحته: خلصان أو {options} مش متاح فيه.)" if options
-                        else f" (شلت {gone} عرض لقيته خلصان لما فتحت صفحته.)")
+            summary += (f" (شلت {count_ar(gone, 'عرض')} لما فتحت صفحته: خلصان أو {options} مش متاح فيه.)" if options
+                        else f" (شلت {count_ar(gone, 'عرض')} لقيته خلصان لما فتحت صفحته.)")
         if options and any(p.option_ok is None for p in picks):
             summary += f" اللي مكتوب عليه \"اتأكد من {options}\" صفحته مبتقولش إذا كان متاح ولا لا."
     elif shown_first:
@@ -4703,7 +4716,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         try:
             shelf = await shelf_ranked
         except Exception:  # (cancelled) as they were
-            shelf = shelf_all[:SHELF_MAX]
+            shelf = shelf_firsts(shelf_all, plan)[:SHELF_MAX]
         brands = {_brand(p.title) for p in picks}
         add, seen_brands = [], set()
         for p in shelf:
@@ -4720,7 +4733,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         try:
             shelf = await shelf_ranked
         except Exception:  # (cancelled) as they were
-            shelf = shelf_all[:SHELF_MAX]
+            shelf = shelf_firsts(shelf_all, plan)[:SHELF_MAX]
         have_urls = {p.url for p in picks}
         add = [p for p in shelf if p.url not in have_urls and not shown_ledger.unfit(p.title)
                and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)][:SHELF_MAX - len(picks)]
@@ -4807,7 +4820,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif review_failed:  # not "0 fit": we couldn't look at them (main shows an earlier answer to it, if any)
         summary = REVIEW_FAILED
     elif not picks and unchecked:  # the judge found fitting offers, but no page confirmed one: not "0 fit" either
-        summary = (UNCONFIRMED_ONLY.format(n=len(unchecked), what=" ومقاسهم" if options else "") + " " + summary).strip()
+        summary = (UNCONFIRMED_ONLY.format(n=count_ar(len(unchecked), "عرض"), what=" ومقاسهم" if options else "") + " " + summary).strip()
     elif not picks and not re.sub(r"\([^)]*\)", "", summary or "").strip():  # (only "removed N sold out" said)
         # never an empty answer with no word on why (live 2026-12-10: sneakers size 46, "reviewed 50" and nothing else)
         summary = (NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "") + " " + (summary or "")).strip()
@@ -4866,8 +4879,10 @@ SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when
 SHELF_RANK_PROMPT = """A shopper in Egypt asked: {request}
 These products are in their budget and in stock, with prices checked today:
 {items}
-Pick the {n} that best give what the shopper asked for (camera, battery, screen, performance...), from your own
-knowledge of these models, best first. Never mention prices.
+Pick up to {n} that best give what the shopper asked for (camera, battery, screen, performance...), from your own
+knowledge of these models, best first. Leave out any product that doesn't really give it, or isn't the kind of product
+the shopper means: fewer good picks are better than a list padded with misfits. Never mention prices or specs you are
+not sure of.
 Reply JSON: {{"order": [numbers of the products, best first], "why": {{"number": "one short Egyptian Arabic line on
 what it gives this shopper"}}}}"""
 
@@ -4995,26 +5010,50 @@ def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
         out.append(p)
     out.sort(key=_paid)
     if minp is None and maxp:  # "تحت 15 ألف": things worth the money first, not the cheapest of the kind
-        top = [p for p in out if _paid(p) >= 0.6 * maxp]
+        top = [p for p in out if _paid(p) >= WORTH_SHARE * maxp]
         out = top + [p for p in out if p not in top] if len(top) >= 3 else out
     if plan.get("suggested_products"):  # the models the planner picked for this need first
         out = [p for p in out if _suggested(p.title, plan)] + [p for p in out if not _suggested(p.title, plan)]
     return _varied(out, plan or {"need_based": True}, 1)[:SHELF_POOL]
 
 
-async def rank_shelf(shelf: list[Product], request: str) -> list[Product]:
+def _need_fit(plan: dict) -> bool:
+    """The request is a need ("موبايل ببطارية كبيرة", "لابتوب للبرمجة"), not only a kind and a budget: a product of
+    that kind in the budget isn't a fit by itself, someone who knows the products must say it gives that need."""
+    return bool(plan.get("need_based") or plan.get("need_specs"))
+
+
+def shelf_firsts(shelf: list[Product], plan: dict) -> list[Product]:
+    """The shelf's offers shown before any model read them: for a need, only the products the planner picked for it
+    (the cheapest phones under 10,000 were a Nokia 105 keypad phone, shown first for "a phone with a big battery" and
+    named as the cheapest choice, outside review 2026-12-15); for a kind and a budget, all of them."""
+    if not _need_fit(plan):
+        return shelf
+    if picked := [p for p in shelf if _suggested(p.title, plan)]:
+        return picked
+    # no pick of the planner's on our pages: the ones worth the money in the budget, never the cheapest of the kind
+    maxp = plan.get("max_price")
+    return [p for p in shelf if isinstance(maxp, (int, float)) and _paid(p) >= WORTH_SHARE * maxp]
+
+
+WORTH_SHARE = 0.6  # "تحت 15 ألف": what costs at least this share of the budget is what the shopper has in mind
+
+
+async def rank_shelf(shelf: list[Product], request: str, need: bool = False,
+                     planned: list[Product] | None = None) -> list[Product]:
     """The shelf's SHELF_MAX that best give what the shopper asked for (a model's knowledge of the products), each
     with a line on why; when no model answers in time, the first SHELF_MAX as they are (the planner's picks, then
     by price)."""
-    if len(shelf) <= 1 or not llm.available():
-        return shelf[:SHELF_MAX]
+    if len(shelf) <= 1 and not need or not llm.available():
+        return shelf[:SHELF_MAX] if not need else list(planned or [])[:SHELF_MAX]
     items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(shelf, 1))
     try:
         got = await llm.ask_json(SHELF_RANK_PROMPT.format(request=request, items=items, n=min(SHELF_MAX, len(shelf))),
                                  timeout=8, prefer="bulk", step="shelf_rank")
     except Exception as e:  # (llm.LLMError, a time-out) the planner's picks, then by price
         log.info("agent: shelf ranking failed: %s", e)
-        return shelf[:SHELF_MAX]
+        # (for a need: only the planner's picks, nothing no model said fits it)
+        return list(planned or [])[:SHELF_MAX] if need else shelf[:SHELF_MAX]
     order, why = got.get("order") or [], got.get("why") or {}
     picked: list[Product] = []
     for n in order:
@@ -5026,7 +5065,10 @@ async def rank_shelf(shelf: list[Product], request: str) -> list[Product]:
             if isinstance(why.get(str(n)), str) and why[str(n)].strip():
                 p.note = shopper_text(why[str(n)].strip()[:140], [])
             picked.append(p)
-    picked += [p for p in shelf if p not in picked]
+    if not need:  # (a need: only what the model said gives it, never padded with the cheapest of the kind)
+        picked += [p for p in shelf if p not in picked]
+    elif not picked:  # (no answer it could use: the planner's picks)
+        picked = list(planned or [])
     return picked[:SHELF_MAX]
 
 
@@ -5039,7 +5081,7 @@ STRETCH_NOTE = ("بس فيه {n} من نفس النوع فوق ميزانيتك 
 def _over_budget_shelf(plan: dict, raw: str, maxp: float) -> list[Product]:
     """The cheapest few of our checked price pages (budget_shelf) of the kind asked, over the budget by at most
     OVER_STRETCH: alternatives each marked "a bit over your budget" ([] for one exact model or no kind we list)."""
-    over = [p for p in budget_shelf(plan, raw, None, maxp * OVER_STRETCH) if _paid(p) > maxp]
+    over = [p for p in shelf_firsts(budget_shelf(plan, raw, None, maxp * OVER_STRETCH), plan) if _paid(p) > maxp]
     over.sort(key=_paid)
     for p in over[:OVER_SHOWN]:
         p.alternative, p.best_deal, p.above_budget = True, False, maxp
@@ -5207,12 +5249,12 @@ async def more_stores(ctx: dict) -> dict:
     picks = _ordered(picks, options)
     used = llm.usage()
     alts = sum(p.alternative for p in picks)
-    summary = (f"دورت في متاجر تانية ولقيت {len(picks) - alts} عرض زيادة واتأكدت من سعره." if len(picks) > alts
+    summary = (f"دورت في متاجر تانية ولقيت {count_ar(len(picks) - alts, 'عرض')} زيادة واتأكدت من سعره." if len(picks) > alts
                else "دورت في متاجر تانية ومالقيتش عروض زيادة للموديل ده نقدر نتأكد من سعرها دلوقتي.")
     if alts:
-        summary += f" و{alts} بديل قريب (موديل تاني) متعلم عليه إنه بديل."
+        summary += f" و{count_ar(alts, 'بديل')} قريب (موديل تاني) متعلم عليه إنه بديل."
     if gone:
-        summary += f" (شلت {gone} عرض لقيته خلصان لما فتحت صفحته.)"
+        summary += f" (شلت {count_ar(gone, 'عرض')} لقيته خلصان لما فتحت صفحته.)"
     return {"results": [p.to_dict() for p in picks], "count": len(picks), "summary": summary,
             "candidates_checked": judged, "sold_out_dropped": gone, "unchecked": unchecked, "timings": dict(TIMES),
             "llm_usage": {"calls": used["calls"], "tokens": used["tokens"], "by_step": dict(used["by_step"])}}
@@ -5430,6 +5472,15 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 # the option at our price, when the page's data lists its options; else its cheapest
                 q = next((x for x in same if abs(x.price - p.price) < 1 and x.in_stock is not False), None) \
                     or min(same, key=_paid)
+                if by_link and (theirs := _colors_named(q.title)) and (ours := _colors_named(p.title)) \
+                        and theirs != ours:
+                    # the link opens another colour than the card's name says (a listing's links paired with the
+                    # wrong names, outside review 2026-12-15: "White" opened the blue headphones): the card shows
+                    # what its link opens, at that page's price
+                    log.info("agent: %s link is %r, not %r: card follows its page", p.store, q.title, p.title)
+                    p.title, p.price, p.old_price, p.coupon_price = q.title, q.price, q.old_price, q.coupon_price
+                    p.image = q.image or p.image
+                    p.discount_pct = _discount(p)
                 if q.in_stock is False:
                     sold.add(id(p))
                     return
@@ -5906,6 +5957,65 @@ def _says_only(text: str, brands: set[str], empty: bool) -> str:
     return " ".join(out).strip()
 
 
+# a spec the answer's words give (a battery, a camera, a screen's size or rate, a power): the number and its unit,
+# however written ("7000 mAh", "7000mAh", "7000 مللي أمبير", "6.7 بوصة")
+_SPEC_UNITS = {"mah": r"m\s?ah|مل+ي\s?(?:ا|أ)مبير|ملل?ي?\s?امبير", "mp": r"mp|megapixels?|ميجا\s?بكسل|ميجابكسل",
+               "hz": r"hz|هرتز", "inch": r"inch(?:es)?|in\b|\"|بوصة|انش|إنش", "w": r"w(?:att)?s?\b|وات"}
+_SPEC = re.compile(r"(?<![\d.])(\d{1,2}(?:[.,]\d)?|\d{2,5})\s?(?:" + "|".join(f"(?P<{u}>{rx})" for u, rx in _SPEC_UNITS.items())
+                   + r")(?![a-z])", re.I)
+
+
+def _specs(text: str) -> dict[str, set[float]]:
+    """The specs a text gives: unit -> the numbers it says for it."""
+    out: dict[str, set[float]] = {}
+    for m in _SPEC.finditer(cards_mod.latin_digits(text or "")):
+        unit = next(u for u in _SPEC_UNITS if m.group(u))
+        out.setdefault(unit, set()).add(float(m.group(1).replace(",", ".")))
+    return out
+
+
+def _specs_differ(said: str, card_titles: list[str]) -> bool:
+    """The text gives a spec that the cards' own names (the store's page) give otherwise for the same unit: its
+    battery "7000 mAh" where every card of it says "5000mAh". Nothing differs when no card says that unit."""
+    ours = _specs(said)
+    if not ours or not card_titles:
+        return False
+    for unit, values in ours.items():
+        theirs = set().union(*(_specs(t).get(unit, set()) for t in card_titles))
+        if theirs and not values & theirs:
+            return True
+    return False
+
+
+def _model_codes_in(title: str) -> set[str]:
+    """A product name's model words, letters and digits together ("c100i", "a56", "520bt"), sizes left out."""
+    return {w for w in re.findall(r"[a-z]*\d+[a-z0-9]*", title.lower())
+            if re.search(r"[a-z]", w) and not _SPEC.fullmatch(w) and not re.fullmatch(r"\d+(?:gb|tb|g|k|ml|l|kg)", w)}
+
+
+def _spec_claims_match(text: str, titles: list[str], about: bool = False) -> str:
+    """The text's sentences (and bracketed asides) that give no spec of a product the cards contradict: the answer
+    named the Realme C100i's battery 7000 mAh while its cards said 5000 (outside review 2026-12-15). The card is
+    what the store's page says; the text must not say otherwise."""
+    if not text or not titles or not _specs(text):
+        return text
+
+    def named(part: str) -> list[str]:
+        if about:  # (a card's own line: about that card)
+            return titles
+        low = part.lower()
+        return [t for t in titles if (codes := _model_codes_in(t)) and codes <= set(re.findall(r"[a-z0-9]+", low))]
+
+    def fix(part: str) -> str:
+        if _specs(part) and _specs_differ(part, named(part)):
+            return ""
+        return part
+    # an aside "(7000 mAh)" goes alone, a whole sentence when it says it itself
+    text = re.sub(r"\s?\(([^()]*)\)", lambda m: m.group(0) if not _specs(m.group(1)) or not _specs_differ(
+        m.group(1), named(text[:m.start()].rsplit(".", 1)[-1] + m.group(1))) else "", text)
+    return " ".join(x for x in (fix(x) for x in re.split(r"(?<=[.!؟?\n،])\s+", text)) if x.strip()).strip()
+
+
 def match_cards(d: dict) -> dict:
     """Everything the answer says matches the cards it shows: the cheapest-price line is made from the cards sent
     (offers are dropped, added and re-ordered after it was written: a budget, a mix of brands, a page check), a card's
@@ -5918,6 +6028,11 @@ def match_cards(d: dict) -> dict:
         if r.get("note") and (note := _note_matches(r["note"], _card_prices(r) | known_budget)) != r["note"]:
             r["note"] = note or None
             changed = True
+        # a card's line gives no spec its own name (the store's page) contradicts
+        if r.get("note") and _specs_differ(r["note"], [str(r.get("title") or "")]):
+            r["note"] = _spec_claims_match(r["note"], [str(r.get("title") or "")], about=True) or None
+            changed = True
+    titles = [str(r.get("title") or "") for r in results]
     brands = set().union(*(_brands_in(str(r.get("title") or "")) for r in results)) if results else set()
     brands |= _brands_in(" ".join(str(d.get(k) or "") for k in ("request", "query")))
     out = dict(d)
@@ -5928,11 +6043,17 @@ def match_cards(d: dict) -> dict:
                  if isinstance(r.get("price"), (int, float))]
         pending = summary.startswith("لسه بنراجع")  # (a preview's lead stays one)
         summary = f"{_honest_summary('', picks, pending=pending)} {summary[m.end():]}".strip()
-    summary = _says_only(summary, brands, not results)
+    summary = _spec_claims_match(_says_only(summary, brands, not results), titles)
     if summary != (d.get("summary") or ""):
         out["summary"] = summary
-    if isinstance(d.get("understood"), str) and (u := _says_only(d["understood"], brands, not results)) != d["understood"]:
+    if isinstance(d.get("understood"), str) and (
+            u := _spec_claims_match(_says_only(d["understood"], brands, not results), titles)) != d["understood"]:
         out["understood"] = u
+    if isinstance(d.get("suggested_products"), list) and titles:  # "Realme C100i (7000 mAh)": the cards' spec stands
+        names = [n if not isinstance(n, str) else _spec_claims_match(n, titles) or re.sub(r"\s*\([^)]*\)", "", n)
+                 for n in d["suggested_products"]]
+        if names != d["suggested_products"]:
+            out["suggested_products"] = names
     if changed:
         out["results"] = results
     return out
@@ -5967,7 +6088,7 @@ async def recheck(payload: dict) -> dict:
     if perfume_note and perfume_note not in summary:
         summary += perfume_note
     if not shown and unchecked and not summary.strip():  # (never an empty answer with no words)
-        summary = UNCONFIRMED_ONLY.format(n=len(unchecked), what="")
+        summary = UNCONFIRMED_ONLY.format(n=count_ar(len(unchecked), "عرض"), what="")
     return {**payload, "results": [extra[id(p)] | p.to_dict() for p in _ordered(shown, payload.get("options") or "")],
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
             "count": len(shown), "summary": summary, "over_budget": over[:4] or payload.get("over_budget") or [],
