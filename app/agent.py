@@ -44,7 +44,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
-                    wants_accessory, why_not, without_budget, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in,
+                    wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in,
                     FORM_LABELS, other_form)
 from .ranking import rank
 from .stores import ALL_STORES
@@ -56,6 +56,7 @@ from .utils import count_ar, join_url, drop_blocks, first_block, normalize, stri
 log = logging.getLogger("uvicorn.error")
 MAX_CANDIDATES = 50  # cheapest first; the judge reads every line, so more = more tokens per search
 PER_MODEL_FIRST = 3  # for a need: each model's cheapest offers reach the judge before more colors of one model
+ONE_BRAND_SHARE = 0.75  # this share of an open request's offers of one brand: one more round for other brands
 PER_BRAND_SHOWN = 3  # ... and at most this many of one brand when other brands were found
 PER_MODEL_SHOWN = 2  # ... and are shown before a third color/store of the same model
 FEW_STORES = 2  # checked offers from this many stores or fewer: one more round in other stores while there's time
@@ -116,7 +117,9 @@ Choose ONE action for the newest message:
   (their stores, prices, discounts, trust, price history) and your knowledge, without a new search, and give your
   honest pick. To compare 2-4 products or offers, also fill "table". NEVER write a price, price range or estimate
   that isn't one of the shown results' prices: your memory of prices is old and the shopper must only see prices
-  checked on the store page. Asking the price of something not shown, or where to buy it, is a "search". If a price looks too low for that product, say it
+  checked on the store page. Asking the price of something not shown, or where to buy it, is a "search". A message
+  that only tells more about the shopper or their need ("بشرتي جافة", "عندنا عيلة كبيرة", "للجيم") is NOT a
+  question: it's a "search" with that detail added to the request. If a price looks too low for that product, say it
   may be a mistake, a different variant or a used/refurbished listing and how to check; if a store is unverified, say so.
 
 Understand the need before you offer anything: bring what this shopper really needs, not just the cheapest thing
@@ -172,7 +175,9 @@ The chat is a conversation. A new message usually CHANGES THE CURRENT REQUEST in
 "سامسونج بس" / "عايزه أرخص" / "بلاش الأحمر" / "مقاس XL" / "تحت 5000" / "عايزها نو فروست" -> keep everything from
 the current request that still applies and apply the change: the new request is the current one plus that condition,
 nothing tighter (never add a size, number or spec the shopper didn't write: products that fit before and meet the new
-condition must still fit). "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
+condition must still fit). A correction ("لا، عايز حاجة تغسل السجاد" after "حاجة أنضف بيها السجاد من غير ما
+أوطي") replaces only what it corrects: everything else they said (the use, "من غير ما أوطي" = a machine, not a
+liquid) stays in the request. "عايز أنواع / موديلات / ماركات تانية" or a complaint that the results are
 all one model -> "recommend" again with suggested_products that are OTHER models than the ones on screen (different
 brands where the budget allows), never the same list again.
 Shoppers don't say when they start something new: decide it yourself from the meaning, and set new_request.
@@ -232,7 +237,8 @@ Reply JSON (in this order):
      'pocket square', 'leather belt', 'cufflinks'; [] for one kind of product"],
   "suggested_products": ["if need_based: 3-6 specific products sold in Egypt now that fit the need, with the
      spec that makes them fit, e.g. 'Samsung Galaxy A16 (5000 mAh)', 'Xiaomi Redmi 14C (5160 mAh)'. Names and
-     specs only, NEVER prices (you don't know today's prices); else []"],
+     specs only, NEVER prices (you don't know today's prices). When the shopper named no brand, at least 3
+     DIFFERENT brands, at most 2 products of one brand; else []"],
   "stores": ["4-8 domains of the biggest well-known online stores in Egypt for THIS kind of product: big
      marketplaces plus the category's own leaders and the brands' official Egypt stores (electronics, fashion,
      beauty, furniture, groceries... each has different leaders). Only real domains you are sure of"],
@@ -673,6 +679,14 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
              "tier": str(r.get("tier") or "").strip()[:40]}
             for r in plan.get("recommendations") or [] if isinstance(r, dict) and str(r.get("name") or "").strip()]
     action = plan.get("action")
+    if action == "answer" and current and not _asks(last) and _adds_words(plan["request"], current):
+        # no question, and the planner's request says more than the one on screen: the shopper told more about
+        # their need ("بشرتي جافة" after "كريم مرطب سيرافي", launch audit 2026-12-18: advice, no results): search
+        log.info("agent: %r adds to the request with no question: a search, not an answer", last)
+        action = plan["action"] = "search"
+        plan["understood"] = plan.get("understood") or reply
+        if not [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]:
+            plan["web_queries"] = [plan["request"]]
     if action == "answer" and reply:
         plan["answer"] = reply
         plan["table"] = _table(plan.get("table"))
@@ -841,6 +855,22 @@ def _not_in(words: list[str], texts: list[str]) -> list[str]:
 
 
 MAX_KINDS = 4  # kinds of a set searched (one web query each: 2 searches per kind)
+
+
+_QUESTION = re.compile(r"[?؟]|(?:^|\s)(?:ايه|إيه|ازاي|إزاي|هل|فين|امتى|إمتى|انهي|أنهي|انهى|أنهى|ليه|كام|ينفع|"
+                       r"يستاهل|تنصح|تفتكر|مين|ولا ايه|what|which|how|why|is|are|does|should)(?:\s|$)", re.I)
+
+
+def _asks(text: str) -> bool:
+    """The message is a question (a question mark or an everyday question word)."""
+    return bool(_QUESTION.search(text or ""))
+
+
+def _adds_words(new: str, old: str) -> bool:
+    """The new request has content words the old one hasn't (folded, as words of 3+ letters)."""
+    def words(t: str) -> set[str]:
+        return {w for w in re.findall(r"[\w]{3,}", query_fold(t or "")) if not w.isdigit()}
+    return bool(words(new) - words(old))
 
 
 def set_kinds(plan: dict) -> list[str]:
@@ -1271,6 +1301,9 @@ def _wanted_words(plan: dict, raw: str) -> str:
 
 
 SHOWN: contextvars.ContextVar = contextvars.ContextVar("shown", default=None)
+# the features the shopper asked for (query.FEATURES: "no frost", "inverter"...): an offer the judge kept unsure
+# because its title doesn't say one is confirmed when its page's own description does (_feature_on_page)
+FEATURES_WANTED: contextvars.ContextVar = contextvars.ContextVar("features_wanted", default=())
 
 
 def _note_gone(products) -> None:
@@ -3450,13 +3483,63 @@ def _brand(title: str) -> str:
         (b for b, names in BRAND_ALIASES.items() if b in BRANDS and any(_fold(n) in _fold(title) for n in names)), "")
 
 
+def _features_wanted(text: str) -> tuple[str, ...]:
+    """The features (query.FEATURES) a request names, in its English words."""
+    eng = english_words(text or "").lower()
+    return tuple(f for f in FEATURES if re.search(rf"\b{re.escape(f)}\b", eng))
+
+
+FEATURE_SURE_NOTE = "{feat} مكتوبة في وصف المنتج على صفحته"
+
+
+def _feature_on_page(p: Product, html: str) -> None:
+    """An offer the judge kept unsure (its title doesn't say the "no frost" the shopper asked for) whose page's own
+    description says it: confirmed, as the shopper would on reading that page (live 2026-12-18: ten El Boghdady
+    fridges "محتمل نو فروست" whose pages say "نوفروست"). The page's menus and other products never count."""
+    feats = FEATURES_WANTED.get()
+    if not (p.unconfirmed and feats and html):
+        return
+    title = query_fold(p.title or "")
+    missing = [f for f in feats if not re.search(FEATURES[f], title)]
+    if not missing:
+        return
+    own = query_fold(extract_mod.own_description(html))
+    if all(re.search(FEATURES[f], own) for f in missing):
+        p.unconfirmed = False
+        p.note = FEATURE_SURE_NOTE.format(feat=" و".join(_FEATURE_NAMES.get(f, f) for f in missing))
+
+
+_FEATURE_NAMES = {"no frost": "نو فروست", "inverter": "انفرتر", "gaming": "جيمنج", "automatic": "أوتوماتيك",
+                  "wireless": "لاسلكي", "bluetooth": "بلوتوث", "smart": "سمارت"}
+
+
+def _missing_kinds(picks: list[Product], plan: dict | None) -> list[str]:
+    """The kinds of a set or gift (set_kinds) that no offer is, by the kind the judge gave each offer (a word in
+    common counts: "perfume gift set" is covered by a "women perfume"). [] with no offers or no set."""
+    def words(text: str) -> set[str]:
+        return set(re.findall(r"[a-z]{3,}", (text or "").lower())) - _KIND_FILLER
+
+    kinds = set_kinds(plan or {})
+    got = [words(p.kind) for p in picks if not p.alternative]
+    if not kinds or not any(got):
+        return []
+    return [k for k in kinds if words(k) and not any(words(k) & g for g in got)]
+
+
+# words a kind shares with other kinds that say nothing of what it is ("perfume gift set", "makeup gift set")
+_KIND_FILLER = {"set", "sets", "gift", "gifts", "kit", "box", "for", "and", "the", "women", "woman", "men", "man",
+                "ladies", "kids", "small", "large", "mini"}
+
+
 def _one_brand(picks: list[Product], plan: dict | None) -> str:
-    """The one brand every offer is, when the shopper named none and came to see their choice (_wants_variety),
-    else ''."""
+    """The brand (nearly) every offer is (ONE_BRAND_SHARE), when the shopper named none and came to see their
+    choice (_wants_variety), else ''."""
     if not picks or not _wants_variety(plan):
         return ""
-    brands = {_brand(p.title) for p in picks}
-    return next(iter(brands)) if len(brands) == 1 and "" not in brands else ""
+    brands = [_brand(p.title) for p in picks if not p.alternative] or [""]
+    top = max(set(brands), key=brands.count)
+    # most of them (live 2026-12-18: 8 of 9 Lattafa for "برفان رجالي في حدود 1500")
+    return top if top and brands.count(top) >= max(2, ONE_BRAND_SHARE * len(brands)) else ""
 
 
 def _named_brands(plan: dict) -> list[str]:
@@ -3609,7 +3692,10 @@ def _fit_order(picks: list[Product]) -> list[Product]:
     main = [p for p in picks if not p.alternative and p.variant not in NARROWER_LABELS and not _doubtful(p)]
     # an offer whose page confirmed the asked size comes before one whose page didn't say (live 2026-12-09: the
     # first card of a jacket in XL said "check the size")
-    ranked = sorted((p for p in main if p.fit_rank is not None), key=lambda p: (_size_unsure(p), p.fit_rank, _paid(p)))
+    # (and one the judge was sure of before one whose title left a feature asked for unsaid: live 2026-12-18, ten
+    # "محتمل نو فروست" fridges among the sure ones)
+    ranked = sorted((p for p in main if p.fit_rank is not None),
+                    key=lambda p: (_size_unsure(p), bool(p.unconfirmed), p.fit_rank, _paid(p)))
     by_kind: dict[str, list[Product]] = {}
     for p in ranked:
         by_kind.setdefault(p.kind or "", []).append(p)
@@ -4456,6 +4542,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     TIMES["understand"] = round(time.monotonic() - t0, 1)
     shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw))
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
+    FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
     want = plan.get("request") or raw
     maxp, minp = plan.get("max_price"), plan.get("min_price")
     if not plan.get("budget_ok"):  # (a chat turn settled it already, in main: settle_budget)
@@ -4667,7 +4754,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         # every offer of one brand, the shopper having named none (an open "برفان رجالي في حدود 1500" came back all
         # Lattafa, launch audit 2026-12-15): their choice is across brands too, so the same round looks for others
         one_brand = not few and bool(picks) and bool(_one_brand(picks, plan)) and source == "web" and llm.available()
-        one_store = one_store or one_brand
+        # a set or a gift of kinds the shopper named ("بتحب الميكب والبرفانات") whose offers are all of some of them
+        # (live 2026-12-18: six perfumes, no makeup): the same round looks for the kinds still missing
+        one_store = one_store or one_brand or (not few and bool(_missing_kinds(picks, plan)) and source == "web"
+                                               and llm.available())
         varied_now = one_store and SEARCH_TARGET - (time.monotonic() - t0) >= WIDEN_MIN
         seen_urls = {_page_id(p.url) or p.url for p in pool}
         if (few or one_store) and picks and not varied_now:
@@ -5291,6 +5381,8 @@ async def _widen(plan: dict, raw: str, found: list[Product], seen: set[str], wan
         request=plan.get("request") or raw, n=len(found),
         stores_note=(f" All of them are from {' and '.join(shops)}: the shopper wants a choice of stores, so look for "
                      f"OTHER stores (not {' or '.join(shops)})." if 0 < len(shops) <= FEW_STORES else "")
+        + (f" None of them is a {' or a '.join(lacking)}, which the shopper wants too: the 2 searches must find "
+           f"those (one each), in the same budget." if (lacking := _missing_kinds(found, plan)) else "")
         + (f" All of them are {brand}: the shopper named no brand and wants a choice, so look for products of OTHER "
            f"brands (not {brand}) that fit the same request and budget." if (brand := _one_brand(found, plan)) else ""),
         queries=json.dumps(plan.get("web_queries", []), ensure_ascii=False),
@@ -5463,6 +5555,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
 
         def check_page(p: Product, res) -> None:  # CPU work: in a worker thread, the server keeps answering
             products, html = res
+            _feature_on_page(p, html)
             coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
             pid = _page_id(p.url)
             by_link = [q for q in products if _page_id(q.url) == pid]

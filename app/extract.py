@@ -535,6 +535,25 @@ _OLD_PRICE = re.compile(r"<(span|div|p|del)\b[^<>]*class=[\"'][^\"']*\b(?:old|wa
 MAIN_WINDOW = 1200  # where a product page names its product: its own price is shown there, before related items
 
 
+_META_DESC = re.compile(r'<meta[^>]+(?:name|property)=["\'](?:og:)?description["\'][^>]*>', re.I)
+_CONTENT = re.compile(r'content=["\']([^"\']*)', re.I)
+_JSON_DESC = re.compile(r'"(?:description|short_description|body_html)"\s*:\s*"((?:[^"\\]|\\.){0,3000})"')
+
+
+def own_description(html: str) -> str:
+    """What the page says of its own product only: its meta description and its data's description, never the
+    menus or the other products listed under it (a fridge page lists "نوفروست" ones beside a plain one)."""
+    head = [unescape(m.group(1)) for tag in _META_DESC.findall(html[:200_000])
+            if (m := _CONTENT.search(tag))]
+    data = []
+    for m in _JSON_DESC.finditer(html):
+        try:
+            data.append(json.loads(f'"{m.group(1)}"'))
+        except ValueError:
+            data.append(m.group(1))
+    return re.sub(r"<[^>]+>", " ", " ".join(head + data[:2]))
+
+
 def page_title(html: str) -> str:
     """The product page's name for its product: its <h1>, else its og:title ('' when neither names one)."""
     h1 = first_block(html, "h1")
