@@ -5957,12 +5957,39 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
     if not (picks and VERIFY_PICKS):
         return picks, [], 0
     picks, gone = await _verify_stock(picks, options, patient, quick, use_llm, take_moved, on_checked)
+    for p in picks:
+        _option_settled(p, options)
     unchecked = [{"store": p.store, "title": p.title, "url": p.url} for p in picks if not p.verified]
     now = time.time()
     for p in picks:
         if p.verified:
             p.checked_at = now
     return [p for p in picks if p.verified], unchecked, gone
+
+
+_CHECK_WORDS = re.compile(r"تأكد|اتأكد|متأكد|تاكد|اتاكد|متاكد|check|confirm", re.I)
+_OPTION_NOTE_WORDS = re.compile(r"مقاس|المقاس|size|لون|اللون|colou?r|سعة|المساحة|storage", re.I)
+
+
+def _option_settled(p: Product, options: str) -> None:
+    """The judge, seeing only the title, wrote "مقاس مش متأكد، تأكد من المقاس" and kept it unsure; the page then
+    confirmed the size: the card's note and the answer must not still say to check it (launch audit 2026-12-18:
+    "مقاس 43 confirmed" cards whose note said the size wasn't sure). The note's clauses about checking the option go;
+    when nothing else was left to check, the offer is sure."""
+    if not (options and p.option_ok is True and p.note):
+        return
+    opt = {w for w in re.findall(r"\w+", options.lower()) if len(w) > 1}
+    clauses = [c.strip() for c in re.split(r"[،,;؛.]|\s-\s", p.note) if c.strip()]
+
+    def about_option(c: str) -> bool:
+        return bool(_CHECK_WORDS.search(c)) and (bool(_OPTION_NOTE_WORDS.search(c))
+                                                 or bool(opt & set(re.findall(r"\w+", c.lower()))))
+    kept = [c for c in clauses if not about_option(c)]
+    if len(kept) == len(clauses):
+        return
+    p.note = "، ".join(kept) or None
+    if p.unconfirmed and not any(_CHECK_WORDS.search(c) for c in kept):
+        p.unconfirmed = False
 
 
 _STORE_WORDS = {name: host for host, name in coupons.STORE_NAMES.items()} | {
