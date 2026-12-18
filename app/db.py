@@ -470,6 +470,17 @@ def cached_search(key: str, max_age: float) -> dict | None:
     return None
 
 
+# The deployed version (Render sets RENDER_GIT_COMMIT on every deploy): a saved answer made by an older version isn't
+# served as a new one (launch audit 2026-12-18: "برفان رجالي" still showed the all-Lattafa answer saved before the fix)
+BUILD = (os.environ.get("RENDER_GIT_COMMIT") or "")[:12]
+
+
+def cached_answer(key: str, max_age: float) -> dict | None:
+    """A saved search answer (cached_search) only when this version of the site made it."""
+    got = cached_search(key, max_age)
+    return got if got is not None and got.get("_build", "") == BUILD else None
+
+
 def searches_like(prefix: str, limit: int = 2000) -> list[tuple[str, dict]]:
     """(key, payload) of the saved rows under one key prefix (our own notes, e.g. stores' search addresses)."""
     return [(k, json.loads(p)) for k, p in _db.run("SELECT key, payload FROM searches WHERE key LIKE ? LIMIT ?",

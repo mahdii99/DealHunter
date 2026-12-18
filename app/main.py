@@ -294,7 +294,7 @@ async def search(request: Request, q: str = Query(..., min_length=2, max_length=
     log.info("=" * 70)
     log.info("NEW SEARCH: %s", q)
     client = client_id(request)
-    if DAILY_LIMIT and not await _db(db.cached_search, db.cache_key(q, market.current().code), CACHE_TTL):
+    if DAILY_LIMIT and not await _db(db.cached_answer, db.cache_key(q, market.current().code), CACHE_TTL):
         if await _db(db.searches_today, client, default=0) >= DAILY_LIMIT:
             raise HTTPException(429, LIMIT_TEXT.format(n=DAILY_LIMIT))
         await _db(db.count_search, client)
@@ -365,7 +365,7 @@ async def _join(flight: _Flight) -> dict | None:
 async def _search(q: str, plan: dict | None = None, budget_text: str | None = None) -> dict:
     mk = market.current().code
     key = db.cache_key(q, mk)
-    if not DEMO and (hit := await _db(db.cached_search, key, CACHE_TTL)):
+    if not DEMO and (hit := await _db(db.cached_answer, key, CACHE_TTL)):
         again = await agent.recheck(hit)
         if not agent.recheck_lost(hit, again) or not agent.llm.available():
             log.info("served from cache (prices checked again on the store pages)")
@@ -432,7 +432,7 @@ async def _search_now(q: str, mk: str, key: str, plan: dict | None, budget_text:
         await _db(catalog.remember_found, payload["results"])  # the next shopper gets them from the index first
         # no price-drop alerts from a search: only the scheduled check reads a followed page for its own product
         if payload["mode"] == "llm":
-            await _db(db.save_search, key, mk, payload)
+            await _db(db.save_search, key, mk, {**payload, "_build": db.BUILD})
     return payload
 
 
@@ -1069,7 +1069,8 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     # a first message with nothing else around it (no chat, no results, no price range) is planned once a day: the
     # next shopper writing the same words gets the same plan with no LLM call and no web search
     users = [m for m in messages if m["role"] == "user"]
-    plan_key = (PLAN_VERSION + ("en:" if answer_lang.english() else "") + db.cache_key(newest, market.current().code)
+    plan_key = (PLAN_VERSION + db.BUILD + ("en:" if answer_lang.english() else "")  # (each version plans anew)
+                + db.cache_key(newest, market.current().code)
                 if len(users) == len(messages) == 1 and not turn.shown and not turn.request and not rng else "")
     if agent.NO_LLM.get():
         log.info("chat: the live check asks for the answer with no model")
@@ -1177,7 +1178,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         if not all(f"{x:g}" in request for x in (plan["min_price"], plan["max_price"]) if x):
             request = f"{request} ({words})"
     if (client and limit and await _db(db.searches_today, client, default=0) >= limit
-            and not await _db(db.cached_search, db.cache_key(request, market.current().code), CACHE_TTL)):
+            and not await _db(db.cached_answer, db.cache_key(request, market.current().code), CACHE_TTL)):
         log.info("daily limit reached for %s", client)
         log.info("=" * 70 + "\n")
         return {"action": "answer", "limit": True, "answer": LIMIT_TEXT.format(n=limit),
@@ -1186,7 +1187,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         agent._progress(plan["understood"])
     hit = None
     if failed and not DEMO and not agent.NO_LLM.get():  # someone asked exactly this a few hours ago: their answer (prices checked again)
-        hit = await _db(db.cached_search, db.cache_key(request, market.current().code), CACHE_TTL)
+        hit = await _db(db.cached_answer, db.cache_key(request, market.current().code), CACHE_TTL)
     if hit:
         log.info("chat: planner busy, the same request was answered earlier: serving it")
         payload = {**await agent.recheck(hit), "cached": True}
@@ -1199,7 +1200,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         payload.update(query=request, count=len(payload["results"]), cached=False, demo=DEMO)
         payload = await _older_answer(payload, db.cache_key(request, market.current().code))
     else:
-        cached = await _db(db.cached_search, db.cache_key(request, market.current().code), CACHE_TTL)
+        cached = await _db(db.cached_answer, db.cache_key(request, market.current().code), CACHE_TTL)
         if client and not cached:  # counted before searching, so many searches sent at once can't pass the limit
             await _db(db.count_search, client)
         payload = await _search(request, plan=plan, budget_text=said)
