@@ -949,6 +949,18 @@ SUBTYPES = (
 )
 
 
+# A narrower kind the request rules out by naming the full one (pattern on the _folded request): a half-automatic or
+# a kids' washer is never what "غسالة فوق أوتوماتيك" asks for, not even as an alternative (live 2026-12-19)
+_AUTOMATIC = r"(?<!نص )(?<!نصف )(?<!هاف )\b(?:فوق\s*)?(?:ا|او)?توماتيك|fully\s*auto|\bautomatic|\btop\s*load|\bfront\s*load"
+RULED_OUT = {"نص أوتوماتيك": _AUTOMATIC, "غسالة أطفال صغيرة": _AUTOMATIC}
+
+
+def ruled_out_kind(label: str | None, request: str) -> bool:
+    """The request names the full kind that this narrower kind (a SUBTYPES label) isn't."""
+    pat = RULED_OUT.get(label or "")
+    return bool(pat and re.search(pat, _folded(request or "")))
+
+
 def narrower_kind(title: str, request: str) -> str | None:
     """The narrower kind (SUBTYPES) the title is and the request never named, as its card's label, or None."""
     t, r = _folded(title), _folded(request)
