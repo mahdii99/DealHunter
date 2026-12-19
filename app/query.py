@@ -962,6 +962,66 @@ def ruled_out_kind(label: str | None, request: str) -> bool:
     return bool(pat and re.search(pat, _folded(request or "")))
 
 
+_SIZE_NUMBER = re.compile(r"(\d+(?:[.,]\d+)?)\s*(kg|كيلو|كجم|ك\.?جم|liters?|لتر|l\b|inch|بوصه|gb|جيجا|tb|"
+                          r"hp|حصان|ml|مل|قدم|ft|feet)", re.I)
+_SIZE_UNIT = {"كيلو": "kg", "كجم": "kg", "ك.جم": "kg", "liter": "l", "liters": "l", "لتر": "l", "بوصه": "inch",
+              "جيجا": "gb", "حصان": "hp", "مل": "ml", "قدم": "ft", "feet": "ft"}
+
+
+@lru_cache(maxsize=4096)
+def title_sounds(title: str) -> tuple[frozenset[str], ...]:
+    """A title's words (no bare numbers or sizes) by their consonants, the way they sound in either script
+    (_ar_skeleton / _latin_skeletons: "فريش ستار" and "Fresh STAR" sound the same); words of under 3 sounds left out.
+    Model codes ("TMH-HS07") are kept as written."""
+    out = []
+    for w in re.findall(r"[a-z\u0600-\u06ff][\w-]*", _SIZE_NUMBER.sub(" ", _folded(title))):
+        if re.search(r"\d", w):
+            ways = {re.sub(r"[^a-z0-9]", "", w)}
+        elif re.search(r"[\u0600-\u06ff]", w):
+            ways = {_ar_skeleton(re.sub(r"^(?:ال|لل)(?=\w{3})", "", w))}
+        else:
+            ways = _latin_skeletons(w)
+        if ways := frozenset(k for k in ways if len(k) >= 3):
+            out.append(ways)
+    return tuple(out)
+
+
+def title_sizes(title: str) -> set[tuple[str, str]]:
+    """The sizes a title names, units made one ("7 كيلو" = "7 KG")."""
+    out = set()
+    for n, u in _SIZE_NUMBER.findall(_folded(title)):
+        u = u.lower()
+        out.add((n.replace(",", ".").rstrip("0").rstrip(".") if "." in n or "," in n else n, _SIZE_UNIT.get(u, u)))
+    return out
+
+
+SAME_PRODUCT_WORDS = 2  # rare words two titles must share (with the same sizes) to be one product in two stores
+RARE_SHARE = 0.15  # a word in more than this share of the search's titles is common ("washing", "غسالة"), not a name
+
+
+def kind_from_twin(title: str, others: list[str], request: str) -> str | None:
+    """The narrower kind (SUBTYPES label) the request didn't name that another store's title for this very product
+    says, when this title doesn't: Amazon's "Fresh Washing Machine STAR 7 KG" is El Boghdady's "غسالة هاف فريش 7 كيلو
+    ستار" (live 2026-12-19: shown for "فوق أوتوماتيك"). The same product = the same sizes, both naming one, and at
+    least SAME_PRODUCT_WORDS words in common that few of the search's titles have (brand and line names, never the
+    kind's own words), in either script."""
+    sizes = title_sizes(title)
+    if not sizes or narrower_kind(title, request):
+        return None
+    pool = [(o, set().union(*title_sounds(o))) for o in dict.fromkeys(others) if o and o != title]
+    if not pool:
+        return None
+    common = max(2, int(len(pool) * RARE_SHARE))
+    asked = set().union(*title_sounds(request or ""))  # (the kind's own words: "اوتوماتيك" = "Automatic")
+    mine = [w for w in title_sounds(title)
+            if not w & asked and sum(bool(w & sounds) for _, sounds in pool) <= common]
+    for other, sounds in pool:
+        label = narrower_kind(other, request)
+        if label and title_sizes(other) == sizes and sum(bool(w & sounds) for w in mine) >= SAME_PRODUCT_WORDS:
+            return label
+    return None
+
+
 def narrower_kind(title: str, request: str) -> str | None:
     """The narrower kind (SUBTYPES) the title is and the request never named, as its card's label, or None."""
     t, r = _folded(title), _folded(request)
@@ -1140,7 +1200,7 @@ def _ar_skeleton(word: str) -> str:
 def _latin_skeletons(word: str) -> set[str]:
     """The consonants of a Latin word the ways an Egyptian may say it: "versace" fsx or fss, "chanel" xnl or knl."""
     w = re.sub(r"[^a-z]", "", _folded(word))
-    w = re.sub(r"(.)\1+", r"\1", w).replace("ph", "f").replace("sh", "x").replace("ck", "k").replace("th", "t")
+    w = re.sub(r"(.)\1+", r"\1", w).replace("ph", "f").replace("sh", "X").replace("ck", "k").replace("th", "t")
     ways = [""]
     i = 0
     while i < len(w):
@@ -1153,6 +1213,8 @@ def _latin_skeletons(word: str) -> set[str]:
             opts = ["j"]
         elif c == "x":
             opts = ["ks"]
+        elif c == "X":  # "sh" (never "ks": "fresh" is فريش)
+            opts = ["x"]
         else:
             opts = [{"v": "f", "p": "b", "q": "k", "z": "s"}.get(c, c)] if c not in "aeiouyhw" else [""]
         ways = [s + o for s in ways for o in opts][:16]

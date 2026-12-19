@@ -44,7 +44,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
-                    wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in,
+                    wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, kind_from_twin, WEAR_KINDS, amounts_in,
                     FORM_LABELS, other_form, ruled_out_kind)
 from .ranking import rank
 from .stores import ALL_STORES
@@ -1347,6 +1347,9 @@ SHOWN: contextvars.ContextVar = contextvars.ContextVar("shown", default=None)
 # the features the shopper asked for (query.FEATURES: "no frost", "inverter"...): an offer the judge kept unsure
 # because its title doesn't say one is confirmed when its page's own description does (_feature_on_page)
 FEATURES_WANTED: contextvars.ContextVar = contextvars.ContextVar("features_wanted", default=())
+# Every offer title this search looked at (any store), so a kind one store's title names carries over to the same
+# product in another store whose title doesn't (query.kind_from_twin)
+SEEN_TITLES: contextvars.ContextVar = contextvars.ContextVar("seen_titles", default=None)
 
 
 def _note_gone(products) -> None:
@@ -3827,7 +3830,8 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     as the model they asked for (live 2026-12-01: A16/A07 shown as if they were the A15). Every path, any product.
     Only codes with a letter: a number alone may be a size ("مقاس 46", "16 قدم"), which the judge reads better."""
     for p in picks:  # a narrower kind they didn't name (hand cream for "كريم مرطب"): labelled, after the plain ones
-        if not p.variant and (label := narrower_kind(p.title, request or "") or other_form(p.title, request or "")):
+        if not p.variant and (label := narrower_kind(p.title, request or "") or other_form(p.title, request or "")
+                              or kind_from_twin(p.title, SEEN_TITLES.get() or [], request or "")):
             p.variant = label
             p.best_deal = p.best_deal and label not in FORM_LABELS
     eng = english_words(_without_budget(request or ""))
@@ -4306,6 +4310,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     every candidate has one, no LLM call at all. `known`: offers already checked and shown for this request, given to
     the judge for comparison (prices, summary) but not judged again. `info["failed"]` = True when no model judged.
     Returns (candidates judged, picks, summary, typical price, follow-up suggestions)."""
+    if (seen := SEEN_TITLES.get()) is not None:
+        seen.extend(p.title for p in products if p.title)
     pool = [p for p in products if (maxp is None or _paid(p) <= maxp) and (minp is None or p.price >= minp)
             and not trust.not_a_store(p.url)]  # (a card's "order on WhatsApp" link isn't a product page to check)
     sold_out = [p for p in pool if p.in_stock is False]
@@ -4627,6 +4633,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw))
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
+    SEEN_TITLES.set([])
     want = plan.get("request") or raw
     maxp, minp = plan.get("max_price"), plan.get("min_price")
     if not plan.get("budget_ok"):  # (a chat turn settled it already, in main: settle_budget)
