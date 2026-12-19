@@ -1031,6 +1031,12 @@ def kind_from_twin(title: str, others: list[str], request: str) -> str | None:
     return None
 
 
+def subtype_of(title: str) -> str | None:
+    """The narrower kind (SUBTYPES label) the title says it is, whatever the request, or None."""
+    t = _folded(title)
+    return next((label for pat, label in SUBTYPES if re.search(pat, t)), None)
+
+
 def narrower_kind(title: str, request: str) -> str | None:
     """The narrower kind (SUBTYPES) the title is and the request never named, as its card's label, or None."""
     t, r = _folded(title), _folded(request)

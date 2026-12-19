@@ -185,3 +185,16 @@ def test_summary_says_used_and_new_below_the_specs():
                   alternative=True)
     text = agent._honest_summary("", [used, new])
     assert "مفيش تطابق مؤكد" not in text and "مستعمل أو متجدد" in text and "13,000" in text
+
+
+def test_shoppers_own_words_rule_out_a_kind_the_planner_dropped():
+    token = agent.SHOPPER_SAID.set("غسالة فوق أوتوماتيك 7 كيلو | أرخص شوية")
+    try:
+        picks = [Product(title="غسالة هاف فريش 7 كيلو ستار", price=5580, store="El Boghdady",
+                         url="https://elboghdadystore.com/a", variant="نص أوتوماتيك"),
+                 Product(title="Fresh Top Load washing Machine , 7 kg , Black - FTM07F12B", price=9709, store="B.TECH",
+                         url="https://btech.com/a")]
+        out = agent._label_other_models(picks, "washing machine 7 kg semi automatic")
+        assert [p.store for p in out] == ["B.TECH"]
+    finally:
+        agent.SHOPPER_SAID.reset(token)
