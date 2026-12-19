@@ -2745,6 +2745,8 @@ def test_groq_cached_prompt_tokens_dont_count():
     assert llm.used_tokens("nvidia", r) == (6000, 4500)  # other providers count the whole prompt
     g = httpx.Response(200, json={"usageMetadata": {"totalTokenCount": 900}})
     assert llm.used_tokens("gemini", g) == (900, 0)
+    g = httpx.Response(200, json={"usageMetadata": {"totalTokenCount": 9000, "cachedContentTokenCount": 6000}})
+    assert llm.used_tokens("gemini", g) == (9000, 6000)  # whole total counts; the implicit cache hit is reported
 
 
 def test_daily_tokens_stop_a_model_and_background_first(monkeypatch):

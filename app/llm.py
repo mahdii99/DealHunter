@@ -192,7 +192,10 @@ def used_tokens(provider: str, r: httpx.Response) -> tuple[int, int]:
         return 0, 0
     if provider == "gemini":
         meta = data.get("usageMetadata") or {}
-        return int(meta.get("totalTokenCount") or 0), 0  # (Gemini's free limits count requests, cached or not)
+        # (Gemini's free limits count requests, cached or not: the whole total counts here. The prompt tokens Gemini
+        # found in its implicit cache are reported too: on a paid plan they cost a fraction of the others, so the
+        # live check and /admin show how much of each step the fixed instructions first already save)
+        return int(meta.get("totalTokenCount") or 0), int(meta.get("cachedContentTokenCount") or 0)
     u = data.get("usage") or {}
     total = int(u.get("total_tokens") or 0)
     cached = int((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
