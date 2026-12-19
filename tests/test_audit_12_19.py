@@ -215,3 +215,13 @@ def test_washer_kilos_written_as_liters_is_another_size():
                 url="https://btech.com/en/p/y", best_deal=True)
     agent._label_other_models([p], "غسالة فوق أوتوماتيك 7 كيلو")
     assert p.alternative and not p.best_deal and "7 كيلو" in p.note
+
+
+def test_judge_note_saying_refurbished_marks_the_offer():
+    p = Product(title="لاب توب HP EliteBook 840 G5، معالج Intel Core i5-8350U", price=11800, store="esterad.com.eg",
+                url="https://esterad.com.eg/x", best_deal=True)
+    agent._judge_flags(p, {"note": "لابتوب ممتاز للجامعة، جيل ثامن، حالة استيراد (مجدد) من متجر موثوق."})
+    assert p.condition == "maybe used" and not p.best_deal
+    q = Product(title="Asus Vivobook", price=16999, store="B.TECH", url="https://btech.com/x")
+    agent._judge_flags(q, {"note": "جهاز جديد تماماً، مش مستعمل"})
+    assert q.condition is None
