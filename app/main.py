@@ -3300,10 +3300,12 @@ def _brands_choices(facets: dict, listed: list[dict], lang: str = "ar") -> tuple
 
 def _brand_faces(rows: list[dict], shops: dict, facets: dict) -> list[dict]:
     """The brands as round avatars (like stories), most products first: each one's picture is its first product in
-    this list; a brand with none here shows its initial."""
-    pic: dict[str, str] = {}
+    this list, else any of its products; a brand with none shows its initial."""
+    pic: dict[str, str] = {d: brands.small_image(u) for d, u in (facets.get("faces") or {}).items() if u}
+    seen: set[str] = set()
     for r in rows:
-        if r["domain"] not in pic and r.get("image"):
+        if r["domain"] not in seen and r.get("image"):
+            seen.add(r["domain"])
             pic[r["domain"]] = brands.small_image(r["image"])
     counts = facets.get("shops", {})
     return [{"v": d, "name": shops[d]["name"], "n": n, "image": pic.get(d, "")}
@@ -3393,7 +3395,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
         off = (round(100 * (1 - r["price"] / r["old_price"])) if r.get("old_price") and r["old_price"] > r["price"] else 0)
         # orange: a drop we measured; grey: the brand's own crossed-out price (its word, not ours)
         flag = (f'<b class="flag drop">-{drop["pct"]}%</b>' if drop else
-                f'<b class="flag claim">-{off}%</b>' if off >= 5 else "")
+                f'<b class="flag said">-{off}%</b>' if off >= 5 else "")
         cards.append(
             f'<div class="deal bc"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
             f'<span class="pic">{_pic(c["image"], "", "👕")}<span class="bn" dir="auto">{e(name)}</span>{flag}</span>'
@@ -3631,7 +3633,7 @@ BRANDS_LOOK = (
     '.bc .pic .bn{position:absolute;bottom:8px;inset-inline-start:8px;max-width:calc(100% - 16px);margin:0;'
     'background:rgba(255,255,255,.92);color:#0B5F58;box-shadow:0 2px 8px rgba(0,0,0,.15);backdrop-filter:blur(4px)}'
     '.flag{position:absolute;top:8px;inset-inline-end:8px;padding:2px 9px;border-radius:999px;background:var(--deal-bg);color:#fff;'
-    'font:700 12.5px Rubik,sans-serif}.flag.claim{background:rgba(15,31,28,.7)}'
+    'font:700 12.5px Rubik,sans-serif}.flag.said{background:rgba(15,31,28,.78)}'
     '.bc .t{margin-top:8px;font-weight:500}.bc .p{font-size:19px}'
     '.szs{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.szs i{font-style:normal;font-size:11.5px;font-weight:600;'
     'padding:1px 7px;border-radius:7px;border:1px solid var(--border2);color:var(--text)}.szs .more{color:var(--muted)}'
