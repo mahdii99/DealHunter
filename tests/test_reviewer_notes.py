@@ -98,7 +98,7 @@ def test_previews_and_progress_show_no_arabic_to_an_english_shopper():
 
 def test_the_page_and_the_more_stores_button_send_the_language():
     page = Path("static/index.html").read_text(encoding="utf-8")
-    assert "run_id: run.id, lang}" in page and "currentRequest, lang}" in page
+    assert "run_id: run.id, lang}" in page and "currentRequest, lang, run_id: newId()}" in page
 
 
 # ---- a card's name and its link ----

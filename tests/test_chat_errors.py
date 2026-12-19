@@ -43,7 +43,7 @@ def test_a_search_that_breaks_is_on_admin_with_its_step_code_line_and_store(monk
     monkeypatch.setattr(main, "_chat_turn", broken)
     c = _admin(monkeypatch)
     lines = _stream(c, "غسالة توشيبا 10 كيلو")
-    assert lines[-1] == {"type": "error", "status": 500}
+    assert {k: v for k, v in lines[-1].items() if k != "seq"} == {"type": "error", "status": 500}
     ce = c.get("/api/admin/stats").json()["chat_errors"]
     assert ce["today"] == 1 and ce["by_kind"][0]["kind"] == "server"
     assert ce["by_place"] == [{"place": "site:chat", "n": 1}]

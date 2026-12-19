@@ -630,7 +630,7 @@ const T = {
     thanks: 'شكرًا، هنراجعها ونصلحها.', understanding: 'بفهم طلبك...', steering: 'بضيف كلامك للطلب...',
     addMore: 'ضيف تفاصيل لطلبك وأنا بدور...', stopped: 'وقفت البحث ده عشان طلبك الجديد.',
     queued: 'هدوّر على ده أول ما البحث اللي شغال يخلص...',
-    steered: x => `ضفت "${x}" لطلبك وبراجع النتايج عليه، والنتيجة هتتحدث هنا لوحدها.`, error: 'حصلت مشكلة، جرب تاني.', retrying: 'ثانية واحدة، بحاول تاني...', sec: 'ث',
+    steered: x => `ضفت "${x}" لطلبك وبراجع النتايج عليه، والنتيجة هتتحدث هنا لوحدها.`, error: 'حصلت مشكلة، جرب تاني.', retrying: 'ثانية واحدة، بحاول تاني...', offline: 'النت فصل عندك، أول ما يرجع هكمل من مكاني...', sec: 'ث',
     fbTitle: 'صندوق الشكاوى والمقترحات', fbSub: 'رأيك بيفرق معانا، وبنرد على كل رسالة فيها وسيلة تواصل.', fbKind: 'نوع الرسالة',
     kComplaint: 'شكوى', kSuggestion: 'اقتراح', kResult: 'مشكلة في نتيجة', kQuestion: 'سؤال', fbMsg: 'رسالتك',
     fbMsgPh: 'احكيلنا حصل إيه، أو نفسك الموقع يعمل إيه...', fbContact: 'إيميلك أو رقمك', optional: '(اختياري، عشان نرد عليك)',
@@ -669,7 +669,7 @@ const T = {
     thanks: 'Thanks, we’ll review and fix it.', understanding: 'Understanding your request...', steering: 'Adding this to your request...',
     addMore: 'Add details to your request while I search...', stopped: 'Stopped this search for your new request.',
     queued: 'I’ll search for this as soon as the running search ends...',
-    steered: x => `Added "${x}" to your request; checking the results against it, they’ll update here by themselves.`, error: 'Something went wrong, try again.', retrying: 'One moment, trying again...', sec: 's',
+    steered: x => `Added "${x}" to your request; checking the results against it, they’ll update here by themselves.`, error: 'Something went wrong, try again.', retrying: 'One moment, trying again...', offline: 'Your connection dropped; I’ll carry on from here as soon as it’s back...', sec: 's',
     fbTitle: 'Complaints & suggestions', fbSub: 'Your opinion matters. We reply to every message that includes a way to reach you.', fbKind: 'Message type',
     kComplaint: 'Complaint', kSuggestion: 'Suggestion', kResult: 'Problem with a result', kQuestion: 'Question', fbMsg: 'Your message',
     fbMsgPh: 'Tell us what happened, or what you wish the site could do...', fbContact: 'Email or phone', optional: '(optional, so we can reply)',
@@ -1066,6 +1066,64 @@ function lastResults() {  // the results on screen now, so a question about them
 // the search running now: what the shopper writes meanwhile is added to it (steer), like telling a salesperson
 // "11 or 13 kilo" while they look, instead of waiting or starting over
 let running = null;
+// a streamed search (NDJSON lines, each with its place "seq") read to its end. When the connection drops (the phone
+// loses signal, iPhone Safari's "Load failed" when the shopper switches apps) the search goes on on the server: this
+// asks again with the same run_id for the next line it needs, as soon as the connection is back, so the answer
+// continues from where it stopped instead of starting over (mahdy 2026-12-19). onEvent returns the answer to finish.
+const RECONNECT_MAX = 170;  // seconds without a connection before giving up (the server stops a search nobody follows at 180)
+const backOnline = ms => new Promise(res => {
+  const done = () => { clearTimeout(t); removeEventListener('online', done); res(); };
+  const t = setTimeout(done, ms); addEventListener('online', done);
+});
+async function follow(url, body, signal, onEvent, onRetry) {
+  let seq = 0, lost = 0, wait = 1500, idle = 0;
+  while (true) {
+    let got = 0;
+    try {
+      const r = await fetch(url + (seq ? '?after=' + seq : ''), {method: 'POST', headers: {'Content-Type': 'application/json'}, body, signal});
+      if (!r.ok || !r.body) throw Object.assign(new Error(r.status), {status: r.status});
+      if (r.headers.get('x-run') === 'new') seq = 0;  // the server lost the search meanwhile (it restarted): this is a new one
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let buf = '';
+      while (true) {
+        const {value, done} = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, {stream: true});
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+          if (!line) continue;
+          const ev = JSON.parse(line);
+          if (typeof ev.seq === 'number') { if (ev.seq < seq) continue; seq = ev.seq + 1; }
+          got++; lost = 0; wait = 1500; idle = 0;
+          const out = onEvent(ev);
+          if (out !== undefined) return out;
+        }
+      }
+      throw new Error('no answer');
+    } catch (e) {
+      // not for what the server meant (an error line, the daily limit, a bad message) or a search the page dropped
+      if (signal.aborted || e.server || (e.status && e.status < 500)) throw e;
+      if (!got && e.message === 'no answer' && ++idle > 2) throw e;  // it ended with nothing more to send
+      lost = lost || Date.now();
+      if (Date.now() - lost > RECONNECT_MAX * 1000) throw e;
+      const offline = navigator.onLine === false;
+      if (onRetry) onRetry(offline);
+      await backOnline(offline ? 30000 : wait); wait = Math.min(wait * 2, 8000);
+      if (signal.aborted) throw e;
+    }
+  }
+}
+// the page dropped a search (another product asked meanwhile, a new chat, the rest took too long, the page closed):
+// the server stops it now, not after waiting for a connection that won't come back
+function stopRun(run) {
+  run.aborted = true; run.ctrl.abort();
+  try {
+    fetch('/api/chat/stop', {method: 'POST', headers: {'Content-Type': 'application/json'}, keepalive: true,
+                             body: JSON.stringify({run_id: run.id})}).catch(() => {});
+  } catch (x) {}
+}
+addEventListener('pagehide', e => { if (!e.persisted && running) stopRun(running); });
 const PENDING_MAX = 100;  // seconds the rest of a search may take after its checked offers are on screen
 async function send(text, opts = {}) {
   text = text.trim(); if (text.length < 2) return;
@@ -1124,7 +1182,7 @@ async function send(text, opts = {}) {
       interimShown = run.interim = true; clearInterval(timer); q.focus();
       // the rest of the stores get PENDING_MAX more seconds: then the checked offers on screen are the answer
       run.giveUp = setTimeout(() => {
-        if (running === run) { run.aborted = run.gaveUp = true; run.ctrl.abort(); }
+        if (running === run) { run.gaveUp = true; stopRun(run); }
       }, PENDING_MAX * 1000);
     }
   };
@@ -1133,45 +1191,24 @@ async function send(text, opts = {}) {
     // the whole answer comes in the last line
     const body = JSON.stringify({messages: history.slice(-12), request: currentRequest, shown: lastResults(),
                                  price_min: price.min, price_max: price.max, ...lastBudget(), run_id: run.id, lang});
-    const once = async () => {
-      const r = await fetch('/api/chat/stream', {method: 'POST', headers: {'Content-Type': 'application/json'}, body,
-                                                 signal: run.ctrl.signal});
-      if (!r.ok || !r.body) throw Object.assign(new Error(r.status), {status: r.status});
-      const reader = r.body.getReader(), dec = new TextDecoder();
-      let buf = '';
-      while (true) {
-        const {value, done} = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, {stream: true});
-        let i;
-        while ((i = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-          if (!line) continue;
-          const ev = JSON.parse(line);
-          if (ev.type === 'status') step.textContent = ev.text;
-          else if (ev.type === 'reply') { if (!run.steered.length) { live.hidden = false; liveText.textContent = ev.text; run.reply = ev.text; } }
-          else if (ev.type === 'partial') { if (!interimShown) showEarly(ev.data); }
-          else if (ev.type === 'done' && ev.data.pending) showAnswer(ev.data, true);  // the rest keeps coming
-          else if (ev.type === 'done' || ev.type === 'update') return ev.data;
-          else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status, server: true});
-        }
-      }
-      throw new Error('no answer');
-    };
     let d;
-    try { d = await once(); }
-    catch (e) {
-      if (run.aborted) throw e;
-      if (interimShown) {  // the checked offers are on screen already: only the late ones are lost
-        a.querySelector('.hint-line.pending')?.remove(); a.querySelector('.hint-line.steered')?.remove();
-        a.classList.remove('stale'); return;
-      }
-      // a dropped connection or a server hiccup: try once more by itself before showing an error
-      // (not for answers the server meant, like the daily limit or a bad message)
-      if (e.status && e.status < 500) throw e;
-      step.textContent = t('retrying'); live.hidden = true;
-      await new Promise(res => setTimeout(res, 1500));
-      d = await once();
+    try {
+      d = await follow('/api/chat/stream', body, run.ctrl.signal, ev => {
+        if (ev.type === 'status') step.textContent = ev.text;
+        else if (ev.type === 'reply') { if (!run.steered.length) { live.hidden = false; liveText.textContent = ev.text; run.reply = ev.text; } }
+        else if (ev.type === 'partial') { if (!interimShown) showEarly(ev.data); }
+        else if (ev.type === 'done' && ev.data.pending) showAnswer(ev.data, true);  // the rest keeps coming
+        else if (ev.type === 'done' || ev.type === 'update') return ev.data;
+        else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status, server: true});
+      }, offline => {
+        if (!interimShown) step.textContent = t(offline ? 'offline' : 'retrying');
+        else a.querySelector('.hint-line.pending')?.replaceChildren(t(offline ? 'offline' : 'retrying'));
+      });
+    } catch (e) {
+      if (run.aborted || !interimShown) throw e;
+      // the checked offers are on screen already: only the late ones are lost
+      a.querySelector('.hint-line.pending')?.remove(); a.querySelector('.hint-line.steered')?.remove();
+      a.classList.remove('stale'); return;
     }
     showAnswer(d, false);
     final = d;
@@ -1235,7 +1272,7 @@ async function steer(text) {
   // coming), any message that isn't an addition to it is the next turn: it starts now, not after the old search's
   // last store (live 2026-12-07: "حلة ضغط 6 لتر" after "دمبل 10 كيلو" waited on the dumbbells)
   if (running === run && (r && r.reason === 'new' || run.interim && !(r && r.reason === 'ended'))) {
-    run.aborted = true; run.ctrl.abort();
+    stopRun(run);
   } else if (running === run) note.innerHTML = `<div class="meta live"><span class="step">${t('queued')}</span></div>`;
   await run.done;
   note.remove();
@@ -1249,25 +1286,12 @@ async function moreStores(btn) {
   btn.disabled = true; btn.textContent = t('moreBusy');
   const t0 = Date.now();
   try {
-    const r = await fetch('/api/more/stream', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                               body: JSON.stringify({request: d.request || d.query || currentRequest, lang})});
-    if (!r.ok || !r.body) throw new Error(r.status);
-    const reader = r.body.getReader(), dec = new TextDecoder();
-    let buf = '', got = null;
-    while (!got) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-        if (!line) continue;
-        const ev = JSON.parse(line);
-        if (ev.type === 'status') btn.textContent = ev.text + ' ' + Math.round((Date.now() - t0) / 1000) + ' ' + t('sec');
-        else if (ev.type === 'done') { got = ev.data; break; }
-        else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status, server: true});
-      }
-    }
+    const got = await follow('/api/more/stream', JSON.stringify({request: d.request || d.query || currentRequest, lang, run_id: newId()}),
+                             new AbortController().signal, ev => {
+      if (ev.type === 'status') btn.textContent = ev.text + ' ' + Math.round((Date.now() - t0) / 1000) + ' ' + t('sec');
+      else if (ev.type === 'done') return ev.data;
+      else if (ev.type === 'error') throw Object.assign(new Error(ev.status), {status: ev.status, server: true});
+    }, offline => { btn.textContent = t(offline ? 'offline' : 'retrying'); });
     if (!got) throw new Error('no answer');
     const have = new Set(d.results.map(p => p.url));
     d.results = d.results.concat((got.results || []).filter(p => !have.has(p.url)));
@@ -1293,7 +1317,7 @@ function reportError(where, e, step, request) {
   } catch (x) {}
 }
 function newChat() {
-  if (running) { running.aborted = true; running.ctrl.abort(); running = null; q.placeholder = t('placeholder'); }
+  if (running) { stopRun(running); running = null; q.placeholder = t('placeholder'); }
   turns = []; chatId = newId(); saveChat(); setPrice(null, null);
   history = []; currentRequest = ''; shown.length = 0; chat.innerHTML = ''; chatting(false); closeAll(); q.focus();
 }
