@@ -94,7 +94,8 @@ def test_a_full_answer_keeps_the_cheaper_offers_shown_first(monkeypatch):
         return list(web), {}
 
     async def judge(products, plan, raw, minp, maxp, codes, web_queries, vkey, known=None, **kw):
-        keep = [p for p in products if p.url.startswith("https://shop")]
+        # (the price pages' offers shown first are judged too now: this judge keeps them)
+        keep = [p for p in products if p.url.startswith(("https://shop", "https://amazon", "https://jumia"))]
         agent._note_refused([p for p in products if p not in keep])
         return list(products), keep, "", None, []
     _searching(monkeypatch, judge, found)

@@ -52,3 +52,23 @@ def test_empty_answer_keeps_no_card_lines():
             "El Boghdady. ضفتلك 6 من صفحات الأسعار بتاعتنا في ميزانيتك.")
     out = agent._without_card_lines(text)
     assert out.startswith("مالقيناش عرض مناسب") and "بدائل" not in out and "ضفتلك" not in out
+
+
+def test_half_automatic_never_shown_for_an_automatic_request():
+    picks = [_p("Fresh top load 7 kg automatic", 9000, "B.TECH"), _p("غسالة هاف فريش 7 كيلو ستار", 5580)]
+    shown = agent._label_other_models(picks, "غسالة فوق أوتوماتيك 7 كيلو")
+    assert [p.title for p in shown] == ["Fresh top load 7 kg automatic"]
+    keep = agent._label_other_models([_p("غسالة هاف فريش 7 كيلو ستار", 5580)], "غسالة 7 كيلو")
+    assert len(keep) == 1 and keep[0].variant == "نص أوتوماتيك"  # not ruled out: labelled, after the plain ones
+
+
+def test_thin_kind_of_a_gift_is_looked_for():
+    def k(title, kind):
+        p = _p(title, 1500, "Amazon.eg")
+        p.kind = kind
+        return p
+    plan = {"kinds": ["women perfume", "makeup kit", "perfume gift set"]}
+    picks = [k("A", "perfume gift set"), k("B", "women perfume"), k("C", "makeup kit"), k("D", "perfume gift set"),
+             k("E", "women perfume")]
+    assert agent._missing_kinds(picks, plan) == ["makeup kit"]
+    assert agent._missing_kinds(picks + [k("F", "makeup palette")], plan) == []

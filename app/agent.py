@@ -45,7 +45,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
                     wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, WEAR_KINDS, amounts_in,
-                    FORM_LABELS, other_form)
+                    FORM_LABELS, other_form, ruled_out_kind)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify, woo
@@ -1303,7 +1303,8 @@ class Shown:
         out = []
         for vid, r in self.offers.items():
             if vid in have or vid in self.gone or vid in self.refused or self.unfit(r.get("title") or "") \
-                    or r.get("alternative") and r.get("variant") in SUBTYPE_LABELS:  # (_label_other_models drops those)
+                    or r.get("alternative") and r.get("variant") in SUBTYPE_LABELS \
+                    or ruled_out_kind(r.get("variant"), self.wanted):  # (_label_other_models drops those)
                 continue
             p = Product(**{f.name: r[f.name] for f in fields(Product) if f.name in r})
             if (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
@@ -3566,7 +3567,14 @@ def _missing_kinds(picks: list[Product], plan: dict | None) -> list[str]:
     got = [words(p.kind) for p in picks if not p.alternative]
     if not kinds or not any(got):
         return []
-    return [k for k in kinds if words(k) and not any(words(k) & g for g in got)]
+    count = {k: sum(bool(words(k) & g) for g in got) for k in kinds if words(k)}
+    # none of a kind, or one of a kind beside several of another (live 2026-12-19: 5 perfumes and 1 makeup set for
+    # "بتحب الميكب والبرفانات")
+    many = max(count.values(), default=0) >= THIN_KIND + 1
+    return [k for k, n in count.items() if n == 0 or n < THIN_KIND and many]
+
+
+THIN_KIND = 2  # fewer offers of a kind of a set than this, beside more of another: that kind is looked for again
 
 
 # words a kind shares with other kinds that say nothing of what it is ("perfume gift set", "makeup gift set")
@@ -3831,7 +3839,7 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     # 2026-12-19: kids' and half-automatic washers as the alternatives for "غسالة أوتوماتيك 8 كيلو"): those go, even
     # from the screen and even when nothing else is left (a wrong kind is worse than a card going away or an empty
     # answer, which says so and looks in other stores: live, "أرخص شوية" showed only kids' and half washers)
-    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS]
+    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS or ruled_out_kind(p.variant, request)]
     if off:
         log.info("agent: %d alternatives of a narrower kind dropped", len(off))
         picks[:] = [p for p in picks if not any(p is q for q in off)]
@@ -4609,6 +4617,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     vkey = verdict_key(plan, raw, options)
     # a budget and no exact model: our checked price pages in the budget, shown right away and kept for the answer
     shelf_all = await asyncio.to_thread(budget_shelf, plan, raw, minp, maxp)
+    firsts: list[Product] = []
     if shelf_all and (shown_shelf := shelf_firsts(shelf_all, plan)):
         firsts = _shown_varied(_ordered(_label_other_models(_keep_budget(shown_shelf[:SHELF_MAX], minp, maxp)[0], raw)),
                                plan)
@@ -4739,12 +4748,19 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         products = [p for p in _dedupe(products) if _vid(p) not in early_ids]
     else:
         products = _dedupe(stocked + products)
+    # the price pages' offers shown first were never judged: they go to the judge with the rest, so one it turns down
+    # leaves the screen and an old or copy one gets its mark (live 2026-12-19: an old Dell Latitude shown unmarked,
+    # named as the cheapest)
+    have_ids = {_vid(p) for p in products} | ({_vid(p) for p in pre["pool"]} if pre else set())
+    products = products + [p for p in firsts if _vid(p) not in have_ids]
     minp = _around_floor(plan, products, minp, maxp)
     review: dict = {}  # review["failed"]: no model could judge these offers now
     try:
         pool, picks, summary, typical, follow_ups = await _judge(products, plan, raw, minp, maxp, codes, web_queries,
                                                                  vkey, known=pre["picks"] if pre else None, info=review,
                                                                  second_look=True)
+        if not picks and firsts:  # a judge that kept nothing at all proves nothing about our price pages' offers
+            shown_ledger.refused -= {_vid(p) for p in firsts}
         early = await first if first and pre else None
         judged = _dedupe(list(pre["pool"]) + products) if pre else products
         kept = picks + ((early["shown"] + early["later"]) if early else [])
