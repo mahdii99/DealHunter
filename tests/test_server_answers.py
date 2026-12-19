@@ -119,3 +119,19 @@ def test_the_deals_page_is_made_quickly():
     page = main._deals_html({"checked_at": time.time(), "deals": rows}, "https://x.example")
     assert time.monotonic() - t < 3 and "Toshiba" in page
     assert deals_mod.facets(rows[:1])[0]["brand_name"] == "Samsung"
+
+
+def test_a_held_loop_is_logged_from_a_python_thread_not_faulthandler(monkeypatch, caplog):
+    # faulthandler.dump_traceback_later walked running threads' frames from a C thread: segfaults (status 139)
+    import inspect
+    assert "dump_traceback_later" not in inspect.getsource(main._watch_event_loop)
+    monkeypatch.setattr(main, "LOOP_DUMP_AFTER", 0.5)
+
+    async def go():
+        watch = asyncio.create_task(main._watch_event_loop())
+        await asyncio.sleep(0.1)
+        time.sleep(2.5)  # the loop held
+        watch.cancel()
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        asyncio.run(go())
+    assert any("event loop held" in r.getMessage() and "test_server_answers" in r.getMessage() for r in caplog.records)

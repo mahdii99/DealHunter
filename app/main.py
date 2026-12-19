@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -61,21 +62,49 @@ if DEMO:  # offline demo: stores read saved sample pages instead of the internet
         _s.search = _fake
 
 LOOP_LAG_WARN = 1.0  # seconds the event loop may be late before it's logged
-LOOP_DUMP_AFTER = 4  # seconds the event loop may be held before every thread's stack is written to the log
+LOOP_DUMP_AFTER = 4  # seconds the event loop may be held before its stack is written to the log
+_LOOP_BEAT = {"at": 0.0, "thread": None}
 
 
 async def _watch_event_loop() -> None:
     """Logs when the event loop was held (CPU work that should run in a worker thread): while it's held the server
     answers nothing, not even Render's health check, which gives up after 5 s."""
     loop = asyncio.get_running_loop()
+    _LOOP_BEAT.update(at=time.monotonic(), thread=threading.get_ident())
+    if not any(t.name == "loop-watchdog" for t in threading.enumerate()):
+        threading.Thread(target=_loop_watchdog, name="loop-watchdog", daemon=True).start()
+    try:
+        while True:
+            t = loop.time()
+            _LOOP_BEAT["at"] = time.monotonic()
+            await asyncio.sleep(1)
+            if (late := loop.time() - t - 1) > LOOP_LAG_WARN:
+                log.warning("event loop held for %.1fs (requests waited)", late)
+    finally:
+        _LOOP_BEAT["thread"] = None  # stopped (server shutting down): nothing to watch
+
+
+def _loop_watchdog() -> None:
+    """A Python thread that writes the event loop's stack to the log once per hold of LOOP_DUMP_AFTER s or more, so
+    whatever froze the server is named. It reads the stack with the interpreter's lock held (sys._current_frames).
+    It replaced faulthandler.dump_traceback_later, which walks every thread's frames from a C thread while they run:
+    it ran on every hold, and the server died with a segfault ("Exited with status 139") right after such holds
+    (live 2026-12-12/13/19; CPython issue 44449 is such a crash)."""
+    import traceback
+    dumped = 0.0
     while True:
-        t = loop.time()
-        # if the loop doesn't come back here in time, every thread's stack goes to the log (from a C thread: it
-        # works even while one call holds the interpreter), so whatever froze the server is named
-        faulthandler.dump_traceback_later(LOOP_DUMP_AFTER, exit=False)
-        await asyncio.sleep(1)
-        if (late := loop.time() - t - 1) > LOOP_LAG_WARN:
-            log.warning("event loop held for %.1fs (requests waited)", late)
+        time.sleep(1)
+        beat = _LOOP_BEAT["at"]
+        held = time.monotonic() - beat
+        if _LOOP_BEAT["thread"] is None or held < LOOP_DUMP_AFTER or beat == dumped:
+            continue
+        dumped = beat
+        try:
+            frame = sys._current_frames().get(_LOOP_BEAT["thread"])
+            stack = "".join(traceback.format_stack(frame)) if frame is not None else "(no stack)"
+            log.warning("event loop held %.0fs, now in:\n%s", held, stack[-6000:])
+        except Exception:
+            pass
 
 
 async def _load_saved_state() -> None:
@@ -107,7 +136,6 @@ async def _lifespan(app):
     watch.cancel()
     if clock:
         clock.cancel()
-    faulthandler.cancel_dump_traceback_later()
     await asyncio.to_thread(agent.llm.flush_usage)  # today's LLM counts, so a restart doesn't forget them
     await asyncio.to_thread(websearch.flush_usage)  # and this month's web searches
 

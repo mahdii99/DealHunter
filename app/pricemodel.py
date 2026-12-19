@@ -94,10 +94,22 @@ def _ancestors(node) -> list:
 
 def _hops(a_chain: list, b_chain: list) -> int:
     """Steps between two elements through their nearest common parent."""
-    ids = {n.mem_id: i for i, n in enumerate(b_chain)}
-    for i, n in enumerate(a_chain):
-        if n.mem_id in ids:
-            return i + ids[n.mem_id]
+    return _hops_ids([n.mem_id for n in a_chain], _place(b_chain))
+
+
+def _place(chain: list) -> dict:
+    """{element id: its level above the start} of an element's chain, made once per chain (the candidates are
+    compared with each other: made per pair, a page with many prices took seconds of CPU, live 2026-12-19)."""
+    return {n.mem_id: i for i, n in enumerate(chain)}
+
+
+def _hops_ids(a_ids: list, b_place: dict, most: int = 60) -> int:
+    """_hops with the first chain's ids and the second's _place; stops looking past `most` steps."""
+    for i, m in enumerate(a_ids):
+        if i > most:
+            break
+        if (j := b_place.get(m)) is not None:
+            return i + j
     return 60
 
 
@@ -158,7 +170,8 @@ def candidates(html: str, url: str, with_nodes: bool = False) -> list[tuple]:
     buys = [b for b in tree.css("button, input[type=submit], a, [role=button]")
             if (lab := (_text(b) or (b.attributes or {}).get("value") or "")) and len(lab) <= 40 and _BUY.search(lab)]
     buy_chains = [_ancestors(b) for b in buys[:6]]
-    found, order, seen = [], 0, set()
+    h1_place, buy_places = _place(h1_chain), [_place(b) for b in buy_chains]
+    found, found_ids, order, seen = [], [], 0, set()
     for node, v in _price_elements(tree):
         if node.mem_id in seen:
             continue
@@ -172,11 +185,12 @@ def candidates(html: str, url: str, with_nodes: bool = False) -> list[tuple]:
             continue
         order += 1
         chain = _ancestors(node)
+        ids = [n.mem_id for n in chain]
         f = {"order": math.log1p(order), "first": 1.0 if order == 1 else 0.0,
              "cur": 1.0 if has_cur else 0.0,
              "in_h1": 1.0 if h1 is not None and any(n.mem_id == h1.mem_id for n in chain) else 0.0,
-             "h1_hops": math.log1p(_hops(chain, h1_chain)) if h1_chain else math.log1p(60),
-             "buy_hops": math.log1p(min((_hops(chain, b) for b in buy_chains), default=60)),
+             "h1_hops": math.log1p(_hops_ids(ids, h1_place)) if h1_chain else math.log1p(60),
+             "buy_hops": math.log1p(min((_hops_ids(ids, b) for b in buy_places), default=60)),
              "struck": 1.0 if any(n.tag in ("del", "s", "strike") for n in chain[:4]) else 0.0,
              "hidden": 1.0 if _hidden(chain) else 0.0,
              "itemprop": 1.0 if (node.attributes or {}).get("itemprop") == "price" else 0.0,
@@ -185,6 +199,7 @@ def candidates(html: str, url: str, with_nodes: bool = False) -> list[tuple]:
             f["own_" + k] = 1.0 if rx.search(own) else 0.0
             f["up_" + k] = 1.0 if rx.search(up) else 0.0
         found.append((v, f, chain))
+        found_ids.append(ids)
         if len(found) >= MAX_CANDIDATES:
             break
     if not found:
@@ -192,7 +207,8 @@ def candidates(html: str, url: str, with_nodes: bool = False) -> list[tuple]:
     values = [v for v, _, _ in found]
     top = max(values)
     out = []
-    for v, f, chain in found:
+    near5 = [{m: i for i, m in enumerate(ids[:5])} for ids in found_ids]  # (only "4 steps or fewer" is asked below)
+    for k, (v, f, chain) in enumerate(found):
         f["times"] = math.log1p(values.count(v))
         f["rel_max"] = v / top
         f["is_max"] = 1.0 if v == top else 0.0
@@ -206,7 +222,7 @@ def candidates(html: str, url: str, with_nodes: bool = False) -> list[tuple]:
                 break
         f["others"] = math.log1p(len(links))
         # another price right beside it (an old and a new price side by side): which one of the pair it is
-        near = [w for w2, _, ch in found if (w := w2) != v and _hops(chain, ch) <= 4]
+        near = [w for (w, _, _), place in zip(found, near5) if w != v and _hops_ids(found_ids[k], place, 4) <= 4]
         f["near_lower"] = 1.0 if any(w < v for w in near) else 0.0
         f["near_higher"] = 1.0 if any(w > v for w in near) else 0.0
         out.append((v, f, chain) if with_nodes else (v, f))
