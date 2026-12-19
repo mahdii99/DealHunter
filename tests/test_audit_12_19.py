@@ -225,3 +225,28 @@ def test_judge_note_saying_refurbished_marks_the_offer():
     q = Product(title="Asus Vivobook", price=16999, store="B.TECH", url="https://btech.com/x")
     agent._judge_flags(q, {"note": "جهاز جديد تماماً، مش مستعمل"})
     assert q.condition is None
+
+
+def test_gift_offer_of_no_set_kind_is_off():
+    plan = {"kinds": ["makeup gift set", "women perfume"]}
+    assert agent._off_set("skincare gift set", plan)
+    assert not agent._off_set("perfume gift set", plan) and not agent._off_set("make up kit", plan)
+
+
+def test_new_device_asked_old_model_marked(monkeypatch):
+    import asyncio
+    picks = [Product(title="Dell Latitude E5540 Intel Core i5 15.6in Notebook Computer", price=13950,
+                     store="Amazon.eg", url="https://www.amazon.eg/dp/B09BBW4G54"),
+             Product(title="Asus Vivobook Go 15 E1504GA i3-N305", price=19999, store="B.TECH", url="https://btech.com/a")]
+
+    async def ask(prompt, **k):
+        assert "E5540" in prompt
+        return {"old": [0]}
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    monkeypatch.setattr(agent.llm, "ask_json", ask)
+    asyncio.run(agent._new_only(picks, "لابتوب جديد للكلية في حدود 18 ألف"))
+    assert picks[0].condition == "maybe used" and picks[0].alternative and picks[1].condition is None
+
+
+def test_guessed_feet_leave_a_fridge_note():
+    assert "قدم" not in agent._without_guessed_feet("ثلاجة 338 لتر (حوالي 12 قدم)", "Toshiba 338 Liter")
