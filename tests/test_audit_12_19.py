@@ -198,3 +198,20 @@ def test_shoppers_own_words_rule_out_a_kind_the_planner_dropped():
         assert [p.store for p in out] == ["B.TECH"]
     finally:
         agent.SHOPPER_SAID.reset(token)
+
+
+def test_judge_calling_it_new_overrides_its_old_flag():
+    p = Product(title="Asus E410MA-BV001W Laptop ,Intel Celeron N4020", price=15999, store="B.TECH",
+                url="https://btech.com/en/p/x")
+    agent._judge_flags(p, {"old": True, "note": "لابتوب جديد ببروسيسور سيليرون"})
+    assert p.condition is None
+    q = Product(title="Dell Latitude 5410", price=13000, store="laptopmasr.com", url="https://laptopmasr.com/x")
+    agent._judge_flags(q, {"old": True, "note": "بحالة ممتازة زي الجديد"})
+    assert q.condition == "maybe used"
+
+
+def test_washer_kilos_written_as_liters_is_another_size():
+    p = Product(title="Fresh Top Load washing Machine , 6 Liter , Grey - 500022310", price=7300, store="B.TECH",
+                url="https://btech.com/en/p/y", best_deal=True)
+    agent._label_other_models([p], "غسالة فوق أوتوماتيك 7 كيلو")
+    assert p.alternative and not p.best_deal and "7 كيلو" in p.note
