@@ -39,3 +39,8 @@ def test_narrower_alternative_not_added_back_from_the_screen():
     half.alternative, half.variant = True, "نص أوتوماتيك"
     seen.note({"results": [half.to_dict()]})
     assert seen.keep([]) == []
+
+
+def test_narrower_alternatives_go_even_when_nothing_else_is_left():
+    picks = [_p("غسالة اطفال فريش 4 كيلو بحلة عصر", 2310), _p("غسالة هاف فريش 7 كيلو ستار", 5580)]
+    assert agent._label_other_models(picks, "غسالة أوتوماتيك 8 كيلو") == []
