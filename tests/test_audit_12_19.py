@@ -86,3 +86,30 @@ def test_shelf_note_counts_the_offers_still_shown():
     assert "ضفتلك 1 من" in agent._shelf_note_count(text, 1, None, 8998)
     out = agent._shelf_note_count(text, 0, None, 8998)
     assert "ضفتلك" not in out and out.endswith("خلاصة.")
+
+
+def test_kind_carries_over_from_the_same_product_in_another_store():
+    from app.query import kind_from_twin
+    pool = ["غسالة هاف فريش 7 كيلو ستار", "Tornado Full Automatic Washing Machine 7 KG",
+            "TORNADO Semi-Automatic Washing Machine 7kg - White and Black TMH-HS07",
+            "Tornado Top Load Half Automatic Washing Machine , 7 kg , Black", "Zanussi Washing Machine 7 KG Front Load",
+            "Fresh Washing Machine STAR 7 KG", "Fresh Fully Automatic Washing Machine 7 KG FWM-700",
+            "غسالة تورنادو فول اوتوماتيك 7 كيلو"]
+    want = "غسالة فوق اوتوماتيك 7 كيلو"
+    assert kind_from_twin("Fresh Washing Machine STAR 7 KG", pool, want) == "نص أوتوماتيك"
+    for t in pool[1:2] + pool[4:5] + pool[6:]:  # same brand or size alone isn't the same product
+        assert kind_from_twin(t, pool, want) is None, t
+
+
+def test_twin_kind_drops_the_offer_for_an_automatic_request():
+    token = agent.SEEN_TITLES.set(["غسالة هاف فريش 7 كيلو ستار", "Tornado Full Automatic Washing Machine 7 KG",
+                                   "Zanussi Washing Machine 7 KG Front Load"])
+    try:
+        picks = [Product(title="Fresh Washing Machine STAR 7 KG", price=6049, store="Amazon.eg",
+                         url="https://www.amazon.eg/dp/B098KPQKH4"),
+                 Product(title="Tornado Full Automatic Washing Machine 7 KG", price=9000, store="B.TECH",
+                         url="https://btech.com/t")]
+        out = agent._label_other_models(picks, "غسالة فوق اوتوماتيك 7 كيلو")
+        assert [p.store for p in out] == ["B.TECH"]
+    finally:
+        agent.SEEN_TITLES.reset(token)
