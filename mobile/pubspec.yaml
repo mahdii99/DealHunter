@@ -63,6 +63,18 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
+  # IBM Plex Sans Arabic (SIL Open Font License, fonts/OFL.txt): the site's font, so the app reads the same
+  fonts:
+    - family: IBMPlexSansArabic
+      fonts:
+        - asset: fonts/IBMPlexSansArabic-Regular.ttf
+        - asset: fonts/IBMPlexSansArabic-Medium.ttf
+          weight: 500
+        - asset: fonts/IBMPlexSansArabic-SemiBold.ttf
+          weight: 600
+        - asset: fonts/IBMPlexSansArabic-Bold.ttf
+          weight: 700
+
   # To add assets to your application, add an assets section, like this:
   # assets:
   #   - images/a_dot_burr.jpeg

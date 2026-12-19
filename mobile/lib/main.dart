@@ -7,33 +7,17 @@ import 'screens/coupons.dart';
 import 'screens/deals.dart';
 import 'screens/search.dart';
 import 'session.dart';
+import 'theme.dart';
 import 'updates.dart';
 import 'widgets/common.dart';
 
 const appName = 'Catchna';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await ThemeChoice.instance.load(); // light/dark as the shopper left it, before the first frame
   Session.instance.start();
   runApp(const ScoutApp());
-}
-
-ThemeData _theme(Brightness b) {
-  final dark = b == Brightness.dark;
-  final scheme = ColorScheme.fromSeed(
-    seedColor: const Color(0xFF0F766E),
-    brightness: b,
-    primary: dark ? const Color(0xFF2DD4BF) : const Color(0xFF0F766E),
-    onPrimary: dark ? const Color(0xFF04221F) : Colors.white,
-    surface: dark ? const Color(0xFF0C1312) : const Color(0xFFF4F7F6),
-  );
-  return ThemeData(
-    colorScheme: scheme,
-    scaffoldBackgroundColor: scheme.surface,
-    cardColor: dark ? const Color(0xFF141F1D) : Colors.white,
-    cardTheme: CardThemeData(color: dark ? const Color(0xFF141F1D) : Colors.white),
-    appBarTheme: AppBarTheme(backgroundColor: scheme.surface, centerTitle: false, scrolledUnderElevation: 0),
-  );
 }
 
 class ScoutApp extends StatelessWidget {
@@ -41,15 +25,19 @@ class ScoutApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: appName,
-      debugShowCheckedModeBanner: false,
-      theme: _theme(Brightness.light),
-      darkTheme: _theme(Brightness.dark),
-      locale: const Locale('ar', 'EG'),
-      supportedLocales: const [Locale('ar', 'EG')],
-      localizationsDelegates: GlobalMaterialLocalizations.delegates,
-      home: const Home(),
+    return ValueListenableBuilder<ThemeMode>(
+      valueListenable: ThemeChoice.instance,
+      builder: (context, mode, _) => MaterialApp(
+        title: appName,
+        debugShowCheckedModeBanner: false,
+        theme: appTheme(Brightness.light),
+        darkTheme: appTheme(Brightness.dark),
+        themeMode: mode,
+        locale: const Locale('ar', 'EG'),
+        supportedLocales: const [Locale('ar', 'EG')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: const Home(),
+      ),
     );
   }
 }

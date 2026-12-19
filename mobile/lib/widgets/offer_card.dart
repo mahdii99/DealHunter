@@ -2,6 +2,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
+import '../theme.dart';
 import '../format.dart';
 import '../session.dart';
 import 'common.dart';
@@ -113,7 +114,7 @@ class OfferCard extends StatelessWidget {
                   ]),
                   if (old != null && price != null && old > price)
                     Text('وفّر ${money(old - price)}${disc != null && disc > 0 ? '، خصم ${pct(disc)}' : ''}',
-                        style: const TextStyle(fontSize: 12.5, color: Color(0xFFB93A0A), fontWeight: FontWeight.w600)),
+                        style: TextStyle(fontSize: 12.5, color: Brand.of(context).deal, fontWeight: FontWeight.w600)),
                   if (p['checked_at'] != null)
                     Text('✓ اتشيّك ${ago(asNum(p['checked_at']))}',
                         style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),

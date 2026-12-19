@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../session.dart';
+import '../theme.dart';
 import '../widgets/common.dart';
 import 'search.dart';
 
@@ -30,7 +31,10 @@ class _AccountScreenState extends State<AccountScreen> {
   Widget _signedOut() {
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('حسابي', style: TextStyle(fontWeight: FontWeight.w800))),
+      appBar: AppBar(
+        title: const Text('حسابي', style: TextStyle(fontWeight: FontWeight.w800)),
+        actions: [IconButton(tooltip: 'المظهر', icon: const Icon(Icons.palette_outlined), onPressed: () => pickTheme(context))],
+      ),
       body: ListView(padding: const EdgeInsets.all(24), children: [
         Icon(Icons.notifications_active_outlined, size: 56, color: cs.primary),
         const SizedBox(height: 16),
@@ -84,13 +88,16 @@ class _AccountScreenState extends State<AccountScreen> {
         appBar: AppBar(
           title: Text(u['name']?.toString() ?? 'حسابي', style: const TextStyle(fontWeight: FontWeight.w800)),
           actions: [
+            const ThemeButton(),
             PopupMenuButton<String>(
               onSelected: (v) async {
                 if (v == 'out') await _s.signOut();
                 if (v == 'privacy' && mounted) openLink(context, '$apiBase/privacy');
                 if (v == 'delete') await _deleteAccount();
+                if (v == 'theme' && mounted) await pickTheme(context);
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(value: 'theme', child: Text('المظهر: فاتح أو غامق')),
                 PopupMenuItem(value: 'out', child: Text('تسجيل الخروج')),
                 PopupMenuItem(value: 'privacy', child: Text('سياسة الخصوصية')),
                 PopupMenuItem(value: 'delete', child: Text('امسح حسابي')),

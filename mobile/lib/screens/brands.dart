@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../format.dart';
+import '../theme.dart';
 import '../widgets/common.dart';
 
 /// Set by the chat's "شوف حاجات شبهها" link: the app moves to this tab and shows that photo's look-alike products.
@@ -185,7 +186,10 @@ class _BrandsScreenState extends State<BrandsScreen> {
       // the tabs' own Scaffold already makes room for the keyboard: here too left the list a thin strip under the
       // search box while typing (mahdy 2026-12-14)
       resizeToAvoidBottomInset: false,
-      appBar: AppBar(title: const Text('البراندات المصرية', style: TextStyle(fontWeight: FontWeight.w800))),
+      appBar: AppBar(
+        title: const Text('البراندات المصرية', style: TextStyle(fontWeight: FontWeight.w800)),
+        actions: const [ThemeButton()],
+      ),
       body: _d == null && _error != null
           ? LoadState(error: _error, onRetry: _load)
           : RefreshIndicator(onRefresh: _load, child: _list()),
@@ -458,7 +462,7 @@ class _BrandCard extends StatelessWidget {
                   Text('📉 أقل ${arNum(asNum(drop['pct']) ?? 0)}٪ من أقل سعر شفناه في ٣٠ يوم',
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 11.5, color: Color(0xFFB93A0A), fontWeight: FontWeight.w600))
+                      style: TextStyle(fontSize: 11.5, color: Brand.of(context).deal, fontWeight: FontWeight.w600))
                 else if (old != null && old > price)
                   Text('${money(old)} حسب البراند',
                       style: TextStyle(

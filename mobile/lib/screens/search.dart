@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../session.dart';
+import '../theme.dart';
 import 'brands.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
@@ -433,6 +434,7 @@ class _SearchScreenState extends State<SearchScreen> {
               onPressed: _c.newChat,
               icon: const Icon(Icons.add_comment_outlined),
             ),
+          const ThemeButton(),
         ],
       ),
       body: Column(children: [
@@ -576,7 +578,7 @@ class _SearchScreenState extends State<SearchScreen> {
     final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Text(text, style: TextStyle(fontSize: 13, color: warn ? const Color(0xFF9A4D00) : cs.onSurfaceVariant)),
+      child: Text(text, style: TextStyle(fontSize: 13, color: warn ? (Theme.of(context).brightness == Brightness.dark ? const Color(0xFFFCD34D) : const Color(0xFF9A4D00)) : cs.onSurfaceVariant)),
     );
   }
 

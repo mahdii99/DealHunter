@@ -33,31 +33,40 @@
 <meta name="theme-color" content="#0F766E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Readex+Pro:wght@500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Rubik:wght@500;600;700&display=swap" rel="stylesheet">
 <script>  // theme before first paint: the visitor's choice, else the system's
   try { const t = JSON.parse(localStorage.getItem('dh-theme')); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}
 </script>
 <style>
-  :root { --bg:#F4F7F6; --header:rgba(244,247,246,.88); --card:#fff; --card2:#EDF2F1; --text:#13221F; --muted:#56665F;
-          --border:#DCE4E1; --border2:#C3CFCB; --accent:#0F766E; --on-accent:#fff; --soft:#DDF1EC; --ink:#0B5F58;
-          --deal:#B93A0A; --deal-soft:#FDEBE1; --warn:#9A4D00; --warn-soft:#FDF1DC; --scrim:rgba(10,20,18,.45); --shadow:rgba(15,40,35,.10);
+  /* colour tokens: same as every other page (app/theme.py) */
+  :root { --bg:#F5F8F7; --header:rgba(245,248,247,.86); --card:#fff; --card2:#EEF3F1; --text:#0F1F1C; --muted:#51625D;
+          --border:#E0E8E5; --border2:#C9D6D2; --accent:#0F766E; --on-accent:#fff; --soft:#E1F3EE; --ink:#0B5F58;
+          --deal:#C2410C; --deal-soft:#FFF0E6; --warn:#9A4D00; --warn-soft:#FDF1DC; --scrim:rgba(10,20,18,.45); --shadow:rgba(15,40,35,.12);
+          --shadow-sm:0 1px 2px rgba(15,40,35,.06),0 1px 1px rgba(15,40,35,.04);
           color-scheme: light; }
-  :root[data-theme="dark"] { --bg:#0C1312; --header:rgba(12,19,18,.88); --card:#141F1D; --card2:#1B2926; --text:#E6EEEC; --muted:#9DAEA9;
-          --border:#263633; --border2:#344743; --accent:#2DD4BF; --on-accent:#04221F; --soft:#103A35; --ink:#5EEAD4;
-          --deal:#FDBA74; --deal-soft:#3A2112; --warn:#FCD34D; --warn-soft:#3A2E10; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.45);
+  :root[data-theme="dark"] { --bg:#0A1110; --header:rgba(10,17,16,.84); --card:#121C1A; --card2:#192623; --text:#E8F0EE; --muted:#A0B1AC;
+          --border:#22322F; --border2:#30443F; --accent:#2DD4BF; --on-accent:#04221F; --soft:#0F3531; --ink:#5EEAD4;
+          --deal:#FDBA74; --deal-soft:#3A2112; --warn:#FCD34D; --warn-soft:#3A2E10; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.5);
+          --shadow-sm:0 1px 2px rgba(0,0,0,.4);
           color-scheme: dark; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0C1312; --header:rgba(12,19,18,.88); --card:#141F1D; --card2:#1B2926;
-          --text:#E6EEEC; --muted:#9DAEA9; --border:#263633; --border2:#344743; --accent:#2DD4BF; --on-accent:#04221F; --soft:#103A35;
-          --ink:#5EEAD4; --deal:#FDBA74; --deal-soft:#3A2112; --warn:#FCD34D; --warn-soft:#3A2E10; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.45);
+  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0A1110; --header:rgba(10,17,16,.84); --card:#121C1A; --card2:#192623; --text:#E8F0EE; --muted:#A0B1AC;
+          --border:#22322F; --border2:#30443F; --accent:#2DD4BF; --on-accent:#04221F; --soft:#0F3531; --ink:#5EEAD4;
+          --deal:#FDBA74; --deal-soft:#3A2112; --warn:#FCD34D; --warn-soft:#3A2E10; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.5);
+          --shadow-sm:0 1px 2px rgba(0,0,0,.4);
           color-scheme: dark; } }
   * { box-sizing:border-box; }
   html { overflow-x:clip; }  /* nothing may widen the page on phones */
   [hidden] { display:none !important; }
-  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 "IBM Plex Sans Arabic","Readex Pro",system-ui,"Segoe UI",Tahoma,sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 "IBM Plex Sans Arabic",Rubik,system-ui,"Segoe UI",Tahoma,sans-serif; }
   button, input, textarea { font:inherit; color:inherit; }
   button { cursor:pointer; }
   button:disabled { opacity:.55; cursor:not-allowed; }
-  :focus-visible { outline:2px solid #14B8A6; outline-offset:2px; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .panel, .rec, .wrap, .range { box-shadow:var(--shadow-sm); }
+  .btn, .act, .rec button, .reasons button, .promo button { transition:border-color .2s, background .2s, color .2s; }
+  .btn:hover, .act:hover { background:var(--card2); }
+  .btn.primary:hover { background:var(--ink); border-color:var(--ink); }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition:none !important; animation-duration:.01ms !important; } }
   .noon-box { margin:12px 0; padding:10px; border:1px dashed var(--border2); border-radius:14px; background:var(--card); }
   .noon-h { font-weight:700; margin-bottom:6px; } .noon-h small { display:block; font-weight:400; font-size:12px; color:var(--muted); }
   .noon-link { display:flex; align-items:center; gap:10px; padding:8px; border-radius:10px; color:inherit; text-decoration:none; }
@@ -70,13 +79,13 @@
   a { color:var(--ink); }
   svg { flex-shrink:0; }
   .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-  .display { font-family:"Readex Pro","IBM Plex Sans Arabic",sans-serif; }
+  .display { font-family:Rubik,"IBM Plex Sans Arabic",sans-serif; }
 
   /* header */
   header { position:sticky; top:0; z-index:10; background:var(--header); border-bottom:1px solid var(--border); backdrop-filter:blur(10px); }
   .bar { max-width:1240px; margin:0 auto; padding:12px 24px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .brand { display:flex; align-items:center; gap:10px; text-decoration:none; color:var(--text); }
-  .brand .name { font:700 21px/1.1 "Readex Pro",sans-serif; letter-spacing:-.01em; }
+  .brand .name { font:700 21px/1.1 Rubik,sans-serif; letter-spacing:-.01em; }
   .brand .name b { color:var(--accent); font-weight:700; }
   .brand .tag { display:block; font-size:12px; color:var(--muted); }
   .tools { display:flex; align-items:center; gap:8px; }
@@ -97,7 +106,7 @@
   .opt { min-height:48px; padding:0 12px; border-radius:10px; border:0; background:transparent; display:flex; align-items:center;
          justify-content:space-between; gap:8px; text-align:start; }
   .opt:hover:not(:disabled), .opt[aria-checked="true"] { background:var(--soft); }
-  .opt .code { font:600 12px "Readex Pro",sans-serif; padding:2px 6px; border-radius:6px; background:var(--card2); color:var(--muted); margin-inline-end:8px; }
+  .opt .code { font:600 12px Rubik,sans-serif; padding:2px 6px; border-radius:6px; background:var(--card2); color:var(--muted); margin-inline-end:8px; }
   .opt small { color:var(--muted); font-size:12px; }
 
   /* layout */
@@ -236,7 +245,7 @@
   .info { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
   .item .t { font-size:15px; font-weight:500; line-height:1.45; overflow-wrap:anywhere; }
   .item:hover .t { color:var(--ink); text-decoration:underline; }
-  .item .p { font:700 20px "Readex Pro","IBM Plex Sans Arabic",sans-serif; color:var(--ink); margin-top:2px; }
+  .item .p { font:700 20px Rubik,"IBM Plex Sans Arabic",sans-serif; color:var(--ink); margin-top:2px; }
   .item .save { display:inline-block; width:fit-content; font-size:13px; font-weight:600; color:var(--deal); background:var(--deal-soft); padding:1px 8px; border-radius:6px; }
   .item .old { text-decoration:line-through; color:var(--muted); font:400 13px "IBM Plex Sans Arabic",sans-serif; margin-inline-start:8px; }
   .coupon { font-size:13px; color:var(--deal); }

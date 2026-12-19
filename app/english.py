@@ -136,6 +136,8 @@ FRAME = [
     ('<a href="/about">عن Catchna</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>',
      '<a href="/en">About Catchna</a><a href="/contact">Contact us</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a>'),
     ('<header><a href="/">', '<header><a href="/en">'),
+    ('aria-label="الوضع الليلي"', 'aria-label="Dark mode"'),
+    ('<nav class="tabs" aria-label="أقسام الموقع">', '<nav class="tabs" aria-label="Site sections">'),
 ]
 
 # the deals page's script (in every page's frame): filters, counts, the price-history sheet
