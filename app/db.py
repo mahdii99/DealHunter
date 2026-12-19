@@ -1599,5 +1599,8 @@ def brand_facets(since: float) -> dict:
         for x in s.strip("|").split("|"):
             if x:
                 sizes[x] = sizes.get(x, 0) + 1
-    return {"shops": shops, "kinds": kinds, "sizes": sizes}
+    # one picture per shop for its round avatar on the page (any of its products; MAX works in SQLite and Postgres)
+    faces = dict(_db.run("SELECT domain, MAX(image) FROM brand_products WHERE seen_at > ? AND kind <> '' AND image <> '' "
+                         "GROUP BY domain", (since,)))
+    return {"shops": shops, "kinds": kinds, "sizes": sizes, "faces": faces}
 

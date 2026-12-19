@@ -460,3 +460,13 @@ def test_a_shop_that_sorts_its_products_in_gender_collections_gives_them_that_ge
     assert genders == {"The heritage jacket": "men", "Women Wool Jacket": "women", "Crochet Cardigan": "women",
                        "Basic Hoodie": ""}
     assert not any(p.startswith("/collections/sweater/") for p in seen)  # no gender in its name: not read
+
+
+def test_every_brand_avatar_has_a_picture_even_when_its_products_are_further_down():
+    # live 2026-12-19: the biggest brands showed only their initial, their products weren't on the first page
+    rows = [{"domain": "a.com", "image": "https://a.com/1.jpg"}]
+    shops = {"a.com": {"name": "A"}, "b.com": {"name": "B"}, "c.com": {"name": "C"}}
+    facets = {"shops": {"a.com": 1, "b.com": 9, "c.com": 2}, "faces": {"b.com": "https://b.com/x.jpg", "a.com": "https://a.com/z.jpg"}}
+    faces = main._brand_faces(rows, shops, facets)
+    assert [f["v"] for f in faces] == ["b.com", "c.com", "a.com"]  # most products first
+    assert faces[0]["image"] == "https://b.com/x.jpg" and faces[2]["image"] == "https://a.com/1.jpg" and faces[1]["image"] == ""
