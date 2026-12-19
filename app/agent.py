@@ -659,7 +659,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     if plan.get("action") in ("search", "recommend"):
         need_queries(plan)
         if not current:  # (a follow-up's words are in the request with the old ones: the planner merges them)
-            own_words_query(plan, last)
+            own_words_query(plan, _shopper_words(messages))
     reply = plan.get("reply") if isinstance(plan.get("reply"), str) else ""
     reply = reply.strip() or str(plan.get("question") or plan.get("answer") or "").strip()  # older field names
     if plan.get("action") != "answer":  # (an answer naming unchecked prices becomes a search, in main)
@@ -830,6 +830,23 @@ def own_words_query(plan: dict, said: str) -> None:
         if own and _fold(own) not in {_fold(q) for q in queries}:
             plan["web_queries"] = [own] + queries[:MAX_WEB_QUERIES - 1]
             log.info("agent: the shopper's own words %r searched too (no web query had %s)", own, missing)
+
+
+def _its_page(n: int) -> str:
+    """"صفحته" for one offer, "صفحاتهم" for more ("شلت 7 عروض لما فتحت صفحته" read wrong)."""
+    return "صفحته" if n == 1 else "صفحاتهم"
+
+
+def _found_sold_out(n: int) -> str:
+    return "لقيته خلصان لما فتحت صفحته" if n == 1 else "لقيتهم خلصانين لما فتحت صفحاتهم"
+
+
+def _shopper_words(messages: list[dict]) -> str:
+    """What the shopper wrote in this chat so far, oldest first: an answer to a question ("عايزها 12 فرد" after
+    "غسالة اطباق بوش") is only part of the request, and searched alone it found limousine and car rental sites (live
+    2026-12-19). own_words_query then searches it only when the whole is still a short product name."""
+    said = [str(m.get("text") or "").strip() for m in messages if m.get("role") == "user"]
+    return " ".join(t for t in said[-3:] if t)
 
 
 def _content_words(text: str) -> list[str]:
@@ -4790,8 +4807,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         if widened := len(picks) - len(first_picks):
             summary += f" (دورت كمان في متاجر تانية ولقيت {count_ar(widened, 'عرض')} زيادة.)"
         if gone:
-            summary += (f" (شلت {count_ar(gone, 'عرض')} لما فتحت صفحته: خلصان أو {options} مش متاح فيه.)" if options
-                        else f" (شلت {count_ar(gone, 'عرض')} لقيته خلصان لما فتحت صفحته.)")
+            summary += (f" (شلت {count_ar(gone, 'عرض')} لما فتحت {_its_page(gone)}: خلصان أو {options} مش متاح فيه.)"
+                        if options else f" (شلت {count_ar(gone, 'عرض')} {_found_sold_out(gone)}.)")
         if options and any(p.option_ok is None for p in picks):
             summary += f" اللي مكتوب عليه \"اتأكد من {options}\" صفحته مبتقولش إذا كان متاح ولا لا."
     elif shown_first:
@@ -5365,7 +5382,7 @@ async def more_stores(ctx: dict) -> dict:
     if alts:
         summary += f" و{count_ar(alts, 'بديل')} قريب (موديل تاني) متعلم عليه إنه بديل."
     if gone:
-        summary += f" (شلت {count_ar(gone, 'عرض')} لقيته خلصان لما فتحت صفحته.)"
+        summary += f" (شلت {count_ar(gone, 'عرض')} {_found_sold_out(gone)}.)"
     return {"results": [p.to_dict() for p in picks], "count": len(picks), "summary": summary,
             "candidates_checked": judged, "sold_out_dropped": gone, "unchecked": unchecked, "timings": dict(TIMES),
             "llm_usage": {"calls": used["calls"], "tokens": used["tokens"], "by_step": dict(used["by_step"])}}

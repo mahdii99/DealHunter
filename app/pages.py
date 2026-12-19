@@ -7,7 +7,7 @@ Prices follow the same rule as everywhere on the site: an offer is listed with a
 was opened and showed that price (agent.checked_only), and the page says when that was. The pages are made after each
 price list run and every two hours in between (POST /api/cron/pages from .github/workflows/scrape-prices.yml and
 price-pages.yml), and a page opened by a shopper whose check is over RECHECK_MINUTES old is checked again first
-(refresh). An offer whose check is older than SHOW_HOURS is no longer shown; a page left with no checked offer stays
+(refresh; a crawler gets the page at once and the check runs behind it). An offer whose check is older than SHOW_HOURS is no longer shown; a page left with no checked offer stays
 reachable (its address doesn't break) but tells search engines not to list it until a new check, and it's left out of
 the sitemap.
 
@@ -277,15 +277,35 @@ _rechecking: set[str] = set()
 _recheck_sem = asyncio.Semaphore(2)  # a few at a time (search engines open many pages): the others show the last check
 
 
-async def refresh(page: dict) -> dict:
+_background: set[asyncio.Task] = set()  # (kept so a running check isn't dropped by the garbage collector)
+
+
+async def refresh(page: dict, wait: bool = True) -> dict:
     """A page a shopper (or a search engine) opened: when its last check is over RECHECK_MINUTES old, its offers are
     opened on their store pages again (no LLM call) and the page shows what they say now: the new price, sold-out
-    offers gone. When that can't be done now, the last check is shown (while within SHOW_HOURS)."""
+    offers gone. When that can't be done now, the last check is shown (while within SHOW_HOURS).
+    wait=False (a search engine's crawler, which buys nothing): while the last check can still be shown the page is
+    sent at once and the check runs behind it. Waiting up to RECHECK_SECONDS for store pages made product pages take
+    12-20 s under load (live 2026-12-19), and search engines rank slow pages lower. Shoppers still wait: they're only
+    shown the price the store page says now."""
     now = time.time()
     offers = page.get("offers") or []
     last = max((o.get("checked_at") or 0 for o in offers), default=0)
     if not offers or now - last < RECHECK_MINUTES * 60 or page["slug"] in _rechecking or _recheck_sem.locked():
         return page
+    if not wait and fresh_offers(page, now):
+        task = asyncio.create_task(_recheck(page))
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+        return page
+    return await _recheck(page)
+
+
+async def _recheck(page: dict) -> dict:
+    """refresh's check: the page's offers opened on their store pages again, the confirmed ones saved."""
+    if page["slug"] in _rechecking:
+        return page
+    offers = page.get("offers") or []
     _rechecking.add(page["slug"])
     try:
         async with _recheck_sem:
