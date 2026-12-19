@@ -5032,6 +5032,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif not picks and not re.sub(r"\([^)]*\)", "", summary or "").strip():  # (only "removed N sold out" said)
         # never an empty answer with no word on why (live 2026-12-10: sneakers size 46, "reviewed 50" and nothing else)
         summary = (NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "") + " " + (summary or "")).strip()
+    if shelf_all:  # "ضفتلك 5 من صفحات الأسعار" over the price pages' offers still shown (live 2026-12-19: 5 said, 1
+        # shown, the others ruled out since)
+        summary = _shelf_note_count(summary, sum(p.url in {q.url for q in shelf_all} for p in picks), minp, maxp)
     if not picks:  # lines about cards that went since (narrower-kind alternatives, live 2026-12-19: "دي أقرب بدائل ليه،
         # أرخصها 2,310" over an empty answer) never stay
         summary = _without_card_lines(summary)
@@ -5297,6 +5300,14 @@ def _over_budget_shelf(plan: dict, raw: str, maxp: float) -> list[Product]:
     for p in over[:OVER_SHOWN]:
         p.alternative, p.best_deal, p.above_budget = True, False, maxp
     return over[:OVER_SHOWN]
+
+
+_SHELF_NOTE = re.compile(r"\s*ضفتلك \d+ من صفحات الأسعار.*?إمتى\)\.", re.S)
+
+
+def _shelf_note_count(summary: str, left: int, minp, maxp) -> str:
+    """The summary's price-pages line with the number of those offers still shown (none: the line goes)."""
+    return _SHELF_NOTE.sub(lambda _: f" {_shelf_note(left, minp, maxp)}" if left else "", summary or "", count=1).strip()
 
 
 def _shelf_note(n: int, minp, maxp) -> str:

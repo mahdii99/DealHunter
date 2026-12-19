@@ -79,3 +79,10 @@ def test_manual_washer_ruled_out_by_automatic():
              _p("Fresh Washing Machine - 7 Kg - White", 6075, "Jumia")]
     shown = agent._label_other_models(picks, "غسالة فوق أوتوماتيك 7 كيلو")
     assert [p.price for p in shown] == [6075]
+
+
+def test_shelf_note_counts_the_offers_still_shown():
+    text = "أرخص سعر: 6,049 في Amazon.eg. " + agent._shelf_note(5, None, 8998) + " خلاصة."
+    assert "ضفتلك 1 من" in agent._shelf_note_count(text, 1, None, 8998)
+    out = agent._shelf_note_count(text, 0, None, 8998)
+    assert "ضفتلك" not in out and out.endswith("خلاصة.")
