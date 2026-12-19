@@ -39,7 +39,7 @@ def test_every_static_page_names_its_own_address_for_search_engines():
     home = c.get("/").text
     data = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', home, re.S).group(1))
     site = next(x for x in data["@graph"] if x["@type"] == "WebSite")
-    assert site["name"] == "Catchna" and "كاتشنا" in site["alternateName"] and site["url"] == "https://example.test/"
+    assert site["name"] == "Catchna" and {"كاتشنا", "كاتش نا", "كتشنا"} <= set(site["alternateName"]) and site["url"] == "https://example.test/"
     assert '<link rel="canonical" href="https://example.test/">' in home
     org = next(x for x in data["@graph"] if x["@type"] == "Organization")
     assert "https://www.instagram.com/catch.na/" in org["sameAs"] and len(org["sameAs"]) == 3
