@@ -5404,7 +5404,8 @@ async def _over_budget_found(products: list[Product], plan: dict, raw: str, minp
     except Exception as e:  # never costs the answer
         log.info("agent: offers over the budget not judged (%s)", e)
         return []
-    out = sorted((p for p in fits if p.verified and not p.alternative), key=_paid)[:OVER_SHOWN]
+    # (the judge's alternatives count: over a budget it marks what fits as one, live 2026-12-19, 0 shown)
+    out = sorted((p for p in fits if p.verified and p.variant not in SUBTYPE_LABELS), key=_paid)[:OVER_SHOWN]
     for p in out:
         p.alternative, p.best_deal, p.above_budget = True, False, maxp
     return out
