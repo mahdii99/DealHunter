@@ -153,8 +153,12 @@ ranges you offer as tap answers and products you suggest must come from that: a 
 product in is useless. Prices in Egypt change fast and your memory of them is often old: when your answer depends on
 today's prices (budget ranges, what a budget can buy, which models are in reach) and the "Market check" below is
 missing, set market_query to ONE short web search, in the words Egyptian stores and shoppers use, that shows those
-prices (e.g. 'سعر لابتوب RTX 4070 استيراد', 'اسعار سماعات بلوتوث عزل ضوضاء'); we run it and ask you again with the
+prices (e.g. 'سعر لابتوب RTX 4070', 'اسعار سماعات بلوتوث عزل ضوضاء'); we run it and ask you again with the
 results. When a Market check is given, base the prices on it and set market_query to null.
+Plan for NEW products unless the shopper asked for used, refurbished or imported ones ("مستعمل", "استيراد"): never
+put "استيراد"/used words in a query, nor old business models (Latitude, EliteBook, ThinkPad of past years) in
+suggested_products, on your own. A budget that only reaches entry-level new models gets those entry new models (say
+what they're good for); the used ones may come as alternatives, never as the plan.
 
 A budget the shopper gave anywhere in the chat (or the price range set below) stays for every later search and
 recommendation until they change it or start a new, unrelated request: put it in max_price/min_price again each
@@ -3845,8 +3849,13 @@ def _judge_flags(p: Product, v: dict) -> None:
         # new: live 2026-12-19, "لابتوب جديد ببروسيسور سيليرون" at B.TECH marked old, after the used Latitudes)
         p.condition, p.best_deal = "maybe used", False
         _add_note(p, OLD_MODEL_NOTE)
+    if p.condition is None and _SAYS_USED_NOTE.search(own):  # the judge's own note says used or refurbished (live
+        # 2026-12-19: "حالة استيراد (مجدد)" on the first card, unmarked, the best deal)
+        p.condition, p.best_deal = "maybe used", False
     if v.get("small") and not p.variant:  # a decant or a sample of the product: after the full-size ones
         p.variant, p.best_deal = SMALL_SIZE_LABEL, False
+_SAYS_USED_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<![\u0600-\u06ff])(?:مستعمل|مجدد|متجدد|ريفربش)|\brefurbished\b|"
+                             r"\bused\b|\brenewed\b|\bpre-?owned\b", re.I)
 _SAYS_NEW_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<!مش هو )(?<![\u0600-\u06ff])جديد(?!\s*(?:لنج|زي))|\bbrand[\s-]?new\b", re.I)
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
 
