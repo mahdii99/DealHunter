@@ -26,9 +26,12 @@ def _db_in_tmp(tmp_path, monkeypatch):
     db.close()
 
 
+BROWSER = {"user-agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36"}
+
+
 def _admin(monkeypatch) -> TestClient:
     monkeypatch.setenv("ADMIN_PASSWORD", "right-one")
-    c = TestClient(main.app)
+    c = TestClient(main.app, headers=BROWSER)
     assert c.post("/api/admin/login", json={"password": "right-one"}).status_code == 200
     return c
 
@@ -74,7 +77,7 @@ def test_visits_chat_messages_and_store_clicks_are_counted(monkeypatch):
         return {"action": "ask", "question": "الهدية لمين؟", "options": ["لراجل", "لست"]}
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "ask_json", fake_ask)
-    shopper = TestClient(main.app)
+    shopper = TestClient(main.app, headers=BROWSER)
     assert shopper.post("/api/event", json={"kind": "visit", "source": "https://www.facebook.com/some/post?x=1",
                                             "mobile": True}).status_code == 200
     assert shopper.post("/api/event", json={"kind": "visit", "source": ""}).status_code == 200
@@ -96,7 +99,11 @@ def test_visits_chat_messages_and_store_clicks_are_counted(monkeypatch):
     s = c.get("/api/admin/stats?days=7&tz=120").json()
     totals = {t["kind"]: t for t in s["totals"]}
     assert totals["visit"]["n"] == 2 and totals["visit"]["people"] == 1
-    assert totals["turn"]["n"] == 3 and totals["click"]["n"] == 1
+    # "other" and "other2" chatted without ever opening a page (a script): not people, unless asked for
+    assert totals["turn"]["n"] == 1 and totals["click"]["n"] == 1
+    assert {t["kind"]: t["n"] for t in s["everything"]}["turn"] == 3
+    s = c.get("/api/admin/stats?days=7&tz=120&auto=1").json()
+    assert {t["kind"]: t["n"] for t in s["totals"]}["turn"] == 3
     assert totals["save"]["n"] == 1 and totals["share"]["n"] == 1
     assert {a["action"]: a["n"] for a in s["actions"]} == {"search": 2, "ask": 1}
     assert s["searches"][0]["request"] == "شاحن ابل اصلي" and s["searches"][0]["n"] == 2
@@ -161,7 +168,7 @@ def test_alert_email_link_carries_the_code(monkeypatch):
 def test_admin_marks_stores_with_a_code(monkeypatch):
     monkeypatch.setenv("AFFILIATE_TAGS", "amazon.eg: tag=ef-21")
     monkeypatch.setattr(main.admin, "is_admin", lambda c: True)
-    monkeypatch.setattr(main.db, "usage_stats", lambda days, tz: {"stores": [{"store": "amazon.eg", "n": 3, "people": 2},
+    monkeypatch.setattr(main.db, "usage_stats", lambda days, tz, **kw: {"stores": [{"store": "amazon.eg", "n": 3, "people": 2},
                                                                               {"store": "btech.com", "n": 1, "people": 1}]})
     stores = TestClient(main.app).get("/api/admin/stats").json()["stores"]
     assert [s["affiliate"] for s in stores] == [True, False]
@@ -181,7 +188,7 @@ def test_streamed_chat_messages_are_counted(monkeypatch):
         return {"action": "ask", "question": "الكوتشي لمين؟", "options": ["لراجل", "لست"]}
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "ask_json", fake_ask)
-    with TestClient(main.app) as c:
+    with TestClient(main.app, headers=BROWSER) as c:
         r = c.post("/api/chat/stream", json={"messages": [{"role": "user", "text": "عايز كوتشي"}]})
         assert r.status_code == 200 and '"done"' in r.text
         for _ in range(50):
@@ -250,7 +257,7 @@ def test_admin_shows_when_each_scheduled_job_last_ran_and_which_are_late(monkeyp
     assert not jobs["prices"]["late"] and abs(jobs["prices"]["last"] - now) < 60
     assert jobs["deals"]["late"] and jobs["deals"]["last"] == now - 20 * 3600 and jobs["pages"]["late"]
     c = _admin(monkeypatch)
-    assert {j["job"] for j in c.get("/api/admin/stats").json()["jobs"]} == {"prices", "deals", "pages"}
+    assert {j["job"] for j in c.get("/api/admin/health").json()["jobs"]} == {"prices", "deals", "pages"}
 
 
 def test_the_server_clock_runs_the_overdue_job_first_and_leaves_running_ones(monkeypatch):

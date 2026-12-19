@@ -199,7 +199,7 @@ def test_an_old_check_is_not_shown_and_an_opened_page_is_checked_again(monkeypat
             p.price, p.old_price, p.verified = 25999, None, True  # the page says another price now
         return picks, [], 0
     monkeypatch.setattr(agent, "checked_only", checked)
-    html = TestClient(main.app).get("/p/samsung-galaxy-a56-256gb").text
+    html = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"}).get("/p/samsung-galaxy-a56-256gb").text  # a person: waits for the check
     assert "25,999 ج.م" in html and "24,399" not in html
     assert seen == {"quick": True, "take_moved": True, "use_llm": False}
     assert pages.fresh_offers(pages.get("samsung-galaxy-a56-256gb"))[0]["price"] == 25999

@@ -136,7 +136,7 @@ def test_searches_left_today_is_the_lower_of_models_and_web_search():
 
 def _admin(monkeypatch) -> TestClient:
     monkeypatch.setenv("ADMIN_PASSWORD", "right-one")
-    c = TestClient(main.app)
+    c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/131"})
     assert c.post("/api/admin/login", json={"password": "right-one"}).status_code == 200
     return c
 
@@ -145,17 +145,104 @@ def test_people_clicks_by_source_and_bots_on_the_admin_page(monkeypatch):
     db.add_event("visit", "a", detail="", action="mobile")
     db.add_event("turn", "a", detail="A17", request="A17", action="search", results=5)
     db.add_event("turn", "b", detail="A17", request="A17", action="search", results=5)  # chatted, no page beacon
-    for client, req in (("a", "A17"), ("a", "A17"), ("b", "deals"), ("c", "p")):
+    for client, req in (("a", "A17"), ("a", "A17"), ("b", "deals"), ("c", "p"), ("vfeed1234feed1234", "deals")):
         db.add_event("click", client, detail="https://www.jumia.com.eg/x.html", store="jumia", request=req)
     bot = TestClient(main.app, headers={"user-agent": "python-requests/2.32"})
     assert bot.post("/api/event", json={"kind": "visit", "source": ""}).status_code == 200
-    s = _admin(monkeypatch).get("/api/admin/stats?days=7").json()
-    assert s["people"] == 3 and s["chat_without_visit"] == 1
-    assert {r["source"]: r["n"] for r in s["click_sources"]} == {"chat": 2, "deals": 1, "p": 1}
+    c = _admin(monkeypatch)
+    s = c.get("/api/admin/stats?days=7").json()
+    # people = a browser that ran the page: "a" (its visit) and the visitor number; "b" and "c" never opened a page
+    assert s["people"] == 2 and s["chat_without_visit"] == 1
+    assert {r["source"]: r["n"] for r in s["click_sources"]} == {"chat": 2, "deals": 1}
     assert {t["kind"]: t["n"] for t in s["totals"]}["visit"] == 1  # the script's visit isn't counted
-    assert s["affiliate_on"] is False and s["first_at"] and "capacity" in s
-    assert main.is_bot(type("R", (), {"headers": {"user-agent": "Mozilla/5.0 HeadlessChrome/131"}})())
-    assert not main.is_bot(type("R", (), {"headers": {"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"}})())
+    assert {t["kind"]: t["n"] for t in s["everything"]}["click"] == 5
+    assert s["affiliate_on"] is False and s["first_at"]
+    assert "capacity" in c.get("/api/admin/health").json()
+    for ua in ("Mozilla/5.0 HeadlessChrome/131", "dealhunter-live-check", "dealhunter-prewarm", "", "testclient",
+               "Go-http-client/2.0"):
+        assert main.is_bot(type("R", (), {"headers": {"user-agent": ua}})()), ua
+    for ua in ("Mozilla/5.0 (Linux; Android 14) Chrome/131", "Catchna-App/1.0"):
+        assert not main.is_bot(type("R", (), {"headers": {"user-agent": ua}})()), ua
+
+
+BROWSER = {"user-agent": "Mozilla/5.0 (Linux; Android 14; SM-A556E) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36"}
+
+
+def test_a_visitor_number_keeps_one_person_one_visitor_and_their_path_is_shown(monkeypatch):
+    """mahdy 2026-12-19: the visitor count must be right, and he wants to see where each visitor came from and what
+    they did. A phone's IP changes often: the page's visitor number keeps it one visitor."""
+    phone = TestClient(main.app, headers={**BROWSER, "x-forwarded-for": "41.33.1.1"})
+    phone.cookies.set(main.VISITOR_COOKIE, "ab12ab12ab12ab12")
+    assert phone.post("/api/event", json={"kind": "visit", "source": "https://m.facebook.com/x", "mobile": True,
+                                          "page": "/deals?x=1", "tz": "Africa/Cairo"}).status_code == 200
+    phone.headers["x-forwarded-for"] = "41.33.9.9"  # a new IP, the same phone
+    assert phone.post("/api/event", json={"kind": "visit", "inner": True, "page": "/p/iphone-15", "mobile": True,
+                                          "tz": "Africa/Cairo"}).status_code == 200
+    db.add_event("turn", "vab12ab12ab12ab12", detail="ايفون 15", request="ايفون 15", action="search", results=4)
+    c = _admin(monkeypatch)
+    s = c.get("/api/admin/stats?days=1").json()
+    assert s["people"] == 1 and s["bucket"] == 3600  # a day: by the hour
+    assert s["sources"] == [{"source": "m.facebook.com", "n": 1, "people": 1}]  # the move inside the site isn't a source
+    assert {p["page"] for p in s["pages"]} == {"/deals", "/p/iphone-15"}
+    assert s["browsers"] == [{"browser": "Chrome · Android", "people": 1}] and s["zones"][0]["tz"] == "Africa/Cairo"
+    v = c.get("/api/admin/visitors?days=1").json()["visitors"]
+    assert len(v) == 1 and v[0]["client"] == "vab12ab12ab12ab12" and v[0]["source"] == "m.facebook.com"
+    assert (v[0]["landing"], v[0]["pages"], v[0]["searches"], v[0]["visits"]) == ("/deals", 2, 1, 1)
+    assert v[0]["asked"] == ["ايفون 15"] and v[0]["device"] == "mobile"
+    path = c.get("/api/admin/visitor", params={"client": "vab12ab12ab12ab12"}).json()["events"]
+    assert [e["kind"] for e in path] == ["visit", "visit", "turn"]
+    assert c.get("/api/admin/visitors").status_code == 200
+    assert TestClient(main.app).get("/api/admin/visitors").status_code == 401
+
+
+def test_the_owner_and_our_checkers_are_not_counted_and_a_visitor_can_be_hidden(monkeypatch):
+    """Not mahdy's laptop, not Claude's checks, not the outside reviewer: signing in to /admin marks the device (its
+    old visits leave the numbers too), ?notrack=1 sets the same cookie, any visitor can be hidden by hand."""
+    laptop = TestClient(main.app, headers=BROWSER)
+    laptop.cookies.set(main.VISITOR_COOKIE, "1111222233334444")
+    laptop.post("/api/event", json={"kind": "visit", "page": "/"})  # before signing in: counted...
+    friend = TestClient(main.app, headers=BROWSER)
+    friend.cookies.set(main.VISITOR_COOKIE, "5555666677778888")
+    friend.post("/api/event", json={"kind": "visit", "page": "/"})
+    checker = TestClient(main.app, headers=BROWSER)
+    checker.cookies.set(main.NOT_COUNTED_COOKIE, "1")
+    checker.post("/api/event", json={"kind": "visit", "page": "/"})  # a checker's browser: never saved
+    monkeypatch.setenv("ADMIN_PASSWORD", "right-one")
+    assert laptop.post("/api/admin/login", json={"password": "right-one"}).status_code == 200
+    assert laptop.cookies.get(main.NOT_COUNTED_COOKIE) == "1"
+    s = laptop.get("/api/admin/stats?days=1").json()
+    assert s["people"] == 1 and s["this_device_hidden"]  # ...until the owner signed in on it: only the friend is left
+    assert [h["client"] for h in s["hidden"]] == ["v1111222233334444"]
+    laptop.post("/api/admin/logout")
+    laptop.post("/api/event", json={"kind": "visit", "page": "/"})  # signed out: still not counted
+    assert db._db.run("SELECT COUNT(*) FROM events WHERE kind = 'visit'")[0][0] == 2
+    assert laptop.post("/api/admin/login", json={"password": "right-one"}).status_code == 200
+    assert laptop.post("/api/admin/hide", json={"client": "v5555666677778888", "label": "صاحبي"}).json()["ok"]
+    assert laptop.get("/api/admin/stats?days=1").json()["people"] == 0
+    assert laptop.get("/api/admin/stats?days=1&auto=1").json()["people"] == 2  # everything, when asked
+    laptop.post("/api/admin/hide", json={"client": "v5555666677778888", "hide": False})
+    assert laptop.get("/api/admin/stats?days=1").json()["people"] == 1
+    assert laptop.post("/api/admin/device", json={"mine": False}).json()["mine"] is False
+    assert laptop.get("/api/admin/stats?days=1").json()["people"] == 2
+
+
+def test_any_period_and_every_page_is_counted(monkeypatch):
+    c = _admin(monkeypatch)
+    now = time.time()
+    db.add_event("visit", "vaaaaaaaaaaaaaaaa", detail="", request="/", action="desktop")
+    db._db.run("UPDATE events SET at = ?", (now - 3 * 86400,))
+    db.add_event("visit", "vbbbbbbbbbbbbbbbb", detail="", request="/", action="desktop")
+    s = c.get("/api/admin/stats", params={"since": now - 4 * 86400, "until": now - 2 * 86400}).json()
+    assert s["people"] == 1 and s["bucket"] == 3600
+    assert c.get("/api/admin/stats", params={"since": now - 10 * 86400}).json()["bucket"] == 86400
+    # the shell pages carry the counting script; the admin page and the API don't
+    shopper = TestClient(main.app, headers=BROWSER)
+    for path in ("/", "/about", "/privacy"):
+        assert "dh_v=" in shopper.get(path).text, path
+    assert "dh_v=" not in shopper.get("/admin").text
+    assert main.browser_of("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Mobile/15E148 "
+                           "Safari/604.1") == "Safari · iPhone"
+    assert main.browser_of("Catchna-App/1.0") == "الأبلكيشن"
 
 
 def test_scheduled_jobs_leave_a_heartbeat_shown_next_to_the_data(monkeypatch):

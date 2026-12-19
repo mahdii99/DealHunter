@@ -143,6 +143,21 @@ def client_id(request: Request) -> str:
     return hashlib.sha256((os.getenv("CLIENT_SALT", "dealhunter") + ip).encode()).hexdigest()[:16]
 
 
+# the visitor number the site's own script keeps in a cookie (static/track.js): one person stays one visitor when
+# their phone's IP changes (mobile networks change it often) and two people behind one IP stay two. Only a browser
+# that ran the page has it, so a script calling the API is never a visitor (db.real_clients).
+VISITOR_COOKIE = "dh_v"
+NOT_COUNTED_COOKIE = "dh_nt"  # this browser isn't counted: the owner's devices (/admin sign-in) and our own checkers
+_VISITOR_ID = re.compile(r"^[0-9a-f]{16,32}$")
+
+
+def visitor_id(request: Request) -> str:
+    """Who did it, for the /admin numbers: 'v' + the page's visitor number, else the IP hash (client_id). Daily
+    limits keep using client_id: clearing a cookie must not give more searches."""
+    v = request.cookies.get(VISITOR_COOKIE, "")
+    return "v" + v[:24] if _VISITOR_ID.match(v) else client_id(request)
+
+
 def _user_client(user: dict) -> str:
     return "u" + hashlib.sha256((os.getenv("CLIENT_SALT", "dealhunter") + user["id"]).encode()).hexdigest()[:15]
 
@@ -1022,19 +1037,43 @@ def _later(coro) -> None:
 # "visitors" (84) on /admin (live 2026-12-07). Their LLM use is still counted (it uses the same free quotas).
 BOT_AGENT = re.compile(r"(?i)bot\b|bot/|spider|crawl|slurp|curl|wget|python|httpx|aiohttp|requests|go-http|java/|"
                        r"okhttp|node-fetch|axios|undici|postman|insomnia|headless|phantom|playwright|puppeteer|"
-                       r"selenium|lighthouse|pagespeed|preview|scrapy|libwww|^$")
+                       r"selenium|lighthouse|pagespeed|preview|scrapy|libwww|live-check|prewarm|^$")
+# every real browser names itself "Mozilla/5.0 ..." and our app "Catchna-App/...": anything else is a tool (our own
+# live check "dealhunter-live-check" was counted as a visitor on every run, live 2026-12-19)
+PERSON_AGENT = re.compile(r"^(Mozilla/|Catchna-App/)")
 
 
 def is_bot(request: Request) -> bool:
-    return bool(BOT_AGENT.search(request.headers.get("user-agent", "").strip()))
+    ua = request.headers.get("user-agent", "").strip()
+    return not PERSON_AGENT.match(ua) or bool(BOT_AGENT.search(ua))
+
+
+def not_counted(request: Request) -> bool:
+    """The owner (signed in to /admin, or a device they marked), our own checkers (?notrack=1) and bots."""
+    return (DEMO or admin.is_admin(request.cookies.get(admin.COOKIE))
+            or request.cookies.get(NOT_COUNTED_COOKIE) == "1" or is_bot(request))
+
+
+def browser_of(ua: str) -> str:
+    """'Chrome · Android', 'Safari · iPhone', 'الأبلكيشن': enough to tell visitors apart, nothing more."""
+    if ua.startswith("Catchna-App/"):
+        return "الأبلكيشن"
+    system = next((name for key, name in (("Android", "Android"), ("iPhone", "iPhone"), ("iPad", "iPad"),
+                                          ("Windows", "Windows"), ("Macintosh", "Mac"), ("CrOS", "ChromeOS"),
+                                          ("Linux", "Linux")) if key in ua), "")
+    browser = next((name for key, name in (("FBAN", "Facebook"), ("FBAV", "Facebook"), ("Instagram", "Instagram"),
+                                           ("SamsungBrowser", "Samsung"), ("Edg", "Edge"), ("OPR/", "Opera"),
+                                           ("Firefox/", "Firefox"), ("FxiOS", "Firefox"), ("CriOS", "Chrome"),
+                                           ("Chrome/", "Chrome"), ("Safari/", "Safari")) if key in ua), "")
+    return " · ".join(x for x in (browser, system) if x)[:60]
 
 
 async def _track(http: Request, kind: str, **fields) -> None:
     """One usage event (db.events). The owner's own visits (signed in to /admin) and bots aren't counted."""
-    if DEMO or admin.is_admin(http.cookies.get(admin.COOKIE)) or is_bot(http):
+    if not_counted(http):
         return
     member = bool(accounts.read_session(http.cookies.get(accounts.COOKIE)))
-    await _db(db.add_event, kind, client_id(http), member, **fields)
+    await _db(db.add_event, kind, visitor_id(http), member, **fields)
 
 
 def _personalize(d: dict, user: dict) -> None:
@@ -1386,6 +1425,9 @@ class Event(BaseModel):
     kind: str = Field(pattern="^(visit|click|save|share)$")  # save / share: a result kept or shared
     source: str = Field("", max_length=4000)     # visit: the site the visitor came from (its host name only)
     mobile: bool = False                         # visit: a phone or a tablet
+    page: str = Field("", max_length=2000)       # visit: the page opened (its path), 'app' for the phone app
+    inner: bool = False                          # visit: came from another page of ours
+    tz: str = Field("", max_length=64)           # visit: the browser's time zone (Africa/Cairo): which country
     url: str = Field("", max_length=8000)        # click: the product page opened
     store: str = Field("", max_length=1000)
     title: str = Field("", max_length=4000)
@@ -1400,8 +1442,11 @@ async def event(e: Event, request: Request):
     if _too_many("event", client_id(request)):
         raise HTTPException(429, "too many events today")
     if e.kind == "visit":
-        source = urlparse(e.source if "//" in e.source else "//" + e.source).hostname or ""
-        await _track(request, "visit", detail=source.removeprefix("www."), action="mobile" if e.mobile else "desktop")
+        source = (urlparse(e.source if "//" in e.source else "//" + e.source).hostname or "").removeprefix("www.")
+        page = "app" if e.page == "app" else urlparse(e.page).path[:300]
+        await _track(request, "visit", detail="self" if e.inner else source, request=page,
+                     action="mobile" if e.mobile else "desktop",
+                     store=browser_of(request.headers.get("user-agent", "")), title=re.sub(r"[^\w/+-]", "", e.tz)[:64])
     else:
         if not e.url.startswith(("https://", "http://")):
             raise HTTPException(422, "not a web address")
@@ -1455,6 +1500,41 @@ async def _job_heartbeat(request: Request, call_next):
     return response
 
 
+# counts each page a person opens (every page of the site, not only the chat page), for /admin: keeps the visitor
+# number (VISITOR_COOKIE: one random number, nothing about the person), the site they came from, the page, phone or
+# computer and the browser's time zone. ?notrack=1 marks a browser as ours (checkers): it's never counted again.
+TRACK_JS = """<script>(function(){try{var d=document,q=new URLSearchParams(location.search),
+y=';path=/;max-age=34560000;samesite=lax'+(location.protocol==='https:'?';secure':'');
+if(q.get('notrack')==='1')d.cookie='dh_nt=1'+y;if(q.get('notrack')==='0')d.cookie='dh_nt=;path=/;max-age=0';
+var m=d.cookie.match(/(?:^|; )dh_v=([0-9a-f]{16,32})/),v=m&&m[1];
+if(!v){var b=new Uint8Array(8);crypto.getRandomValues(b);v='';for(var i=0;i<8;i++)v+=(b[i]+256).toString(16).slice(1);}
+d.cookie='dh_v='+v+y;var s='',inner=false;
+try{var r=new URL(d.referrer);if(r.hostname===location.hostname)inner=true;else s=r.hostname;}catch(e){}
+if(!s&&!inner)s=q.get('utm_source')||q.get('ref')||(q.get('fbclid')?'facebook.com':'')||(q.get('gclid')?'google.com':'');
+var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
+var j=JSON.stringify({kind:'visit',source:s,inner:inner,mobile:matchMedia('(pointer: coarse)').matches,page:location.pathname,tz:tz});
+if(!navigator.sendBeacon||!navigator.sendBeacon('/api/event',new Blob([j],{type:'application/json'})))
+fetch('/api/event',{method:'POST',body:j,headers:{'Content-Type':'application/json'},keepalive:true}).catch(function(){});
+}catch(e){}})();</script>"""
+_NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
+
+
+@app.middleware("http")
+async def _count_page_views(request: Request, call_next):
+    """Adds TRACK_JS to every HTML page the site serves (the shell pages, /deals, /p, /prices, /brands, /coupons,
+    /about...), so /admin sees each page a person opens and where they came from, not only the chat page."""
+    response = await call_next(request)
+    if (request.method != "GET" or response.status_code != 200 or request.url.path.startswith(_NO_TRACK_PATHS)
+            or not response.headers.get("content-type", "").startswith("text/html")):
+        return response
+    body = b"".join([chunk async for chunk in response.body_iterator])
+    at = body.rfind(b"</body>")
+    script = TRACK_JS.encode()
+    body = body[:at] + script + body[at:] if at >= 0 else body + script
+    headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+    return Response(body, status_code=response.status_code, headers=headers, background=response.background)
+
+
 # ---------- the owner's /admin page (app/admin.py): off unless ADMIN_PASSWORD is set ----------
 NO_INDEX = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
 
@@ -1482,54 +1562,162 @@ def admin_login(body: AdminLogin, request: Request, response: Response):
         raise HTTPException(401, "wrong password")
     response.set_cookie(admin.COOKIE, admin.make_cookie(), max_age=admin.ADMIN_DAYS * 86400, httponly=True,
                         samesite="strict", secure=_secure(request))
+    _mark_owner_device(request, response, True)
     return {"ok": True}
+
+
+OWNER_DEVICE_DAYS = 400  # a device the owner signed in to /admin on stays out of the numbers this long (after logout too)
+
+
+def _mark_owner_device(request: Request, response: Response, mine: bool) -> None:
+    """The owner's device isn't counted: from now on (a cookie that outlives the admin sign-in) and back to its first
+    visit (its visitor number goes on the hidden list, so its old visits leave the numbers too)."""
+    vid = visitor_id(request)
+    if mine:
+        response.set_cookie(NOT_COUNTED_COOKIE, "1", max_age=OWNER_DEVICE_DAYS * 86400, samesite="lax",
+                            secure=_secure(request))
+    else:
+        response.delete_cookie(NOT_COUNTED_COOKIE)
+    if not vid.startswith("v"):
+        return
+    try:
+        if mine:
+            db.hide_visitor(vid, "جهازي (" + (browser_of(request.headers.get("user-agent", "")) or "دخلت منه الأدمن") + ")")
+        else:
+            db.unhide_visitor(vid)
+    except Exception:
+        log.exception("admin: owner device not saved")
 
 
 @app.post("/api/admin/logout")
 def admin_logout(response: Response):
-    response.delete_cookie(admin.COOKIE)
+    response.delete_cookie(admin.COOKIE)  # (the device stays out of the numbers: NOT_COUNTED_COOKIE is kept)
     return {"ok": True}
+
+
+def _need_admin(request: Request) -> None:
+    if not admin.is_admin(request.cookies.get(admin.COOKIE)):
+        raise HTTPException(401, "sign in")
+
+
+def _period(days: int, since: float | None, until: float | None) -> tuple[float, float]:
+    now = time.time()
+    until = min(until, now) if until else now
+    since = since if since is not None else now - days * 86400
+    oldest = now - db.EVENTS_DAYS * 86400
+    since = max(oldest, min(since, until - 60))
+    return since, until
 
 
 @app.get("/api/admin/stats")
 async def admin_stats(request: Request, days: int = Query(7, ge=1, le=db.EVENTS_DAYS),
-                      tz: int = Query(0, ge=-840, le=840)):
-    """Visitors, chat messages, searches and store clicks of the last `days` days. tz = the viewer's offset from UTC
-    in minutes (the page sends it), so the days start at the owner's midnight."""
-    if not admin.is_admin(request.cookies.get(admin.COOKIE)):
-        raise HTTPException(401, "sign in")
+                      tz: int = Query(0, ge=-840, le=840), since: float | None = Query(None, ge=0),
+                      until: float | None = Query(None, ge=0), auto: bool = False, egypt: bool = False):
+    """Visitors, chat messages, searches and store clicks of a period (since..until in Unix seconds, or the last
+    `days` days). tz = the viewer's offset from UTC in minutes (the page sends it), so the days start at the owner's
+    midnight. Real visitors only (db.real_clients) unless auto. The free quotas and jobs are /api/admin/health."""
+    _need_admin(request)
+    since, until = _period(days, since, until)
     try:
-        stats = await asyncio.to_thread(db.usage_stats, days, tz)
+        stats = await asyncio.to_thread(db.usage_stats, days, tz, since=since, until=until, auto=auto, egypt=egypt)
     except Exception:
         log.exception("admin stats failed")
         raise HTTPException(503, "database unavailable")
+    for row in stats.get("stores", []):  # which stores can pay us for these clicks (AFFILIATE_TAGS)
+        row["affiliate"] = affiliate.store_has_code(row.get("store") or "")
+    stats["affiliate_on"] = bool(affiliate.rules())  # no code at all: every click earns nothing
+    stats["this_device_hidden"] = request.cookies.get(NOT_COUNTED_COOKIE) == "1"
+    return JSONResponse(stats, headers=NO_INDEX)
+
+
+@app.get("/api/admin/health")
+async def admin_health(request: Request):
+    """The server side of /admin, apart from the visitor numbers (it asks the search services over the network, so
+    it isn't fetched again on every change of period): today's free quotas per model and per web search service,
+    the scheduled jobs, and how many more shopper searches today's quotas can carry."""
+    _need_admin(request)
+    out: dict = {}
     try:  # today's free-quota use per model (llm.DAILY_LIMITS), with each one's free daily limit
-        stats["llm_today"] = await asyncio.to_thread(agent.llm.today_report)
-        stats["llm_background_share"] = agent.llm.BACKGROUND_SHARE
-        stats["llm_limits"] = await asyncio.to_thread(agent.llm.quota_report)
+        out["llm_today"] = await asyncio.to_thread(agent.llm.today_report)
+        out["llm_background_share"] = agent.llm.BACKGROUND_SHARE
+        out["llm_limits"] = await asyncio.to_thread(agent.llm.quota_report)
     except Exception:
         log.exception("admin: LLM use today failed")
     try:  # this month's searches per web search service, as the service says where it can, else our count
         live = await websearch.provider_usage()
-        stats["search_limits"] = await asyncio.to_thread(websearch.quota_report, live)
+        out["search_limits"] = await asyncio.to_thread(websearch.quota_report, live)
     except Exception:
         log.exception("admin: search use failed")
     try:  # when each scheduled job last ran, and which are late
-        stats["jobs"] = await asyncio.to_thread(job_freshness)
-        stats["clock"] = dict(_CLOCK)
+        out["jobs"] = await asyncio.to_thread(job_freshness)
+        out["clock"] = dict(_CLOCK)
     except Exception:
         log.exception("admin: scheduled jobs failed")
-    for row in stats.get("stores", []):  # which stores can pay us for these clicks (AFFILIATE_TAGS)
-        row["affiliate"] = affiliate.store_has_code(row.get("store") or "")
-    stats["affiliate_on"] = bool(affiliate.rules())  # no code at all: every click earns nothing
     try:  # how many more shopper searches today's free quotas can carry (the lowest of the models and web search)
         month0 = calendar.timegm(time.strptime(time.strftime("%Y-%m-01", time.gmtime()), "%Y-%m-%d"))
         web_per = await asyncio.to_thread(_web_per_search, month0)
-        stats["capacity"] = admin.capacity(stats.get("llm_limits") or [], stats.get("search_limits") or [],
-                                           (stats.get("llm") or {}).get("by_action") or [], web_per)
+        by_action = await asyncio.to_thread(db.llm_by_action, time.time() - 7 * 86400)
+        out["capacity"] = admin.capacity(out.get("llm_limits") or [], out.get("search_limits") or [],
+                                         by_action, web_per)
     except Exception:
         log.exception("admin: searches left failed")
-    return JSONResponse(stats, headers=NO_INDEX)
+    return JSONResponse(out, headers=NO_INDEX)
+
+
+@app.get("/api/admin/visitors")
+async def admin_visitors(request: Request, days: int = Query(7, ge=1, le=db.EVENTS_DAYS),
+                         since: float | None = Query(None, ge=0), until: float | None = Query(None, ge=0),
+                         auto: bool = False, egypt: bool = False):
+    """Each visitor of the period: where they came from, on what, what they did (newest first)."""
+    _need_admin(request)
+    since, until = _period(days, since, until)
+    try:
+        got = await asyncio.to_thread(db.visitors, since, until, auto, egypt)
+    except Exception:
+        log.exception("admin visitors failed")
+        raise HTTPException(503, "database unavailable")
+    return JSONResponse(got, headers=NO_INDEX)
+
+
+@app.get("/api/admin/visitor")
+async def admin_visitor(request: Request, client: str = Query(..., min_length=1, max_length=40)):
+    """One visitor's whole path over the kept days: every page, message and store link, oldest first."""
+    _need_admin(request)
+    try:
+        got = await asyncio.to_thread(db.visitor_events, client, time.time() - db.EVENTS_DAYS * 86400)
+    except Exception:
+        log.exception("admin visitor failed")
+        raise HTTPException(503, "database unavailable")
+    return JSONResponse({"client": client, "events": got}, headers=NO_INDEX)
+
+
+class HideVisitor(BaseModel):
+    client: str = Field(min_length=1, max_length=40)
+    label: str = Field("", max_length=80)
+    hide: bool = True
+
+
+@app.post("/api/admin/hide")
+def admin_hide(body: HideVisitor, request: Request):
+    """Takes a visitor out of the numbers (the owner's phone, a friend, an outside checker), or puts them back."""
+    _need_admin(request)
+    if body.hide:
+        db.hide_visitor(body.client, body.label.strip() or "مستبعد")
+    else:
+        db.unhide_visitor(body.client)
+    return {"ok": True}
+
+
+class OwnerDevice(BaseModel):
+    mine: bool = True
+
+
+@app.post("/api/admin/device")
+def admin_device(body: OwnerDevice, request: Request, response: Response):
+    """"الجهاز ده بتاعي": this browser stops being counted (or starts again)."""
+    _need_admin(request)
+    _mark_owner_device(request, response, body.mine)
+    return {"ok": True, "mine": body.mine}
 
 
 @app.get("/api/admin/traffic")
@@ -1793,11 +1981,6 @@ class CouponIn(BaseModel):
     link: str = Field(min_length=10, max_length=1000)
     where: str = Field(min_length=2, max_length=80)           # where the code came from: "ArabClicks", "صفحة نون"
     expires: str = Field("", max_length=10)                   # YYYY-MM-DD, last day it works (Cairo)
-
-
-def _need_admin(request: Request) -> None:
-    if not admin.is_admin(request.cookies.get(admin.COOKIE)):
-        raise HTTPException(401, "sign in")
 
 
 @app.get("/api/admin/coupons")

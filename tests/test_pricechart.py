@@ -93,7 +93,7 @@ def test_a_fake_store_discount_is_not_listed_as_a_deal():
 def test_go_counts_the_click_and_opens_the_store_with_our_code(monkeypatch):
     monkeypatch.setenv("AFFILIATE_TAGS", "j.eg: tag=ours-21")
     _seen("https://j.eg/a", 25000)
-    c = TestClient(main.app)
+    c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"})
     r = c.get("/go", params={"u": "https://j.eg/a", "rank": 2, "q": "galaxy"}, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "https://j.eg/a?tag=ours-21"
     rows = db._db.run("SELECT kind, detail, title, price, request, results FROM events")
@@ -101,7 +101,7 @@ def test_go_counts_the_click_and_opens_the_store_with_our_code(monkeypatch):
 
 
 def test_go_never_sends_anyone_to_an_address_we_never_showed():
-    c = TestClient(main.app)
+    c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"})
     r = c.get("/go", params={"u": "https://evil.example/login"}, follow_redirects=False)
     assert r.status_code == 200 and "evil.example" in r.text and "location" not in r.headers
     assert c.get("/go", params={"u": "javascript:alert(1)"}).status_code == 422

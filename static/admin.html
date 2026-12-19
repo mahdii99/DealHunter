@@ -8,6 +8,7 @@
 <title>لوحة التحكم - Catchna</title>
 <link rel="icon" href="/logo.svg?v=2" type="image/svg+xml">
 <style>
+
   :root { --bg:#F4F7F6; --card:#fff; --card2:#EDF2F1; --text:#13221F; --muted:#56665F; --border:#DCE4E1; --border2:#C3CFCB;
           --accent:#0F766E; --on-accent:#fff; --soft:#DDF1EC; --ink:#0B5F58; --warn:#9A4D00; --warn-soft:#FDF1DC; --bad:#B42318; color-scheme:light; }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0C1312; --card:#141F1D; --card2:#1B2926; --text:#E6EEEC;
@@ -76,6 +77,60 @@
   .cform input { height:40px; border-radius:10px; border:1px solid var(--border2); background:var(--card); color:var(--text); padding:0 10px; font:inherit; font-size:14px; min-width:0; }
   .cform .w2 { grid-column:span 2; } @media (max-width:520px) { .cform .w2 { grid-column:auto; } }
   [hidden] { display:none !important; }
+
+  /* the period bar stays on top while scrolling */
+  .bar-top { position:sticky; top:0; z-index:5; background:var(--bg); padding:8px 0 10px; margin:0 0 6px; border-bottom:1px solid var(--border); }
+  .periods { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .periods button, .chip { height:34px; padding:0 12px; border-radius:999px; border:1px solid var(--border); background:var(--card); color:var(--text);
+                 font:inherit; font-size:13.5px; cursor:pointer; white-space:nowrap; }
+  .periods button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:var(--on-accent); font-weight:600; }
+  .custom { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:8px; font-size:13px; }
+  .custom input { height:34px; border-radius:10px; border:1px solid var(--border2); background:var(--card); color:var(--text); padding:0 8px; font:inherit; font-size:13px; }
+  .opts { display:flex; gap:14px; flex-wrap:wrap; align-items:center; margin-top:8px; font-size:13px; color:var(--muted); }
+  .opts label { display:inline-flex; gap:6px; align-items:center; cursor:pointer; }
+  .opts input { width:16px; height:16px; accent-color:var(--accent); }
+  .loading { height:3px; border-radius:2px; overflow:hidden; margin-top:8px; background:transparent; }
+  .loading.on { background:var(--card2); }
+  .loading.on i { display:block; height:100%; width:30%; background:var(--accent); animation:slide 1s linear infinite; }
+  @keyframes slide { from { margin-inline-start:-30%; } to { margin-inline-start:100%; } }
+  .dim { opacity:.55; transition:opacity .15s; }
+  .counted { font-size:13px; color:var(--muted); margin:4px 0 10px; }
+  .counted b { color:var(--text); }
+  /* every section folds: a row with its title, its main number and an arrow */
+  details.sec { background:var(--card); border:1px solid var(--border); border-radius:16px; margin-top:10px; }
+  details.sec > summary { list-style:none; display:flex; align-items:center; gap:10px; padding:14px 16px; cursor:pointer; user-select:none; border-radius:16px; }
+  details.sec > summary::-webkit-details-marker { display:none; }
+  details.sec > summary:hover { background:var(--card2); }
+  details.sec > summary .t { font-weight:600; font-size:15.5px; }
+  details.sec > summary .h { color:var(--muted); font-size:13px; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  details.sec > summary .arrow { width:28px; height:28px; border-radius:50%; display:grid; place-items:center; background:var(--card2); color:var(--ink);
+                                 transition:transform .2s; flex:none; font-size:14px; }
+  details.sec[open] > summary .arrow { transform:rotate(180deg); }
+  details.sec[open] > summary { border-bottom:1px solid var(--border); border-radius:16px 16px 0 0; }
+  details.sec > .body { padding:14px 16px 16px; }
+  .cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:18px; }
+  .cols h3 { font-size:14px; margin:0 0 6px; }
+  .group-title { font-size:12px; color:var(--muted); margin:22px 4px 0; font-weight:600; letter-spacing:.2px; }
+  .vrow { cursor:pointer; } .vrow:hover td { background:var(--card2); }
+  .vrow.open td { background:var(--soft); }
+  .path td { background:var(--bg); padding:10px 12px; }
+  .path ol { margin:0; padding:0 18px 0 0; } .path li { margin:3px 0; }
+  .vtools { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .vtools input { height:36px; border-radius:10px; border:1px solid var(--border2); background:var(--card); color:var(--text); padding:0 10px; font:inherit; font-size:13.5px; min-width:220px; flex:1; max-width:360px; }
+  .mini { height:28px; padding:0 10px; border-radius:8px; border:1px solid var(--border); background:var(--card); color:var(--text); font:inherit; font-size:12px; cursor:pointer; }
+  .mini:hover { border-color:var(--border2); }
+  .tile.click { cursor:pointer; } .tile.click:hover { border-color:var(--border2); }
+  .err:empty { display:none; }
+  @media (max-width:700px) {
+    .bar-top { position:static; }
+    .periods { flex-wrap:nowrap; overflow-x:auto; padding-bottom:4px; }
+    /* visitors as cards on a phone: one block per visitor */
+    #visitors table, #visitors tbody, #visitors tr, #visitors td { display:block; width:100%; }
+    #visitors thead { display:none; }
+    #visitors tr.vrow { border:1px solid var(--border); border-radius:12px; margin-bottom:8px; padding:6px 4px; }
+    #visitors tr.vrow td { border:0; padding:3px 8px; max-width:none; }
+    #visitors tr.path td { border-radius:10px; margin:-4px 0 10px; }
+  }
 </style>
 </head>
 <body>
@@ -91,56 +146,151 @@
   <div id="dash" hidden>
     <header>
       <h1>لوحة التحكم <span class="muted" id="updated"></span> <span id="affPill"></span></h1>
-      <select id="days" aria-label="المدة">
-        <option value="1">آخر ٢٤ ساعة</option>
-        <option value="7" selected>آخر ٧ أيام</option>
-        <option value="30">آخر ٣٠ يوم</option>
-        <option value="90">آخر ٩٠ يوم</option>
-        <option value="180">آخر ١٨٠ يوم</option>
-      </select>
       <button class="btn" type="button" id="refresh">تحديث</button>
       <a class="btn" href="/" style="display:inline-flex;align-items:center;text-decoration:none">الموقع</a>
       <button class="btn" type="button" id="logout">خروج</button>
     </header>
-    <p class="err" id="err"></p>
-    <p class="muted" id="range" hidden></p>
 
+    <div class="bar-top">
+      <div class="periods" id="periods" role="group" aria-label="المدة">
+        <button type="button" data-p="today">النهارده</button>
+        <button type="button" data-p="yesterday">امبارح</button>
+        <button type="button" data-p="24h">آخر ٢٤ ساعة</button>
+        <button type="button" data-p="7d">آخر ٧ أيام</button>
+        <button type="button" data-p="30d">آخر ٣٠ يوم</button>
+        <button type="button" data-p="90d">آخر ٩٠ يوم</button>
+        <button type="button" data-p="180d">كل اللي متسجل</button>
+        <button type="button" data-p="custom">مدة تانية…</button>
+      </div>
+      <form class="custom" id="custom" hidden>
+        <label>من <input type="date" id="from" required></label>
+        <label>لحد <input type="date" id="to" required></label>
+        <button class="chip" type="submit">اعرض</button>
+      </form>
+      <div class="opts">
+        <label title="زائر = متصفح فتح الموقع فعلاً. الفحوصات الآلية (سكربتات، اختبارات، روبوتات) بتكلم الموقع من غير ما تفتحه."><input type="checkbox" id="auto"> ضم الفحوصات الآلية والزوار المستبعدين</label>
+        <label title="بس الزوار اللي ساعة جهازهم على توقيت القاهرة (بيشيل أدوات الفحص اللي بتشتغل من بره)"><input type="checkbox" id="egypt"> زوار مصر بس</label>
+        <span id="deviceState"></span>
+      </div>
+      <div class="loading" id="loading" aria-hidden="true"><i></i></div>
+    </div>
+    <p class="err" id="err"></p>
+    <p class="counted" id="counted"></p>
+
+    <div id="view">
     <section class="tiles" id="tiles" aria-label="الأرقام الأساسية"></section>
 
-    <section class="card">
-      <h2>كل يوم</h2>
-      <div class="tabs" id="metricTabs" role="group" aria-label="اختار الرقم"></div>
-      <div class="chart" id="chart"></div>
-      <details class="muted" style="margin-top:6px"><summary>الأرقام في جدول</summary><div class="scroll" id="dailyTable"></div></details>
-    </section>
+    <div class="group-title">الزوار</div>
+    <details class="sec" id="visitorsSec" data-lazy="visitors">
+      <summary><span class="t">الزوار واحد واحد</span><span class="h" id="visitorsHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
+        <p class="muted">كل زائر حقيقي في المدة دي: جه منين (الموقع اللي كان فيه قبلنا، وأول صفحة فتحها)، على موبايل ولا كمبيوتر، بلده تقريباً (من توقيت جهازه)، وعمل إيه. اضغط على أي زائر تشوف كل خطوة عملها بالترتيب. الكود القصير رقم عشوائي، مش بنعرف الزائر هو مين.</p>
+        <div class="vtools"><input id="vsearch" type="search" placeholder="دوّر في الزوار (طلب، صفحة، موقع جاي منه، كود)…" aria-label="دوّر في الزوار"><span class="muted" id="vcount"></span></div>
+        <div class="scroll" id="visitors"></div>
+      </div>
+    </details>
+    <details class="sec" id="chartSec">
+      <summary><span class="t">الحركة على الموقع</span><span class="h" id="chartHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
+        <div class="tabs" id="metricTabs" role="group" aria-label="اختار الرقم"></div>
+        <div class="chart" id="chart"></div>
+        <details class="muted" style="margin-top:6px"><summary>الأرقام في جدول</summary><div class="scroll" id="dailyTable"></div></details>
+      </div>
+    </details>
+    <details class="sec" id="sourcesSec">
+      <summary><span class="t">جايين منين وبيفتحوا إيه</span><span class="h" id="sourcesHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body cols">
+        <div><h3>الموقع اللي جم منه</h3><div class="scroll" id="sources"></div></div>
+        <div><h3>الصفحات اللي اتفتحت</h3><div class="scroll" id="pages"></div></div>
+        <div><h3>البلد (من توقيت الجهاز)</h3><div id="zones"></div></div>
+        <div><h3>موبايل ولا كمبيوتر</h3><div id="devices"></div><h3 style="margin-top:14px">المتصفح</h3><div id="browsers"></div></div>
+      </div>
+    </details>
 
-    <div class="grid">
-      <section class="card wide" id="chatErrorsCard"><h2 id="chatErrorsTitle">أخطاء شات العملاء</h2><p class="muted">كل مرة عميل شاف رسالة خطأ في الشات (زي «حصلت مشكلة عندنا، جرّب تاني بعد شوية») على الموقع أو الأبلكيشن: إمتى، طلبه كان إيه، كان واقف عند أنهي خطوة، والخطأ نفسه. مش بنحفظ أي بيانات شخصية: العميل ليه كود قصير بس.</p>
-        <div id="chatErrorCounts"></div><div class="scroll" id="chatErrorLog" style="margin-top:10px"></div></section>
-      <section class="card wide"><h2>مشاكل السيرفر</h2><p class="muted">الحد المجاني لكل موديل ولخدمات البحث: اتصرف منه كام وفاضل كام. الزوار مش بيشوفوا الكلام ده.</p>
+    <div class="group-title">البحث والمتاجر</div>
+    <details class="sec" id="searchSec">
+      <summary><span class="t">بيدوروا على إيه</span><span class="h" id="searchHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body cols">
+        <div><h3>أكتر حاجات اتدور عليها</h3><div class="scroll" id="searches"></div></div>
+        <div><h3>بحث مالقاش نتايج</h3><p class="muted">حاجات الناس عايزاها ومش لاقيينها: فرصة نحسّن البحث.</p><div class="scroll" id="empty"></div></div>
+        <div><h3>الشات عمل إيه</h3><div id="actions"></div></div>
+      </div>
+    </details>
+    <details class="sec" id="storesSec">
+      <summary><span class="t">المتاجر والضغطات</span><span class="h" id="storesHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
+        <div class="cols">
+          <div><h3>المتاجر اللي الناس فتحت لينكاتها</h3><div class="scroll" id="stores"></div></div>
+          <div><h3>الضغطات جاية منين</h3><div id="clickSources"></div><h3 style="margin-top:14px">بيضغطوا على النتيجة رقم كام</h3><div id="ranks"></div></div>
+        </div>
+        <h3 style="margin-top:16px">المنتجات اللي اتفتحت أكتر</h3><div class="scroll" id="products"></div>
+      </div>
+    </details>
+    <details class="sec" id="recentSec">
+      <summary><span class="t">آخر نشاط</span><span class="h" id="recentHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body"><div class="scroll" id="recent" style="max-height:520px;overflow-y:auto"></div></div>
+    </details>
+
+    <div class="group-title">الناس والرسايل</div>
+    <details class="sec" id="accountsSec">
+      <summary><span class="t">الحسابات والمتابعات</span><span class="h" id="accountsHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body"><div id="accounts"></div></div>
+    </details>
+    <details class="sec" id="feedbackSec">
+      <summary><span class="t">الشكاوى والمقترحات وبلاغات النتايج</span><span class="h" id="feedbackHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body cols">
+        <div><h3>الشكاوى والمقترحات</h3><div class="scroll" id="feedback"></div></div>
+        <div><h3>بلاغات «النتيجة دي غلط؟»</h3><div class="scroll" id="reports"></div></div>
+      </div>
+    </details>
+
+    <div class="group-title">السيرفر</div>
+    <details class="sec" id="chatErrorsCard">
+      <summary><span class="t" id="chatErrorsTitle">أخطاء شات العملاء</span><span class="h" id="chatErrorsHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body"><p class="muted">كل مرة عميل شاف رسالة خطأ في الشات (زي «حصلت مشكلة عندنا، جرّب تاني بعد شوية») على الموقع أو الأبلكيشن: إمتى، طلبه كان إيه، كان واقف عند أنهي خطوة، والخطأ نفسه. مش بنحفظ أي بيانات شخصية: العميل ليه كود قصير بس.</p>
+        <div id="chatErrorCounts"></div><div class="scroll" id="chatErrorLog" style="margin-top:10px"></div></div>
+    </details>
+    <details class="sec" id="serverSec">
+      <summary><span class="t">الحصص المجانية والشغل المجدول</span><span class="h" id="serverHead">بيحمّل…</span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body"><p class="muted">الحد المجاني لكل موديل ولخدمات البحث: اتصرف منه كام وفاضل كام. الزوار مش بيشوفوا الكلام ده. الجزء ده بيتحمّل لوحده مرة واحدة (زرار «تحديث» بيجيبه تاني)، مش مع كل تغيير في المدة.</p>
         <h3 class="sub">الموديلات: الحد اليومي</h3><p class="muted" id="llmReset"></p><div class="scroll" id="llmLimits"></div>
         <h3 class="sub">البحث: الحد الشهري</h3><p class="muted" id="searchReset"></p><div class="scroll" id="searchLimits"></div>
         <h3 class="sub">الشغل المجدول: آخر مرة اتعمل</h3><p class="muted">السيرفر بقى عنده ساعة بتاعته: كل ١٠ دقايق بيشوف أي شغل متأخر ويشغّله بنفسه (GitHub بيفضل طريق تاني لأنه ساعات بيأخر لحد ٩ ساعات). «GitHub شغّله» = الـ workflow نفسه سجّل إنه بدأ (نبض حقيقي)، و«البيانات اتحدثت» = آخر مرة الشغل خلص، من أي طريق. لو حاجة هنا «متأخرة» شغّلها بإيدك من Actions.</p><p class="muted" id="clock"></p><div class="scroll" id="jobs"></div>
-        <details class="muted" style="margin-top:12px"><summary id="problemsSummary">تفاصيل الأخطاء</summary><div id="problems" style="margin-top:8px"></div><div class="scroll" id="problemLog" style="margin-top:10px"></div></details></section>
-      <section class="card wide"><h2>استهلاك الذكاء الاصطناعي</h2><p class="muted">كام طلب للموديلات المجانية في كل خطوة. الحصص اليومية المجانية محدودة، فكل ما الرقم ده يقل كل ما نقدر نخدم ناس أكتر في اليوم.</p><div id="llmTiles" class="llm-tiles"></div><div class="scroll" id="llmSteps"></div><div class="scroll" id="llmDaily" style="margin-top:10px"></div></section>
-      <section class="card"><h2>أكتر حاجات اتدور عليها</h2><div class="scroll" id="searches"></div></section>
-      <section class="card"><h2>المتاجر اللي الناس فتحت لينكاتها</h2><div class="scroll" id="stores"></div><h2 style="margin-top:16px">الضغطات جاية منين</h2><div id="clickSources"></div></section>
-      <section class="card wide"><h2>المنتجات اللي اتفتحت أكتر</h2><div class="scroll" id="products"></div></section>
-      <section class="card"><h2>بحث مالقاش نتايج</h2><p class="muted">دي حاجات الناس عايزاها ومش لاقيينها: فرصة نحسّن البحث.</p><div class="scroll" id="empty"></div></section>
-      <section class="card"><h2>الشات عمل إيه</h2><div id="actions"></div><h2 style="margin-top:16px">بيضغطوا على النتيجة رقم كام</h2><div id="ranks"></div></section>
-      <section class="card"><h2>الزوار جايين منين</h2><div class="scroll" id="sources"></div><h2 style="margin-top:16px">موبايل ولا كمبيوتر</h2><div id="devices"></div></section>
-      <section class="card"><h2>الحسابات</h2><div id="accounts"></div></section>
-      <section class="card wide"><h2>آخر نشاط</h2><p class="muted">كل زائر ليه كود قصير (من بصمة مشفرة للـ IP) عشان تعرف مين عمل إيه من غير ما نعرف هو مين.</p><div class="scroll" id="recent"></div></section>
-      <section class="card"><h2>آخر الشكاوى والمقترحات</h2><div class="scroll" id="feedback"></div></section>
-      <section class="card"><h2>آخر بلاغات «النتيجة دي غلط؟»</h2><div class="scroll" id="reports"></div></section>
-      <section class="card wide" id="trafficCard"><h2>تقرير الزيارات للأفلييت</h2>
+        <details class="muted" style="margin-top:12px"><summary id="problemsSummary">تفاصيل الأخطاء</summary><div id="problems" style="margin-top:8px"></div><div class="scroll" id="problemLog" style="margin-top:10px"></div></details>
+      </div>
+    </details>
+    <details class="sec" id="llmSec">
+      <summary><span class="t">استهلاك الذكاء الاصطناعي</span><span class="h" id="llmHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body"><p class="muted">كام طلب للموديلات المجانية في كل خطوة (كل الطلبات، حتى الفحوصات الآلية، لأنها بتاكل من نفس الحصة). كل ما الرقم ده يقل كل ما نقدر نخدم ناس أكتر في اليوم.</p><div id="llmTiles" class="llm-tiles"></div><div class="scroll" id="llmSteps"></div><div class="scroll" id="llmDaily" style="margin-top:10px"></div></div>
+    </details>
+    <details class="sec" id="excludedSec">
+      <summary><span class="t">اللي مش بيتحسب</span><span class="h" id="excludedHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
+        <p class="muted">الزائر عندنا = متصفح حقيقي فتح صفحة من الموقع. ده اللي مش داخل في الأرقام:</p>
+        <ul class="muted" style="margin:0 0 10px;padding-inline-start:20px;line-height:1.9">
+          <li><b>أجهزتك:</b> أي جهاز دخلت منه الأدمن بيتشال لوحده (ومعاه زياراته القديمة)، حتى بعد ما تعمل خروج. على موبايلك افتح <code>catchna.com/admin</code> وادخل مرة واحدة.</li>
+          <li><b>الفحوصات الآلية:</b> السكربتات والاختبارات (فحص البحث اليومي، التسخين، وفحوصاتي أنا) والروبوتات بتكلم الموقع من غير ما تفتح صفحاته، فمش بتتحسب.</li>
+          <li><b>أي متصفح فحص تاني</b> (زي Instinct أو صاحب بيجرب): افتح منه <code dir="ltr">catchna.com/?notrack=1</code> مرة واحدة وهيبطّل يتحسب على طول، أو دوس «خبّيه» قدامه في «الزوار واحد واحد».</li>
+        </ul>
+        <div id="excludedCounts"></div>
+        <h3 class="sub">زوار انت خبيتهم</h3><div class="scroll" id="hiddenList"></div>
+      </div>
+    </details>
+
+    <div class="group-title">الشغل والفلوس</div>
+    <details class="sec" id="trafficCard" data-lazy="traffic">
+      <summary><span class="t">تقرير الزيارات للأفلييت</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
         <p class="muted">الأرقام اللي شبكات الأفلييت بتسأل عليها (زوار في الشهر، بحث، ضغطات على كل متجر)، كل شهر لوحده. انسخ الملخص بالإنجليزي وحطه في الطلب، أو نزّل الجدول CSV وابعته لو طلبوا إثبات.</p>
         <div class="scroll" id="trafficMonths"></div>
         <h2 style="margin-top:16px">ملخص آخر ٣٠ يوم (بالإنجليزي، للطلب)</h2>
         <textarea id="trafficText" readonly dir="ltr" rows="7" style="width:100%;font:13px/1.5 ui-monospace,monospace;padding:8px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text)"></textarea>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px"><button class="btn" type="button" id="trafficCopy">انسخ الملخص</button><button class="btn" type="button" id="trafficCsv">نزّل الجدول CSV</button><span class="muted" id="trafficAff"></span></div>
-      </section>
-      <section class="card wide" id="couponsCard"><h2>أكواد الخصم (صفحة <a href="/coupons" target="_blank">/coupons</a>)</h2>
+      </div>
+    </details>
+      <details class="sec" id="couponsCard" data-lazy="coupons">
+      <summary><span class="t">أكواد الخصم (صفحة <a href="/coupons" target="_blank">/coupons</a>)</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
         <p class="muted">حط هنا بس كود جالك من شبكة التسويق (ArabClicks وBoostiny وDCM بيبعتوها في لوحتهم أو على الإيميل) أو كود المتجر نفسه كاتبه في موقعه.
           متنقلش أكواد من مواقع كوبونات تانية: مش بتاعتنا ومش عارفين إذا كانت شغالة. أكواد Admitad بتيجي لوحدها لو حطيت <code>ADMITAD_CLIENT_ID</code> و<code>ADMITAD_CLIENT_SECRET</code> و<code>ADMITAD_WEBSITE_ID</code> على Render.</p>
         <form id="couponForm" class="cform">
@@ -154,8 +304,11 @@
         </form>
         <p class="err" id="couponErr"></p>
         <div class="scroll" id="couponList"></div>
-      </section>
-      <section class="card wide" id="brandsCard"><h2>البراندات المصرية (صفحة <a href="/brands" target="_blank">/brands</a>)</h2>
+      </div>
+    </details>
+      <details class="sec" id="brandsCard" data-lazy="brands">
+      <summary><span class="t">البراندات المصرية (صفحة <a href="/brands" target="_blank">/brands</a>)</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
         <p class="muted">ضيف لينك موقع البراند (بيتقري في المراجعة الجاية، مرتين في اليوم على GitHub، ولو مش متجر لبس مصري بيترفض لوحده) أو أكونت الانستجرام (بيظهر على طول، لينك من غير سعر).
           اللي الناس بتبعته من الصفحة: المواقع بتتقري لوحدها، والانستجرام بيستنى "وافق" هنا.</p>
         <form id="brandForm" class="cform">
@@ -165,16 +318,21 @@
         </form>
         <p class="err" id="brandErr"></p>
         <div class="scroll" id="brandList"></div>
-      </section>
-      <section class="card wide note">
-        <b>هتعرف إزاي إن حد اشترى؟</b> الموقع بيشوف لحد ما الزائر يضغط على لينك المتجر بس، وده اللي في الجداول فوق.
+      </div>
+    </details>
+      
+    <details class="sec" id="buyNote">
+      <summary><span class="t">هتعرف إزاي إن حد اشترى؟</span><span class="h">الشرا بيبان في لوحة الأفلييت بس</span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body note" style="border-radius:0 0 16px 16px">
+        الموقع بيشوف لحد ما الزائر يضغط على لينك المتجر بس، وده اللي في الجداول فوق.
         الشرا نفسه بيحصل في موقع المتجر، فالمتجر بس هو اللي يعرفه. الحل إنك تشترك في برنامج التسويق بالعمولة
         (Affiliate) بتاع كل متجر (أمازون مصر، نون، جوميا...)، وتحط كود الشراكة في <code>AFFILIATE_TAGS</code> على Render،
         والموقع هيضيفه لوحده على كل لينك. بعدها لوحة المتجر هتوريك المشتريات والعمولة، وتقارنها بالضغطات اللي هنا.
         فيه شكلين: كود في اللينك <code>amazon.eg: tag=كودك-21</code>، أو لينك تتبع شبكة (Admitad وArabClicks وDCM)
         ومكان لينك المنتج فيه <code>{url}</code> زي <code>jumia.com.eg: https://ad.admitad.com/g/xxxx/?ulp={url}</code>.
         افصل بين المتاجر بـ <code>;</code>. المتاجر اللي عليها كود بتظهر قدامها «💰 عمولة» في جدول المتاجر.
-      </section>
+      </div>
+    </details>
     </div>
   </div>
 </main>
@@ -196,8 +354,16 @@ const CHAT_ERRORS = {server: 'خطأ في السيرفر', http: 'السيرفر
 const PLACES = {site: 'الموقع', app: 'الأبلكيشن', chat: 'الشات', more: 'دوّر في متاجر أكتر', image: 'البحث بالصورة'};
 const place = p => String(p || '').split(':').map(x => PLACES[x] || x).join(' · ');
 const REASONS = {wrong_product: 'منتج تاني', wrong_price: 'السعر غلط', bad_store: 'متجر مش موثوق', sold_out: 'خلصان', other: 'حاجة تانية'};
-const METRICS = [['visitors', 'الزوار'], ['visits', 'الزيارات'], ['turns', 'رسائل الشات'], ['clicks', 'ضغطات على المتاجر']];
-let data = null, metric = 'visitors';
+const METRICS = [['visitors', 'الزوار'], ['visits', 'الصفحات اللي اتفتحت'], ['turns', 'رسائل الشات'], ['clicks', 'ضغطات على المتاجر']];
+const COUNTRIES = {'Africa/Cairo': 'مصر', 'EET': 'مصر (الأبلكيشن)', 'EEST': 'مصر (الأبلكيشن)', 'Asia/Riyadh': 'السعودية', 'Asia/Dubai': 'الإمارات', 'Asia/Kuwait': 'الكويت', 'Asia/Qatar': 'قطر',
+                   'Asia/Bahrain': 'البحرين', 'Asia/Muscat': 'عمان', 'Asia/Amman': 'الأردن', 'Asia/Beirut': 'لبنان', 'Asia/Baghdad': 'العراق',
+                   'Africa/Tripoli': 'ليبيا', 'Africa/Khartoum': 'السودان', 'Africa/Casablanca': 'المغرب', 'Africa/Algiers': 'الجزائر',
+                   'Africa/Tunis': 'تونس', 'Europe/London': 'بريطانيا', 'Europe/Berlin': 'ألمانيا', 'Europe/Paris': 'فرنسا', 'UTC': 'UTC (غالباً أداة/سيرفر)', 'Etc/UTC': 'UTC (غالباً أداة/سيرفر)'};
+const country = tz => !tz ? '' : COUNTRIES[tz] || (tz.startsWith('America/') ? 'أمريكا (' + tz.split('/').pop().replace(/_/g, ' ') + ')' : tz.replace(/_/g, ' '));
+const SRC = {chat: 'نتايج الشات', deals: 'صفحة العروض /deals', p: 'صفحات المنتجات /p', brands: 'البراندات /brands', app: 'الأبلكيشن'};
+const sourceName = s => !s ? 'دخل على اللينك على طول' : s === 'self' ? 'من صفحة تانية عندنا' : s;
+const pageName = p => !p ? '' : p === 'app' ? 'الأبلكيشن' : p === '/' ? 'الرئيسية (الشات)' : p;
+let data = null, health = null, visitorsData = null, metric = 'visitors';
 
 function table(rows, cols, emptyText = 'مفيش حاجة لسه في المدة دي.') {
   if (!rows.length) return `<p class="empty">${emptyText}</p>`;
@@ -211,25 +377,74 @@ const share = (rows, key, label) => {  // a list with a meter: value, share of t
     <span>${label(r)}</span><span class="muted">${num(r[key])} · ${num(r[key] / total * 100)}٪</span></div>${bar(r[key], total)}</div>`).join('')
     : '<p class="empty">مفيش حاجة لسه في المدة دي.</p>';
 };
+const clock = at => new Date(at * 1000).toLocaleTimeString('ar-EG', {hour: 'numeric', minute: '2-digit'});
+const day = at => new Date(at * 1000).toLocaleDateString('ar-EG', {day: 'numeric', month: 'long'});
+function inHours(at) {  // "بعد ٣ ساعات" / "بعد ٢٠ دقيقة" / "بعد ٤ أيام"
+  const m = Math.max(1, Math.round((at - Date.now() / 1000) / 60));
+  return m < 60 ? `بعد ${num(m)} دقيقة` : m < 48 * 60 ? `بعد ${num(Math.round(m / 60))} ساعة` : `بعد ${num(Math.round(m / 1440))} يوم`;
+}
+function ago(at) {  // "من ٣ ساعات" / "من ٢٠ دقيقة" / "من يومين"
+  const m = Math.max(1, Math.round((Date.now() / 1000 - at) / 60));
+  return m < 60 ? `من ${num(m)} دقيقة` : m < 48 * 60 ? `من ${num(Math.round(m / 60))} ساعة` : `من ${num(Math.round(m / 1440))} يوم`;
+}
 
-function days() {  // one row per day of the period, in the viewer's time, missing days = 0
-  const today = Math.floor((data.now + data.tz_minutes * 60) / 86400);
-  const n = Math.min(data.days, 180), rows = [];
-  for (let d = today - n + 1; d <= today; d++) rows.push({day: d, visitors: 0, visits: 0, turns: 0, clicks: 0});
+// ---------- the period: chips, a date range, two switches; remembered between visits ----------
+const saved = JSON.parse(localStorage.getItem('adminView') || '{}');
+let period = saved.period || '7d', custom = saved.custom || null;
+$('#auto').checked = !!saved.auto; $('#egypt').checked = !!saved.egypt;
+function range() {  // [since, until] in Unix seconds, in the viewer's own days
+  const now = Date.now() / 1000, mid = new Date(); mid.setHours(0, 0, 0, 0);
+  const today = mid.getTime() / 1000;
+  if (period === 'today') return [today, now];
+  if (period === 'yesterday') { const y = new Date(mid); y.setDate(y.getDate() - 1); return [y.getTime() / 1000, today]; }
+  if (period === 'custom' && custom) {
+    const a = new Date(custom.from + 'T00:00'), b = new Date(custom.to + 'T00:00'); b.setDate(b.getDate() + 1);
+    return [a.getTime() / 1000, Math.min(now, b.getTime() / 1000)];
+  }
+  const hours = {'24h': 24, '7d': 168, '30d': 720, '90d': 2160, '180d': 4320}[period] || 168;
+  return [now - hours * 3600, now];
+}
+function saveView() {
+  localStorage.setItem('adminView', JSON.stringify({period, custom, auto: $('#auto').checked, egypt: $('#egypt').checked,
+    open: [...document.querySelectorAll('details.sec[open]')].map(d => d.id)}));
+}
+function drawPeriods() {
+  document.querySelectorAll('#periods button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.p === period)));
+  $('#custom').hidden = period !== 'custom';
+  if (custom) { $('#from').value = custom.from; $('#to').value = custom.to; }
+}
+function query() {
+  const [since, until] = range();
+  const p = new URLSearchParams({since: Math.floor(since), until: Math.ceil(until), tz: -new Date().getTimezoneOffset()});
+  if ($('#auto').checked) p.set('auto', '1');
+  if ($('#egypt').checked) p.set('egypt', '1');
+  return p.toString();
+}
+
+// ---------- the chart: by the hour for a short period, by the day for a longer one ----------
+function buckets() {
+  const b = data.bucket || 86400, off = data.tz_minutes * 60;
+  const first = Math.floor((data.since + off) / b), last = Math.floor((Math.min(data.until, data.now) - 1 + off) / b);
+  const rows = [];
+  for (let d = Math.max(first, last - 400); d <= last; d++) rows.push({day: d, visitors: 0, visits: 0, turns: 0, clicks: 0});
   const at = Object.fromEntries(rows.map(r => [r.day, r]));
   for (const r of data.daily) {
     const row = at[r.day]; if (!row) continue;
-    if (r.kind === 'visit') { row.visitors = r.people; row.visits = r.n; }
+    if (r.kind === 'visit') row.visits = r.n;
     if (r.kind === 'turn') row.turns = r.n;
     if (r.kind === 'click') row.clicks = r.n;
   }
+  for (const r of data.daily_people || []) if (at[r.day]) at[r.day].visitors = r.people;
   return rows;
 }
+const bucketName = d => data.bucket === 3600
+  ? new Date(d * 3600000).toLocaleString('ar-EG', {weekday: 'short', hour: 'numeric', timeZone: 'UTC'})
+  : new Date(d * 86400000).toLocaleDateString('ar-EG', {day: 'numeric', month: 'short', timeZone: 'UTC'});
 const dayName = d => new Date(d * 86400000).toLocaleDateString('ar-EG', {day: 'numeric', month: 'short', timeZone: 'UTC'});
 
 function drawChart() {
   $('#metricTabs').innerHTML = METRICS.map(([k, l]) => `<button type="button" data-m="${k}" aria-pressed="${k === metric}">${l}</button>`).join('');
-  const rows = days(), W = Math.max(280, $('#chart').clientWidth || 800), H = 220, top = 12, bottom = 26, left = 4, right = 36;
+  const rows = buckets(), W = Math.max(280, $('#chart').clientWidth || 800), H = 220, top = 12, bottom = 26, left = 4, right = 36;
   const max = Math.max(1, ...rows.map(r => r[metric]));
   const step = Math.pow(10, Math.floor(Math.log10(max))), nice = Math.ceil(max / step) * step;
   const ticks = [0, nice / 2, nice], x0 = left, w = (W - left - right) / rows.length, gap = Math.min(2, w * 0.2);
@@ -240,24 +455,25 @@ function drawChart() {
   rows.forEach((r, i) => {
     const bx = x0 + i * w + gap / 2, bw = Math.max(1, w - gap), by = y(r[metric]), bh = H - bottom - by;
     const rad = Math.min(4, bw / 2, bh);
-    // bar rounded at the top only (anchored to the baseline)
     const path = bh <= 0 ? '' : `M${bx},${H - bottom}V${by + rad}Q${bx},${by} ${bx + rad},${by}H${bx + bw - rad}Q${bx + bw},${by} ${bx + bw},${by + rad}V${H - bottom}Z`;
     svg += `<rect class="hit" data-i="${i}" x="${x0 + i * w}" y="${top}" width="${w}" height="${H - top - bottom}" fill="transparent"/>` +
-      (path ? `<path class="bar" d="${path}"/>` : '<path class="bar" d=""/>');
-    if (i % every === 0 || i === rows.length - 1) svg += `<text x="${bx + bw / 2}" y="${H - 8}" text-anchor="middle">${dayName(r.day)}</text>`;
+      `<path class="bar" d="${path}"/>`;
+    if (i % every === 0 || i === rows.length - 1) svg += `<text x="${bx + bw / 2}" y="${H - 8}" text-anchor="middle">${bucketName(r.day)}</text>`;
   });
-  $('#chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" direction="ltr" role="img" aria-label="${METRICS.find(m => m[0] === metric)[1]} كل يوم">${svg}</svg><div class="tip" hidden></div>`;
+  $('#chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}" direction="ltr" role="img" aria-label="${METRICS.find(m => m[0] === metric)[1]}">${svg}</svg><div class="tip" hidden></div>`;
   const tip = $('#chart .tip'), box = $('#chart');
   box.querySelectorAll('.hit').forEach(h => {
     h.addEventListener('mouseenter', () => {
       const r = rows[+h.dataset.i], rect = h.getBoundingClientRect(), outer = box.getBoundingClientRect();
-      tip.innerHTML = `<b>${dayName(r.day)}</b> · ${num(r[metric])} ${METRICS.find(m => m[0] === metric)[1]}`;
+      tip.innerHTML = `<b>${bucketName(r.day)}</b> · ${num(r[metric])} ${METRICS.find(m => m[0] === metric)[1]}`;
       tip.style.right = (outer.right - rect.right + rect.width / 2) + 'px'; tip.style.top = '0px'; tip.hidden = false;
     });
     h.addEventListener('mouseleave', () => { tip.hidden = true; });
   });
-  $('#dailyTable').innerHTML = table(rows.slice().reverse(), [['اليوم', r => `<td>${dayName(r.day)}</td>`],
-    ...METRICS.map(([k, l]) => [l, r => `<td class="n">${num(r[k])}</td>`])]);
+  $('#dailyTable').innerHTML = table(rows.slice().reverse().filter(r => r.visitors || r.visits || r.turns || r.clicks),
+    [[data.bucket === 3600 ? 'الساعة' : 'اليوم', r => `<td>${bucketName(r.day)}</td>`],
+     ...METRICS.map(([k, l]) => [l, r => `<td class="n">${num(r[k])}</td>`])]);
+  $('#chartHead').textContent = data.bucket === 3600 ? 'كل ساعة' : 'كل يوم';
 }
 
 const STEPS = {plan: 'فهم الطلب (والتأكد من المنتج)', plan_market: 'فهم الطلب بعد أسعار السوق', check: 'التأكد من المنتج (لوحده)',
@@ -285,16 +501,6 @@ function drawLLM() {
     ['توكن', r => `<td class="n">${num(r.tokens)}</td>`]]) : '';
 }
 
-const clock = at => new Date(at * 1000).toLocaleTimeString('ar-EG', {hour: 'numeric', minute: '2-digit'});
-const day = at => new Date(at * 1000).toLocaleDateString('ar-EG', {day: 'numeric', month: 'long'});
-function inHours(at) {  // "بعد ٣ ساعات" / "بعد ٢٠ دقيقة" / "بعد ٤ أيام"
-  const m = Math.max(1, Math.round((at - Date.now() / 1000) / 60));
-  return m < 60 ? `بعد ${num(m)} دقيقة` : m < 48 * 60 ? `بعد ${num(Math.round(m / 60))} ساعة` : `بعد ${num(Math.round(m / 1440))} يوم`;
-}
-function ago(at) {  // "من ٣ ساعات" / "من ٢٠ دقيقة" / "من يومين"
-  const m = Math.max(1, Math.round((Date.now() / 1000 - at) / 60));
-  return m < 60 ? `من ${num(m)} دقيقة` : m < 48 * 60 ? `من ${num(Math.round(m / 60))} ساعة` : `من ${num(Math.round(m / 1440))} يوم`;
-}
 const limitBar = r => {  // used of the limit, orange from 80٪, red when used up
   const p = r.limit ? r.used / r.limit : 0;
   return r.limit ? `<div class="meter"><i class="${p >= 1 ? 'bad' : p >= 0.8 ? 'warn' : ''}" style="width:${Math.min(100, Math.max(2, p * 100))}%"></i></div>` : '';
@@ -303,7 +509,7 @@ const limitBar = r => {  // used of the limit, orange from 80٪, red when used u
 const source = r => `<div class="muted" style="font-size:11px">${r.source === 'provider' ? 'حسب الخدمة نفسها' : 'عدّنا إحنا'}</div>`;
 const modelName = n => n.endsWith(':*') ? `${esc(n.slice(0, -2))} <span class="muted" dir="rtl">كل موديلاته مع بعض</span>` : esc(n);
 function drawLimits() {
-  const llm = data.llm_limits || [], share = num(Math.round((data.llm_background_share ?? 0.6) * 100));
+  const llm = health.llm_limits || [], share = num(Math.round((health.llm_background_share ?? 0.6) * 100));
   const reset = llm.find(r => !r.name.startsWith('@cf/'));
   $('#llmReset').innerHTML = (reset ? `بيتجدد الساعة ${clock(reset.resets_at)} (${inHours(reset.resets_at)}). ` : '') +
     `شغل الخلفية بيقف عند ${share}٪ من كل حد، والباقي للزوار. «رفض النهارده»: «مشغول» = الموديل رفض عشان حد الدقيقة (مش الحد اليومي)، و«بطيء» = مالحقش يرد في وقته. ده اللي بيبطّأ البحث حتى لو الحد اليومي لسه فاضل كتير. «عدّنا إحنا» مابيشملش نفس المفتاح لو اشتغل من جهازك، بس أول ما الخدمة ترد إن الحد خلص بيبان «خلص» على طول ويفضل كده لحد التجديد. «توكن النهارده»: Groq بيدي كل موديل ٢٠٠ ألف توكن في اليوم، والبحث الواحد بياكل حوالي ١٦ ألف، فالتوكن بيخلص قبل عدد الطلبات بكتير. «محاولات النهارده»: كام مرة رد وكام مرة فشل (وليه)؛ موديل بيفشل كل مرة بيبان «بيحاول ويفشل» بدل «شغال».`;
@@ -320,7 +526,7 @@ function drawLimits() {
       : r.failing ? '<span class="pill bad">بيحاول ويفشل</span>'
       : r.resting_until ? `<span class="pill warn">مستريح لحد ${clock(r.resting_until)}</span>` : '<span class="pill search">شغال</span>'}</td>`]],
     'مفيش مفتاح موديلات متظبط.');
-  const srch = data.search_limits || [];
+  const srch = health.search_limits || [];
   $('#searchReset').textContent = srch.length ? 'Tavily وFirecrawl بنسألهم هما عن الرقم. Exa مابتقولش، فده عدّنا إحنا (وبيبان «خلص» أول ما ترفض). الخدمات اللي ليها حد شهري ليها نصيب يومي (الباقي ÷ الأيام الباقية لحد التجديد) عشان الشهر مايخلصش بدري. Firecrawl بالكريدت: البحث ٢ كريدت وقراية الصفحة ١.' : '';
   const unit = r => r.unit === 'credits' ? ' كريدت' : ' بحث';
   $('#searchLimits').innerHTML = table(srch, [
@@ -339,107 +545,16 @@ function drawLimits() {
 const JOBS = {prices: ['قائمة الأسعار (read store prices)', 'scrape-prices'], deals: ['صفحة العروض /deals', 'price-pages'],
               pages: ['صفحات المنتجات /p', 'price-pages'], watches: ['متابعة الأسعار (تنبيهات الناس)', 'check-watches']};
 function drawJobs() {
-  $('#jobs').innerHTML = table(data.jobs || [], [
+  $('#jobs').innerHTML = table(health.jobs || [], [
     ['الشغل', r => `<td class="t">${esc((JOBS[r.job] || [r.job])[0])}</td>`],
     ['GitHub شغّله آخر مرة', r => `<td class="n">${r.ran ? `${day(r.ran)} ${clock(r.ran)} <span class="muted">(${ago(r.ran)})</span>${r.failed ? ' <span class="pill bad">وقع</span>' : ''}` : '<span class="muted">لسه مفيش تسجيل</span>'}</td>`],
     ['البيانات اتحدثت', r => `<td class="n">${r.last ? `${day(r.last)} ${clock(r.last)} <span class="muted">(${ago(r.last)})</span>` : '<span class="muted">ولا مرة</span>'}</td>`],
     ['الحالة', r => `<td>${r.late ? `<span class="pill bad">متأخر · شغّل ${esc((JOBS[r.job] || [, r.job])[1])}</span>` : '<span class="pill search">في معاده</span>'}</td>`]],
     'مفيش بيانات لسه.');
-  const c = data.clock;
+  const c = health.clock;
   $('#clock').textContent = !c ? '' : !c.on ? 'ساعة السيرفر مقفولة هنا (CLOCK).' :
     `ساعة السيرفر شغالة: ${num(c.rounds)} لفة` + (c.last_job ? ` · آخر شغل شغّلته: ${(JOBS[c.last_job] || [c.last_job])[0]} ${ago(c.last_at)}` : '') +
     (c.last_error ? ` · آخر خطأ: ${c.last_error}` : '') + (c.awake_ping && c.awake_ping !== 200 ? ` · صحيان السيرفر: ${c.awake_ping}` : '');
-}
-function draw() {
-  const tot = Object.fromEntries(data.totals.map(t => [t.kind, t]));
-  const v = tot.visit || {n: 0, people: 0}, tn = tot.turn || {n: 0, people: 0}, c = tot.click || {n: 0, people: 0};
-  const searches = (data.actions.find(a => a.action === 'search') || {n: 0}).n;
-  const src = Object.fromEntries((data.click_sources || []).map(r => [r.source, r]));
-  const chatClicks = (src.chat || {n: 0}).n, cap = data.capacity || {};
-  const people = data.people ?? v.people;
-  const tiles = [
-    ['فاضل كام بحث النهارده', cap.searches, cap.searches == null ? 'لسه مفيش أبحاث كفاية نحسب منها'
-      : `تقدير · السقف: ${cap.bound === 'llm' ? 'الموديلات' : 'خدمات البحث'} (موديلات ${cap.llm == null ? '؟' : num(cap.llm)} · بحث ${cap.web == null ? 'مفيش حد معروف' : num(cap.web)})`, '', cap.searches == null ? '؟' : null],
-    ['زوار', people, `${num(v.people)} فتحوا الصفحة · ${num(v.n)} زيارة`],
-    ['اتكلموا مع الشات', tn.people, `${num(tn.n)} رسالة` + (data.chat_without_visit ? ` · ${num(data.chat_without_visit)} من غير فتح الصفحة` : '')],
-    ['عمليات بحث عن أسعار', searches, ''],
-    ['ضغطات على لينكات المتاجر', c.n, `من ${num(c.people)} زائر`],
-    ['نسبة الضغط من البحث', searches ? chatClicks / searches * 100 : 0, `${num(chatClicks)} ضغطة على نتايج الشات لكل ${num(searches)} بحث`, '٪'],
-    ['تابعوا سعر منتج', (tot.follow || {n: 0}).n, `في المدة دي · ${num(data.accounts.watches)} متابعة شغالة دلوقتي`],
-    ['حسابات جديدة', data.accounts.new_users, `${num(data.accounts.users)} حساب كلهم`],
-  ];
-  $('#tiles').innerHTML = tiles.map(([k, n, s, unit, text]) => `<div class="card tile"><div class="k">${k}</div><div class="v">${text ?? num(n)}${unit || ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`).join('');
-  const SRC = {chat: 'نتايج الشات', deals: 'صفحة العروض /deals', p: 'صفحات المنتجات /p'};
-  $('#clickSources').innerHTML = share(data.click_sources || [], 'n', r => esc(SRC[r.source] || r.source));
-  $('#affPill').innerHTML = data.affiliate_on ? '<span class="pill search">أكواد الشراكة: شغالة</span>'
-    : '<span class="pill bad" title="AFFILIATE_TAGS فاضي على Render: كل ضغطة على متجر مابتجيبش عمولة">أكواد الشراكة: مقفولة · الضغطات مابتجيبش فلوس</span>';
-  const have = data.first_at ? Math.ceil((data.now - data.first_at) / 86400) : 0;
-  $('#range').hidden = !(data.first_at && have < data.days);
-  $('#range').textContent = `البيانات موجودة من ${num(have)} يوم بس (أول تسجيل ${day(data.first_at || data.now)})، فـ«آخر ${num(data.days)} يوم» هنا = ${num(have)} يوم.`;
-  drawChart();
-  const maxS = Math.max(0, ...data.searches.map(r => r.n));
-  $('#searches').innerHTML = table(data.searches, [
-    ['الطلب', r => `<td class="t" dir="auto">${esc(r.request)}${bar(r.n, maxS)}</td>`],
-    ['مرات', r => `<td class="n">${num(r.n)}</td>`],
-    ['زوار', r => `<td class="n">${num(r.people)}</td>`],
-    ['نتايج', r => `<td class="n">${r.avg_results == null ? '' : num(r.avg_results)}</td>`],
-    ['آخر مرة', r => `<td class="n muted">${when(r.last)}</td>`]]);
-  const maxC = Math.max(0, ...data.stores.map(r => r.n));
-  $('#stores').innerHTML = table(data.stores, [
-    ['المتجر', r => `<td class="t">${esc(r.store || '؟')}${r.affiliate ? ' <span class="pill search">💰 عمولة</span>' : ''}${bar(r.n, maxC)}</td>`],
-    ['ضغطات', r => `<td class="n">${num(r.n)}</td>`],
-    ['زوار', r => `<td class="n">${num(r.people)}</td>`]], 'محدش ضغط على لينك متجر لسه.');
-  $('#products').innerHTML = table(data.products, [
-    ['المنتج', r => `<td class="t" dir="auto"><a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title || r.url)}</a></td>`],
-    ['المتجر', r => `<td>${esc(r.store)}</td>`],
-    ['السعر', r => `<td class="n">${money(r.price)}</td>`],
-    ['ضغطات', r => `<td class="n">${num(r.n)}</td>`],
-    ['آخر مرة', r => `<td class="n muted">${when(r.last)}</td>`]], 'محدش ضغط على منتج لسه.');
-  $('#empty').innerHTML = table(data.empty_searches, [
-    ['الطلب', r => `<td class="t" dir="auto">${esc(r.request)}</td>`],
-    ['مرات', r => `<td class="n">${num(r.n)}</td>`],
-    ['آخر مرة', r => `<td class="n muted">${when(r.last)}</td>`]], 'كل عمليات البحث لقت نتايج.');
-  $('#actions').innerHTML = share(data.actions, 'n', r => esc(ACTIONS[r.action] || r.action));
-  $('#ranks').innerHTML = share(data.ranks, 'n', r => r.rank === 0 ? 'الأولى' : `رقم ${num(r.rank + 1)}`);
-  $('#sources').innerHTML = table(data.sources, [
-    ['من', r => `<td>${r.source ? esc(r.source) : 'دخلوا على اللينك على طول'}</td>`],
-    ['زيارات', r => `<td class="n">${num(r.n)}</td>`],
-    ['زوار', r => `<td class="n">${num(r.people)}</td>`]]);
-  $('#devices').innerHTML = share(data.devices, 'people', r => r.device === 'mobile' ? 'موبايل أو تابلت' : 'كمبيوتر');
-  const a = data.accounts;
-  $('#accounts').innerHTML = table([
-    ['حسابات كلهم', a.users], ['حسابات جديدة في المدة دي', a.new_users], ['سجلوا دخول في المدة دي', a.active_users],
-    ['منتجات بيتابعوا سعرها', a.watches], ['تنبيهات نزول سعر اتبعتت', a.alerts], ['محادثات محفوظة', a.saved_chats],
-    ['مواقع متقفلة (مش بتفتح)', data.blocked_sites]].map(([k, n]) => ({k, n})),
-    [['', r => `<td>${r.k}</td>`], ['', r => `<td class="n">${num(r.n)}</td>`]]);
-  $('#recent').innerHTML = table(data.recent, [
-    ['الوقت', r => `<td class="n muted">${when(r.at)}</td>`],
-    ['الزائر', r => `<td class="n"><span class="pill">${esc(r.client)}</span>${r.member ? ' <span class="pill search">بحساب</span>' : ''}</td>`],
-    ['عمل إيه', r => r.kind !== 'turn'
-      ? `<td><span class="pill search">${PRODUCT_KINDS[r.kind] || esc(r.kind)}</span> ${esc(r.store)}</td>`
-      : `<td><span class="pill ${r.action === 'search' ? 'search' : r.action === 'limit' ? 'limit' : ''}">${esc(ACTIONS[r.action] || r.action)}</span>${r.cached ? ' <span class="pill">من الكاش</span>' : ''}</td>`],
-    ['التفاصيل', r => r.kind !== 'turn'
-      ? `<td class="t" dir="auto"><a href="${safeUrl(r.detail)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title || r.detail)}</a> <span class="muted">${money(r.price)}</span></td>`
-      : `<td class="t" dir="auto">${esc(r.detail)}${r.request && r.request.toLowerCase() !== r.detail.toLowerCase() ? `<div class="muted">← ${esc(r.request)}</div>` : ''}${r.results != null ? ` <span class="muted">(${num(r.results)} نتيجة)</span>` : ''}</td>`]]);
-  drawChatErrors();
-  const probs = data.problems || [];
-  $('#problemsSummary').textContent = `تفاصيل الأخطاء (${num(probs.reduce((t, r) => t + r.n, 0))})`;
-  $('#problems').innerHTML = probs.length ? share(probs, 'n', r => `<span class="pill warn">${esc(PROBLEMS[r.kind] || r.kind)}</span> <span class="muted">آخر مرة ${when(r.last)}</span>`)
-    : '<p class="empty">مفيش مشاكل في المدة دي.</p>';
-  $('#problemLog').innerHTML = probs.length ? table(data.problem_log || [], [
-    ['الوقت', r => `<td class="n muted">${when(r.at)}</td>`],
-    ['المشكلة', r => `<td><span class="pill warn">${esc(PROBLEMS[r.kind] || r.kind)}</span></td>`],
-    ['التفاصيل', r => `<td class="t" dir="auto">${esc(r.detail)}${r.request ? `<div class="muted">${esc(r.request)}</div>` : ''}</td>`]]) : '';
-  $('#feedback').innerHTML = table(data.feedback, [
-    ['', r => `<td class="n muted">${when(r.at)}<div><span class="pill">${esc(KINDS[r.kind] || r.kind)}</span></div></td>`],
-    ['الرسالة', r => `<td class="t" dir="auto">${esc(r.message)}${r.contact ? `<div class="muted">${esc(r.contact)}</div>` : ''}</td>`]], 'مفيش رسايل في المدة دي.');
-  $('#reports').innerHTML = table(data.reports, [
-    ['', r => `<td class="n muted">${when(r.at)}<div><span class="pill warn">${esc(REASONS[r.reason] || r.reason)}</span></div></td>`],
-    ['النتيجة', r => `<td class="t" dir="auto"><a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title)}</a> <span class="muted">${esc(r.store)} ${money(r.price)}</span><div class="muted">${esc(r.request)}</div></td>`]], 'مفيش بلاغات في المدة دي.');
-  drawLLM();
-  drawLimits();
-  drawJobs();
-  $('#updated').textContent = '· اتحدثت ' + new Date().toLocaleTimeString('ar-EG', {hour: 'numeric', minute: '2-digit'});
 }
 
 function drawChatErrors() {
@@ -461,33 +576,239 @@ function drawChatErrors() {
     ['التفاصيل', r => `<td class="t" dir="ltr" style="font-size:12px">${esc(r.error)}${r.code ? `<div class="muted">${esc(r.code)}</div>` : ''}</td>`]]);
 }
 
-async function load() {
-  $('#err').textContent = '';
-  const tz = -new Date().getTimezoneOffset();
-  const r = await fetch(`/api/admin/stats?days=${$('#days').value}&tz=${tz}`);
-  if (r.status === 401) { $('#dash').hidden = true; $('#login').hidden = false; $('#pw').focus(); return; }
-  if (!r.ok) { $('#err').textContent = 'مقدرناش نجيب الأرقام (قاعدة البيانات مش بترد؟). جرب تحديث كمان شوية.'; return; }
-  data = await r.json();
-  $('#login').hidden = true; $('#dash').hidden = false;
-  draw();
-  loadCoupons();
-  loadBrands();
-  loadTraffic();
+
+
+function draw() {
+  const tot = Object.fromEntries(data.totals.map(t => [t.kind, t]));
+  const all = Object.fromEntries((data.everything || []).map(t => [t.kind, t]));
+  const v = tot.visit || {n: 0, people: 0}, tn = tot.turn || {n: 0, people: 0}, c = tot.click || {n: 0, people: 0};
+  const searches = (data.actions.find(a => a.action === 'search') || {n: 0}).n;
+  const src = Object.fromEntries((data.click_sources || []).map(r => [r.source, r]));
+  const chatClicks = (src.chat || {n: 0}).n;
+  const cap = (health || {}).capacity;
+  const tiles = [
+    ['زوار حقيقيين', data.people, `${num(v.n)} صفحة اتفتحت`, 'visitorsSec'],
+    ['اتكلموا مع الشات', tn.people, `${num(tn.n)} رسالة`, 'searchSec'],
+    ['عمليات بحث عن أسعار', searches, '', 'searchSec'],
+    ['ضغطات على لينكات المتاجر', c.n, `من ${num(c.people)} زائر`, 'storesSec'],
+    ['نسبة الضغط من البحث', searches ? chatClicks / searches * 100 : 0, `${num(chatClicks)} ضغطة على نتايج الشات`, 'storesSec', '٪'],
+    ['تابعوا سعر منتج', (tot.follow || {n: 0}).n, `${num(data.accounts.watches)} متابعة شغالة دلوقتي`, 'accountsSec'],
+    ['فاضل كام بحث النهارده', cap ? cap.searches : null, !health ? 'بيحمّل…' : !cap || cap.searches == null ? 'لسه مفيش أبحاث كفاية نحسب منها'
+      : `تقدير · السقف: ${cap.bound === 'llm' ? 'الموديلات' : 'خدمات البحث'}`, 'serverSec', '', !cap || cap.searches == null ? '؟' : null],
+  ];
+  $('#tiles').innerHTML = tiles.map(([k, n, s, sec, unit, text]) => `<div class="card tile click" data-open="${sec}" title="افتح التفاصيل"><div class="k">${k}</div><div class="v">${text ?? num(n)}${unit || ''}</div>${s ? `<div class="s">${s}</div>` : ''}</div>`).join('');
+  // what was left out, in one line under the period bar
+  const autoTurns = ((all.turn || {}).n || 0) - tn.n, autoClicks = ((all.click || {}).n || 0) - c.n;
+  const [since, until] = [data.since, data.until];
+  $('#counted').innerHTML = `${when(since)} ← ${when(until)} · ` + (data.auto
+    ? '<b>كل حاجة</b> (معاها الفحوصات الآلية والزوار المستبعدين)'
+    : `<b>زوار حقيقيين بس</b>${data.egypt ? ' من مصر' : ''}` + (autoTurns + autoClicks > 0 ? ` · اتشال ${num(autoTurns)} رسالة شات و${num(autoClicks)} ضغطة من فحوصات آلية أو زوار مستبعدين` : ''));
+  $('#affPill').innerHTML = data.affiliate_on ? '<span class="pill search">أكواد الشراكة: شغالة</span>'
+    : '<span class="pill bad" title="AFFILIATE_TAGS فاضي على Render: كل ضغطة على متجر مابتجيبش عمولة">أكواد الشراكة: مقفولة</span>';
+  $('#deviceState').innerHTML = data.this_device_hidden
+    ? '<span class="pill search">الجهاز ده مش بيتحسب ✓</span> <button class="mini" type="button" id="deviceToggle" data-mine="0">خليه يتحسب</button>'
+    : '<button class="mini" type="button" id="deviceToggle" data-mine="1">الجهاز ده بتاعي، متحسبهوش</button>';
+  if (data.first_at && data.since < data.first_at) $('#counted').innerHTML += ` · البيانات موجودة من ${day(data.first_at)} بس`;
+  drawChart();
+  $('#visitorsHead').textContent = `${num(data.people)} زائر`;
+  // where they came from
+  $('#sources').innerHTML = table(data.sources, [
+    ['من', r => `<td class="t">${esc(sourceName(r.source))}</td>`],
+    ['زيارات', r => `<td class="n">${num(r.n)}</td>`],
+    ['زوار', r => `<td class="n">${num(r.people)}</td>`]]);
+  const topSrc = data.sources.find(r => r.source);
+  $('#sourcesHead').textContent = topSrc ? `أكتر حد جايب ناس: ${topSrc.source}` : data.sources.length ? 'كلهم داخلين على اللينك على طول' : '';
+  const maxP = Math.max(0, ...data.pages.map(r => r.n));
+  $('#pages').innerHTML = table(data.pages, [
+    ['الصفحة', r => `<td class="t" dir="auto">${r.page === 'app' ? 'الأبلكيشن' : `<a href="${esc(r.page)}" target="_blank" rel="noopener">${esc(pageName(r.page))}</a>`}${bar(r.n, maxP)}</td>`],
+    ['مرات', r => `<td class="n">${num(r.n)}</td>`],
+    ['زوار', r => `<td class="n">${num(r.people)}</td>`]], 'لسه مفيش صفحات متسجلة (بتتسجل من دلوقتي لكل صفحات الموقع).');
+  $('#zones').innerHTML = share(data.zones || [], 'people', r => esc(country(r.tz)));
+  $('#devices').innerHTML = share(data.devices, 'people', r => r.device === 'mobile' ? 'موبايل أو تابلت' : 'كمبيوتر');
+  $('#browsers').innerHTML = share(data.browsers || [], 'people', r => esc(r.browser));
+  // searches
+  const maxS = Math.max(0, ...data.searches.map(r => r.n));
+  $('#searches').innerHTML = table(data.searches, [
+    ['الطلب', r => `<td class="t" dir="auto">${esc(r.request)}${bar(r.n, maxS)}</td>`],
+    ['مرات', r => `<td class="n">${num(r.n)}</td>`],
+    ['زوار', r => `<td class="n">${num(r.people)}</td>`],
+    ['نتايج', r => `<td class="n">${r.avg_results == null ? '' : num(r.avg_results)}</td>`],
+    ['آخر مرة', r => `<td class="n muted">${when(r.last)}</td>`]]);
+  $('#searchHead').textContent = `${num(searches)} بحث` + (data.empty_searches.length ? ` · ${num(data.empty_searches.length)} طلب مالقاش نتايج` : '');
+  $('#empty').innerHTML = table(data.empty_searches, [
+    ['الطلب', r => `<td class="t" dir="auto">${esc(r.request)}</td>`],
+    ['مرات', r => `<td class="n">${num(r.n)}</td>`],
+    ['آخر مرة', r => `<td class="n muted">${when(r.last)}</td>`]], 'كل عمليات البحث لقت نتايج.');
+  $('#actions').innerHTML = share(data.actions, 'n', r => esc(ACTIONS[r.action] || r.action));
+  // stores
+  const maxC = Math.max(0, ...data.stores.map(r => r.n));
+  $('#stores').innerHTML = table(data.stores, [
+    ['المتجر', r => `<td class="t">${esc(r.store || '؟')}${r.affiliate ? ' <span class="pill search">💰 عمولة</span>' : ''}${bar(r.n, maxC)}</td>`],
+    ['ضغطات', r => `<td class="n">${num(r.n)}</td>`],
+    ['زوار', r => `<td class="n">${num(r.people)}</td>`]], 'محدش ضغط على لينك متجر لسه.');
+  $('#storesHead').textContent = `${num(c.n)} ضغطة` + (data.stores[0] ? ` · أكتر متجر: ${data.stores[0].store}` : '');
+  $('#clickSources').innerHTML = share(data.click_sources || [], 'n', r => esc(SRC[r.source] || r.source));
+  $('#ranks').innerHTML = share(data.ranks, 'n', r => r.rank === 0 ? 'الأولى' : `رقم ${num(r.rank + 1)}`);
+  $('#products').innerHTML = table(data.products, [
+    ['المنتج', r => `<td class="t" dir="auto"><a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title || r.url)}</a></td>`],
+    ['المتجر', r => `<td>${esc(r.store)}</td>`],
+    ['السعر', r => `<td class="n">${money(r.price)}</td>`],
+    ['ضغطات', r => `<td class="n">${num(r.n)}</td>`],
+    ['آخر مرة', r => `<td class="n muted">${when(r.last)}</td>`]], 'محدش ضغط على منتج لسه.');
+  // recent activity
+  $('#recentHead').textContent = data.recent.length ? `آخر حاجة ${ago(data.recent[0].at)}` : 'مفيش نشاط';
+  $('#recent').innerHTML = table(data.recent, [
+    ['الوقت', r => `<td class="n muted">${when(r.at)}</td>`],
+    ['الزائر', r => `<td class="n"><button class="mini" type="button" data-visitor="${esc(r.client)}">${esc(r.client.replace(/^v/, '').slice(0, 6))}</button>${r.member ? ' <span class="pill search">بحساب</span>' : ''}</td>`],
+    ['عمل إيه', r => r.kind !== 'turn'
+      ? `<td><span class="pill search">${PRODUCT_KINDS[r.kind] || esc(r.kind)}</span> ${esc(r.store)}</td>`
+      : `<td><span class="pill ${r.action === 'search' ? 'search' : r.action === 'limit' ? 'limit' : ''}">${esc(ACTIONS[r.action] || r.action)}</span>${r.cached ? ' <span class="pill">من الكاش</span>' : ''}</td>`],
+    ['التفاصيل', r => r.kind !== 'turn'
+      ? `<td class="t" dir="auto"><a href="${safeUrl(r.detail)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title || r.detail)}</a> <span class="muted">${money(r.price)}</span></td>`
+      : `<td class="t" dir="auto">${esc(r.detail)}${r.request && r.request.toLowerCase() !== r.detail.toLowerCase() ? `<div class="muted">← ${esc(r.request)}</div>` : ''}${r.results != null ? ` <span class="muted">(${num(r.results)} نتيجة)</span>` : ''}</td>`]]);
+  // accounts
+  const a = data.accounts;
+  $('#accountsHead').textContent = `${num(a.users)} حساب · ${num(a.new_users)} جديد · ${num(a.watches)} متابعة سعر`;
+  $('#accounts').innerHTML = table([
+    ['حسابات كلهم', a.users], ['حسابات جديدة في المدة دي', a.new_users], ['سجلوا دخول في المدة دي', a.active_users],
+    ['منتجات بيتابعوا سعرها', a.watches], ['تنبيهات نزول سعر اتبعتت في المدة دي', a.alerts], ['محادثات محفوظة', a.saved_chats],
+    ['مواقع متقفلة (مش بتفتح)', data.blocked_sites]].map(([k, n]) => ({k, n})),
+    [['', r => `<td>${r.k}</td>`], ['', r => `<td class="n">${num(r.n)}</td>`]]);
+  // feedback
+  $('#feedbackHead').textContent = `${num(data.feedback.length)} رسالة · ${num(data.reports.length)} بلاغ`;
+  $('#feedback').innerHTML = table(data.feedback, [
+    ['', r => `<td class="n muted">${when(r.at)}<div><span class="pill">${esc(KINDS[r.kind] || r.kind)}</span></div></td>`],
+    ['الرسالة', r => `<td class="t" dir="auto">${esc(r.message)}${r.contact ? `<div class="muted">${esc(r.contact)}</div>` : ''}</td>`]], 'مفيش رسايل في المدة دي.');
+  $('#reports').innerHTML = table(data.reports, [
+    ['', r => `<td class="n muted">${when(r.at)}<div><span class="pill warn">${esc(REASONS[r.reason] || r.reason)}</span></div></td>`],
+    ['النتيجة', r => `<td class="t" dir="auto"><a href="${safeUrl(r.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(r.title)}</a> <span class="muted">${esc(r.store)} ${money(r.price)}</span><div class="muted">${esc(r.request)}</div></td>`]], 'مفيش بلاغات في المدة دي.');
+  drawChatErrors();
+  drawProblems();
+  drawLLM();
+  drawExcluded(autoTurns, autoClicks);
+  $('#updated').textContent = '· اتحدثت ' + new Date().toLocaleTimeString('ar-EG', {hour: 'numeric', minute: '2-digit'});
 }
 
-$('#login').addEventListener('submit', async e => {
-  e.preventDefault();
-  $('#loginErr').textContent = '';
-  const r = await fetch('/api/admin/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                             body: JSON.stringify({password: $('#pw').value})}).catch(() => null);
-  if (r && r.ok) { $('#pw').value = ''; return load(); }
-  $('#loginErr').textContent = !r ? 'مفيش اتصال، جرب تاني.' : r.status === 429 ? 'محاولات غلط كتير، جرب بعد ساعة.' : 'الباسورد غلط.';
-});
-$('#days').addEventListener('change', load);
-$('#refresh').addEventListener('click', load);
-$('#logout').addEventListener('click', async () => { await fetch('/api/admin/logout', {method: 'POST'}).catch(() => {}); location.reload(); });
-let traffic = null;
+function drawProblems() {
+  const probs = data.problems || [];
+  $('#problemsSummary').textContent = `تفاصيل الأخطاء (${num(probs.reduce((t, r) => t + r.n, 0))})`;
+  $('#problems').innerHTML = probs.length ? share(probs, 'n', r => `<span class="pill warn">${esc(PROBLEMS[r.kind] || r.kind)}</span> <span class="muted">آخر مرة ${when(r.last)}</span>`)
+    : '<p class="empty">مفيش مشاكل في المدة دي.</p>';
+  $('#problemLog').innerHTML = probs.length ? table(data.problem_log || [], [
+    ['الوقت', r => `<td class="n muted">${when(r.at)}</td>`],
+    ['المشكلة', r => `<td><span class="pill warn">${esc(PROBLEMS[r.kind] || r.kind)}</span></td>`],
+    ['التفاصيل', r => `<td class="t" dir="auto">${esc(r.detail)}${r.request ? `<div class="muted">${esc(r.request)}</div>` : ''}</td>`]]) : '';
+}
+
+function drawExcluded(autoTurns, autoClicks) {
+  const hidden = data.hidden || [];
+  $('#excludedHead').textContent = `${num(hidden.length)} زائر مستبعد` + (autoTurns > 0 ? ` · ${num(autoTurns)} رسالة آلية` : '');
+  $('#excludedCounts').innerHTML = data.auto ? '<p class="muted">انت مختار «ضم الفحوصات الآلية»: الأرقام فوق فيها كل حاجة.</p>'
+    : `<p>في المدة دي اتشال <b>${num(autoTurns)}</b> رسالة شات و<b>${num(autoClicks)}</b> ضغطة على متاجر جايين من فحوصات آلية أو زوار مستبعدين. علّم «ضم الفحوصات الآلية» فوق لو عايز تشوفهم.</p>`;
+  $('#hiddenList').innerHTML = table(hidden, [
+    ['الزائر', r => `<td class="n"><button class="mini" type="button" data-visitor="${esc(r.client)}">${esc(r.client.replace(/^v/, '').slice(0, 6))}</button></td>`],
+    ['مين', r => `<td>${esc(r.label)}</td>`],
+    ['من إمتى', r => `<td class="n muted">${when(r.at)}</td>`],
+    ['', r => `<td><button class="mini" type="button" data-unhide="${esc(r.client)}">رجّعه يتحسب</button></td>`]], 'مفيش زوار مستبعدين.');
+}
+
+// ---------- visitors one by one, each with its whole path ----------
+const vCode = c => esc(String(c).replace(/^v/, '').slice(0, 6));
+function drawVisitors() {
+  if (!visitorsData) return;
+  const q = $('#vsearch').value.trim().toLowerCase();
+  const list = visitorsData.visitors.filter(v => !q || [v.client, v.source, v.landing, v.browser, country(v.tz), ...v.asked].join(' ').toLowerCase().includes(q));
+  $('#vcount').textContent = `${num(list.length)} من ${num(visitorsData.total)}` + (visitorsData.total > visitorsData.visitors.length ? ` (بيظهر آخر ${num(visitorsData.visitors.length)})` : '');
+  $('#visitors').innerHTML = !list.length ? '<p class="empty">مفيش زوار في المدة دي.</p>' :
+    `<table><thead><tr><th>آخر مرة</th><th>الزائر</th><th>جه منين</th><th>على إيه</th><th>عمل إيه</th><th>دوّر على</th><th></th></tr></thead><tbody>` +
+    list.map(v => `<tr class="vrow" data-c="${esc(v.client)}">
+      <td class="n muted">${when(v.last)}${v.visits > 1 ? `<div>${num(v.visits)} زيارات</div>` : ''}</td>
+      <td class="n"><span class="pill">${vCode(v.client)}</span>${v.member ? ' <span class="pill search">بحساب</span>' : ''}${v.hidden ? ` <span class="pill warn">${esc(v.hidden)}</span>` : v.auto ? ' <span class="pill warn">آلي</span>' : ''}</td>
+      <td class="t">${esc(sourceName(v.source))}${v.landing ? `<div class="muted" dir="auto">أول صفحة: ${esc(pageName(v.landing))}</div>` : ''}</td>
+      <td>${v.device === 'mobile' ? '📱 موبايل' : v.device ? '💻 كمبيوتر' : '<span class="muted">؟</span>'}<div class="muted">${esc(v.browser)}${v.tz ? ' · ' + esc(country(v.tz)) : ''}</div></td>
+      <td class="n">${[v.pages && `${num(v.pages)} صفحة`, v.searches && `${num(v.searches)} بحث`, v.messages - v.searches > 0 && `${num(v.messages - v.searches)} رسالة`, v.clicks && `${num(v.clicks)} ضغطة`, v.follows && `${num(v.follows)} متابعة`].filter(Boolean).join(' · ') || '<span class="muted">—</span>'}</td>
+      <td class="t" dir="auto">${v.asked.map(esc).join('<br>') || '<span class="muted">—</span>'}</td>
+      <td>${v.hidden ? `<button class="mini" type="button" data-unhide="${esc(v.client)}">رجّعه</button>` : `<button class="mini" type="button" data-hide="${esc(v.client)}" title="ده مش زائر حقيقي (انت، صاحبك، أداة فحص): شيله من الأرقام">خبّيه</button>`}</td>
+    </tr>`).join('') + '</tbody></table>';
+}
+const STEP_TEXT = e => e.kind === 'visit' ? `فتح <b dir="auto">${esc(pageName(e.request) || 'صفحة')}</b>${e.detail && e.detail !== 'self' ? ` <span class="muted">(جاي من ${esc(e.detail)})</span>` : ''}`
+  : e.kind === 'turn' ? `${e.action === 'search' ? 'دوّر على' : esc(ACTIONS[e.action] || 'كتب')}: <b dir="auto">${esc(e.detail)}</b>${e.results != null ? ` <span class="muted">(${num(e.results)} نتيجة)</span>` : ''}`
+  : `${PRODUCT_KINDS[e.kind] || esc(e.kind)} <a href="${safeUrl(e.detail)}" target="_blank" rel="noopener noreferrer nofollow" dir="auto">${esc(e.title || e.detail)}</a> <span class="muted">${esc(e.store)} ${money(e.price)}</span>`;
+async function openPath(client, after) {
+  const old = document.querySelector(`tr.path[data-for="${CSS.escape(client)}"]`);
+  if (old) { old.remove(); after && after.classList.remove('open'); return; }
+  const row = document.createElement('tr'); row.className = 'path'; row.dataset.for = client;
+  row.innerHTML = `<td colspan="7"><span class="muted">بيحمّل…</span></td>`;
+  if (after) { after.after(row); after.classList.add('open'); }
+  const r = await fetch('/api/admin/visitor?client=' + encodeURIComponent(client)).catch(() => null);
+  const got = r && r.ok ? await r.json() : null;
+  const td = row.firstElementChild;
+  if (!got) { td.innerHTML = '<span class="err">مقدرناش نجيب خطواته.</span>'; return; }
+  let prev = 0;
+  td.innerHTML = got.events.length ? `<b>كل اللي عمله الزائر ${vCode(client)} (آخر ٦ شهور):</b><ol>` + got.events.map(e => {
+    const gap = prev && e.at - prev > 1800 ? `<li class="muted" style="list-style:none;margin:8px 0 2px">— زيارة تانية —</li>` : '';
+    prev = e.at;
+    return `${gap}<li><span class="muted">${when(e.at)}</span> · ${STEP_TEXT(e)}</li>`;
+  }).join('') + '</ol>' : '<span class="muted">مفيش خطوات متسجلة.</span>';
+}
+function showVisitor(client) {  // from "recent activity" or the hidden list: open the visitors section on that visitor
+  const sec = $('#visitorsSec'); sec.open = true;
+  const go = () => { $('#vsearch').value = client; drawVisitors(); const tr = document.querySelector(`tr.vrow[data-c="${CSS.escape(client)}"]`);
+    if (tr) { openPath(client, tr); tr.scrollIntoView({block: 'center'}); } };
+  visitorsData ? go() : loadVisitors().then(go);
+}
+
+// ---------- loading: only the numbers when the period changes; one request at a time ----------
+let ctrl = null, vctrl = null;
+function busy(on) { $('#loading').classList.toggle('on', on); $('#view').classList.toggle('dim', on); }
+async function load() {
+  if (ctrl) ctrl.abort();
+  ctrl = new AbortController();
+  const mine = ctrl;
+  $('#err').textContent = '';
+  busy(true);
+  try {
+    const r = await fetch('/api/admin/stats?' + query(), {signal: mine.signal});
+    if (r.status === 401) { $('#dash').hidden = true; $('#login').hidden = false; $('#pw').focus(); return; }
+    if (!r.ok) { $('#err').textContent = 'مقدرناش نجيب الأرقام (قاعدة البيانات مش بترد؟). جرب «تحديث» كمان شوية.'; return; }
+    data = await r.json();
+    $('#login').hidden = true; $('#dash').hidden = false;
+    draw();
+    visitorsData = null;
+    if ($('#visitorsSec').open) loadVisitors();
+  } catch (e) {
+    if (e.name !== 'AbortError') $('#err').textContent = 'مفيش اتصال بالسيرفر، جرب تاني.';
+  } finally {
+    if (ctrl === mine) { busy(false); ctrl = null; }
+  }
+}
+async function loadVisitors() {
+  if (vctrl) vctrl.abort();
+  vctrl = new AbortController();
+  $('#visitors').innerHTML = '<p class="muted">بيحمّل…</p>';
+  try {
+    const r = await fetch('/api/admin/visitors?' + query(), {signal: vctrl.signal});
+    if (!r.ok) { $('#visitors').innerHTML = '<p class="err">مقدرناش نجيب الزوار.</p>'; return; }
+    visitorsData = await r.json();
+    drawVisitors();
+  } catch (e) { if (e.name !== 'AbortError') $('#visitors').innerHTML = '<p class="err">مفيش اتصال.</p>'; }
+}
+async function loadHealth() {
+  const r = await fetch('/api/admin/health').catch(() => null);
+  if (!r || !r.ok) { $('#serverHead').textContent = 'مقدرناش نجيبها'; return; }
+  health = await r.json();
+  drawLimits(); drawJobs();
+  const out = (health.llm_limits || []).filter(m => m.out_until || (m.limit && !m.left)).length;
+  const late = (health.jobs || []).filter(j => j.late).length;
+  $('#serverHead').textContent = [out ? `${num(out)} موديل خلص حده` : 'الموديلات شغالة', late ? `${num(late)} شغل متأخر` : 'الشغل المجدول في معاده'].join(' · ');
+  if (data) draw();
+}
+const lazy = {visitors: () => visitorsData || loadVisitors(), traffic: () => trafficLoaded || loadTraffic(),
+              coupons: () => couponsLoaded || loadCoupons(), brands: () => brandsLoaded || loadBrands()};
+
+let traffic = null, trafficLoaded = false;
 async function loadTraffic() {
+  trafficLoaded = true;
   const r = await fetch(`/api/admin/traffic?tz=${-new Date().getTimezoneOffset()}`).catch(() => null);
   if (!r || !r.ok) return;
   traffic = await r.json();
@@ -529,7 +850,9 @@ $('#trafficCsv').addEventListener('click', () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'catchna-traffic.csv'; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
+let couponsLoaded = false, brandsLoaded = false;
 async function loadCoupons() {
+  couponsLoaded = true;
   const r = await fetch('/api/admin/coupons').catch(() => null);
   if (!r || !r.ok) return;
   const {coupons, now} = await r.json();
@@ -559,6 +882,7 @@ $('#couponList').addEventListener('click', async e => {
 });
 const BRAND_STATUS = {active: 'ظاهر', new: 'جديد (بيتقري المرة الجاية)', rejected: 'مرفوض', ig_new: 'انستجرام مستني موافقتك'};
 async function loadBrands() {
+  brandsLoaded = true;
   const r = await fetch('/api/admin/brands').catch(() => null);
   if (!r || !r.ok) return;
   const {brands} = await r.json();
@@ -586,9 +910,70 @@ $('#brandList').addEventListener('click', async e => {
   await fetch(`/api/admin/brands/${encodeURIComponent(b.dataset.b)}/${b.dataset.a}`, {method: 'POST'}).catch(() => {});
   loadBrands();
 });
-let resizeT; addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (data) drawChart(); }, 150); });
+
+$('#login').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#loginErr').textContent = '';
+  const r = await fetch('/api/admin/login', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                             body: JSON.stringify({password: $('#pw').value})}).catch(() => null);
+  if (r && r.ok) { $('#pw').value = ''; loadHealth(); return load(); }
+  $('#loginErr').textContent = !r ? 'مفيش اتصال، جرب تاني.' : r.status === 429 ? 'محاولات غلط كتير، جرب بعد ساعة.' : 'الباسورد غلط.';
+});
+$('#periods').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  period = b.dataset.p;
+  if (period === 'custom' && !custom) {
+    const t = new Date(), f = new Date(); f.setDate(f.getDate() - 6);
+    const iso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    custom = {from: iso(f), to: iso(t)};
+  }
+  drawPeriods(); saveView(); load();
+});
+$('#custom').addEventListener('submit', e => {
+  e.preventDefault();
+  let [f, t] = [$('#from').value, $('#to').value];
+  if (!f || !t) return;
+  if (f > t) [f, t] = [t, f];
+  custom = {from: f, to: t}; drawPeriods(); saveView(); load();
+});
+for (const id of ['#auto', '#egypt']) $(id).addEventListener('change', () => { saveView(); load(); });
+$('#refresh').addEventListener('click', () => { load(); loadHealth(); });
+$('#logout').addEventListener('click', async () => { await fetch('/api/admin/logout', {method: 'POST'}).catch(() => {}); location.reload(); });
+$('#vsearch').addEventListener('input', drawVisitors);
+document.addEventListener('click', async e => {
+  const t = e.target;
+  const tile = t.closest('[data-open]');
+  if (tile) { const s = document.getElementById(tile.dataset.open); s.open = true; s.scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
+  const dev = t.closest('#deviceToggle');
+  if (dev) {
+    dev.disabled = true;
+    await fetch('/api/admin/device', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({mine: dev.dataset.mine === '1'})}).catch(() => {});
+    return load();
+  }
+  const hide = t.closest('[data-hide]'), unhide = t.closest('[data-unhide]');
+  if (hide || unhide) {
+    e.stopPropagation();
+    (hide || unhide).disabled = true;
+    await fetch('/api/admin/hide', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({client: (hide || unhide).dataset[hide ? 'hide' : 'unhide'], label: 'خبيته من الأدمن', hide: !!hide})}).catch(() => {});
+    return load();
+  }
+  const who = t.closest('[data-visitor]');
+  if (who) return showVisitor(who.dataset.visitor);
+  const row = t.closest('tr.vrow');
+  if (row && !t.closest('a, button')) openPath(row.dataset.c, row);
+});
+document.querySelectorAll('details.sec').forEach(d => d.addEventListener('toggle', () => {
+  if (d.open && d.dataset.lazy && data) lazy[d.dataset.lazy]();
+  if (d.open && d.id === 'chartSec' && data) drawChart();
+  saveView();
+}));
+let resizeT; addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (data && $('#chartSec').open) drawChart(); }, 150); });
 $('#metricTabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { metric = b.dataset.m; drawChart(); } });
-load().catch(() => { $('#login').hidden = false; });
+for (const id of saved.open || ['visitorsSec']) { const d = document.getElementById(id); if (d) d.open = true; }
+drawPeriods();
+load().then(() => { if (data) { loadHealth(); document.querySelectorAll('details.sec[open][data-lazy]').forEach(d => lazy[d.dataset.lazy]()); } })
+  .catch(() => { $('#login').hidden = false; });
 </script>
 </body>
 </html>

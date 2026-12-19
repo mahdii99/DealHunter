@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 const String apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https://catchna.com');
 
 const _cookieName = 'dh_session';
+const _visitorName = 'dh_v';
 const _userAgent = 'Catchna-App/1.0';
 
 class ApiError implements Exception {
@@ -75,19 +76,38 @@ class Api {
 
   final http.Client _client = http.Client();
   String? _session;
+  // the same visitor number the site keeps in a cookie (main.VISITOR_COOKIE): one phone is one visitor on /admin
+  String _visitor = '';
 
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
     _session = prefs.getString(_cookieName);
+    _visitor = prefs.getString(_visitorName) ?? '';
+    if (_visitor.isEmpty) {
+      _visitor = newId().substring(0, 16);
+      await prefs.setString(_visitorName, _visitor);
+    }
+  }
+
+  /// The app was opened: counted on /admin like a page of the site (nothing personal: the visitor number only).
+  Future<void> countVisit() async {
+    try {
+      await post('/api/event', {'kind': 'visit', 'page': 'app', 'mobile': true, 'tz': DateTime.now().timeZoneName});
+    } catch (_) {}
   }
 
   bool get hasSession => _session != null;
+
+  String get _cookies => [
+        if (_visitor.isNotEmpty) '$_visitorName=$_visitor',
+        if (_session != null) '$_cookieName=$_session',
+      ].join('; ');
 
   Map<String, String> _headers({bool json = false}) => {
         'User-Agent': _userAgent,
         'Accept': 'application/json',
         if (json) 'Content-Type': 'application/json',
-        if (_session != null) 'Cookie': '$_cookieName=$_session',
+        if (_cookies.isNotEmpty) 'Cookie': _cookies,
       };
 
   Future<void> _keepSession(http.BaseResponse r) async {
