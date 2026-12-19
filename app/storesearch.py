@@ -29,7 +29,7 @@ from urllib.parse import quote_plus, urlparse
 
 import httpx
 
-from . import db, fetchers, llm, market, trust
+from . import db, fetchers, llm, market, netguard, trust
 from .catalog import BOT_HEADERS, read_listing
 from .stores import shopify
 from .utils import join_url
@@ -211,7 +211,7 @@ async def discover_due(most: int = DISCOVER_PER_RUN, only: list[str] | None = No
         if only or not saved or now - saved.get("checked_at", 0) > wait * 86400:
             due.append((d, s))
     report = {}
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         for d, s in due[:most]:
             await llm.shopper_first()
             got = await discover(client, d, s["titles"])

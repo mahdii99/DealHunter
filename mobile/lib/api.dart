@@ -11,6 +11,8 @@ const String apiBase = String.fromEnvironment('API_BASE', defaultValue: 'https:/
 
 const _cookieName = 'dh_session';
 const _visitorName = 'dh_v';
+const _visitorSeen = 'dh_v_seen';
+const _visitorDays = 180; // the same as the site's cookie (main.TRACK_JS) and /privacy
 const _userAgent = 'Catchna-App/1.0';
 
 class ApiError implements Exception {
@@ -85,10 +87,14 @@ class Api {
     final prefs = await SharedPreferences.getInstance();
     _session = prefs.getString(_cookieName);
     _visitor = prefs.getString(_visitorName) ?? '';
-    if (_visitor.isEmpty) {
+    // like the site's cookie: the number lasts 180 days from the last time the app was opened, then a new one
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final last = prefs.getInt(_visitorSeen) ?? 0;
+    if (_visitor.isEmpty || (last > 0 && now - last > _visitorDays * 86400000)) {
       _visitor = newId().substring(0, 16);
       await prefs.setString(_visitorName, _visitor);
     }
+    await prefs.setInt(_visitorSeen, now);
   }
 
   /// The app was opened: counted on /admin like a page of the site (nothing personal: the visitor number only).

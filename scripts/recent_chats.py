@@ -5,11 +5,14 @@ shoppers (their answers included). Reads the site database (DATABASE_URL), chang
 Usage: python -m scripts.recent_chats [--days N] [--out file.json]
 
 The output holds what shoppers wrote, so the workflow (recent-chats.yml) encrypts it with the reviewer's public key
-before uploading: the repository is public and so are its run files. No emails or names: visitors are the hashed ids
-the events table already keeps, signed-in shoppers their account id.
+before uploading: the repository is public and so are its run files. Only what a review needs leaves the database
+(outside review 2026-12-19): no emails or names; visitors and signed-in shoppers get numbers that hold for this file
+only (never the site's visitor cookie id or account id, so nothing links back to a person or across exports); emails
+and phone numbers typed in messages, feedback and saved chats are blanked; at most MAX_DAYS back.
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -20,11 +23,42 @@ def _arg(name: str, default: str) -> str:
     return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
 
 
+MAX_DAYS = 7
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_PHONE = re.compile(r"(?<!\d)(?:\+|00)?\d(?:[\s-]?\d){9,13}(?!\d)")  # 10+ digits: phones, cards, national ids
+_URL_OR_PRIVATE = re.compile(rf"(https?://\S+)|{_EMAIL.pattern}|{_PHONE.pattern}")
+
+
+def _scrub(v):
+    """Strings with emails and phone-like numbers blanked, in nested data too."""
+    if isinstance(v, str):  # (links kept whole: product ids in store addresses are long numbers too)
+        return _URL_OR_PRIVATE.sub(lambda m: m.group(0) if m.group(1) else "[إيميل]" if "@" in m.group(0) else "[رقم]", v)
+    if isinstance(v, list):
+        return [_scrub(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _scrub(x) for k, x in v.items()}
+    return v
+
+
+class _Alias:
+    """The same person gets the same number in this file, and a different one in the next export."""
+
+    def __init__(self, prefix: str):
+        self.prefix, self.ids = prefix, {}
+
+    def __call__(self, key) -> str | None:
+        if key in (None, ""):
+            return None
+        return self.ids.setdefault(key, f"{self.prefix}{len(self.ids) + 1}")
+
+
 def _when(t: float) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.gmtime(t + 2 * 3600))  # Cairo time (UTC+2)
 
 
 def collect(days: float) -> dict:
+    days = min(max(days, 0.0), MAX_DAYS)
+    visitor, member_of = _Alias("v"), _Alias("u")
     since = time.time() - days * 86400
     run = db._db.run
     hidden = {c for (c,) in run("SELECT client FROM hidden_visitors")}
@@ -40,9 +74,9 @@ def collect(days: float) -> dict:
         elif kind == "chat_error":
             row.update(type="error", kind=action, where=title, store=store, status=results, detail=detail,
                        request=request)
-            errors.append(row)
+            errors.append(_scrub(row))
         elif kind == "problem":
-            problems.append({"at": row["at"], "kind": action, "detail": detail, "request": request})
+            problems.append(_scrub({"at": row["at"], "kind": action, "detail": detail, "request": request}))
             continue
         elif kind == "llm":
             if action != "turn":
@@ -50,7 +84,7 @@ def collect(days: float) -> dict:
             row.update(type="llm", calls=results, request=request)
         elif kind == "click":
             row.update(type="click", store=store, product=title, request=request, place=results)
-        visitors.setdefault(client, []).append(row)
+        visitors.setdefault(client, []).append(_scrub(row))
     chats = []
     for user, cid, title, data, updated in run("SELECT user_id, id, title, data, updated_at FROM chats "
                                                  "WHERE updated_at > ? ORDER BY updated_at", (since,)):
@@ -58,14 +92,15 @@ def collect(days: float) -> dict:
             data = json.loads(data)
         except ValueError:
             pass
-        chats.append({"user": user, "id": cid, "title": title, "updated": _when(updated), "data": data})
-    reports = [dict(zip(("at", "reason", "request", "url", "store", "title", "price", "client"), (_when(r[0]),) + r[1:]))
+        chats.append(_scrub({"user": member_of(user), "title": title, "updated": _when(updated), "data": data}))
+    reports = [_scrub(dict(zip(("at", "reason", "request", "url", "store", "title", "price", "client"),
+                               (_when(r[0]),) + r[1:-1] + (visitor(r[-1]),))))
                for r in run("SELECT at, reason, request, url, store, title, price, client FROM reports WHERE at > ? "
                             "ORDER BY at", (since,))]
-    feedback = [dict(zip(("at", "kind", "message", "lang", "client"), (_when(r[0]),) + r[1:]))
+    feedback = [_scrub(dict(zip(("at", "kind", "message", "lang", "client"), (_when(r[0]),) + r[1:-1] + (visitor(r[-1]),))))
                 for r in run("SELECT at, kind, message, lang, client FROM feedback WHERE at > ? ORDER BY at", (since,))]
     return {"since": _when(since), "days": days,
-            "visitors": [{"client": c, "hidden": c in hidden, "rows": rows} for c, rows in visitors.items()
+            "visitors": [{"client": visitor(c), "hidden": c in hidden, "rows": rows} for c, rows in visitors.items()
                          if any(r["type"] in ("turn", "error") for r in rows)],
             "errors": errors, "problems": problems, "chats": chats, "reports": reports, "feedback": feedback}
 

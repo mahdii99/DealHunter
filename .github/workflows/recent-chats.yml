@@ -1,6 +1,7 @@
 # Run by hand: the shoppers' recent chats (what they wrote, what the agent did, errors, reports, saved chats) for the
 # owner's review (scripts/recent_chats.py). The file holds shoppers' words and the repository is public, so it is
-# uploaded only encrypted with the public key given here (openssl: random AES key, wrapped with the RSA key).
+# uploaded only encrypted, and only to one approved reviewer key kept in the repository (scripts/recent_chats_reviewer.pub,
+# its private half held by the owner): a key typed at run time is never used. Only the repository owner can run it.
 name: recent chats
 on:
   workflow_dispatch:
@@ -8,13 +9,11 @@ on:
       days:
         description: "How many days back"
         default: "3"
-      public_key:
-        description: "Reviewer's RSA public key (PEM, one line is fine: spaces for newlines)"
-        required: true
 permissions:
   contents: read
 jobs:
   export:
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -29,16 +28,9 @@ jobs:
           DAYS: ${{ inputs.days }}
         run: python -m scripts.recent_chats --days "$DAYS" --out /tmp/chats.json
       - name: Encrypt
-        env:
-          KEY: ${{ inputs.public_key }}
         run: |
-          python3 - <<'PY'
-          import os, re
-          k = os.environ["KEY"].strip()
-          body = re.sub(r"-----[A-Z ]+-----|\s", "", k)
-          lines = [body[i:i + 64] for i in range(0, len(body), 64)]
-          open("/tmp/key.pub", "w").write("-----BEGIN PUBLIC KEY-----\n" + "\n".join(lines) + "\n-----END PUBLIC KEY-----\n")
-          PY
+          openssl pkey -pubin -in scripts/recent_chats_reviewer.pub -noout
+          cp scripts/recent_chats_reviewer.pub /tmp/key.pub
           mkdir out
           openssl rand -hex 32 > /tmp/aes.key
           openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/chats.json -out out/chats.json.enc -pass file:/tmp/aes.key

@@ -29,7 +29,7 @@ from urllib.parse import quote_plus, unquote, urlparse
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from . import answer_lang, buybox, pricemodel
+from . import answer_lang, buybox, netguard, pricemodel
 from . import cards as cards_mod
 from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
 from . import extract as extract_mod
@@ -2825,7 +2825,7 @@ async def _store_search(queries: list[str], minp=None, maxp=None,
     if not urls:
         return [], {}
     t = time.monotonic()
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         sem = asyncio.Semaphore(4)
 
         async def fetch(u: str):
@@ -2955,7 +2955,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
     focus = " ".join(web_queries)
     t = time.monotonic()
     errors: dict[str, str] = {}
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         # Two groups searched side by side: famous stores, and every other shop. The judge compares them all.
         blocked = await _blocked_sites()  # sites we couldn't open in earlier searches: don't spend searches on them
         famous = [d for d in famous or trust.FAMOUS_SITES if d not in blocked]
@@ -3319,7 +3319,7 @@ def _remember_sites(urls: list[str], products: list[Product], errors: dict[str, 
 async def _search_all(queries: list[str]) -> tuple[list[Product], dict[str, str]]:
     """Fallback without a web-search key: the built-in direct store searches."""
     t = time.monotonic()
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         jobs = [(s, q) for q in queries for s in ALL_STORES]
         results = await asyncio.gather(*(s.search(client, q) for s, q in jobs), return_exceptions=True)
     products, errors, seen = [], {}, set()
@@ -5856,7 +5856,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
     early: list[asyncio.Future] = []
     if (me := asyncio.current_task()) is not None:  # the shopper left: no LLM read keeps running for them
         me.add_done_callback(lambda _: [t.cancel() for t in early])
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         sem = asyncio.Semaphore(8)
         deadline = PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE
         retry = []
@@ -6304,9 +6304,14 @@ LINK_PAGE_TIMEOUT = 20.0  # the shopper waits for this one page only
 async def check_link(url: str, options: str = "") -> tuple[Product | None, str]:
     """Opens the page the shopper sent and reads its own product's price the way a search checks an offer: from the
     page's product data, the store's learned reader or buy box, or an LLM read of the page just opened. Returns (the
-    offer, verified, with that price) or (None, why: "refused" / "open" / "sold_out" / "option" / "no_price")."""
+    offer, verified, with that price) or (None, why: "refused" / "open" / "sold_out" / "option" / "no_price").
+    Only public internet addresses are opened, every redirect checked too (app/netguard.py): a pasted link that
+    points at, or redirects to, this server or a private network is answered as a page that didn't open."""
+    if not await netguard.allowed(url):
+        log.warning("agent: the shopper's link is not a public address: not opened")
+        return None, "open"
     try:
-        async with httpx.AsyncClient() as client:
+        async with netguard.guarded_client() as client:
             products, html = await _open_page(client, asyncio.Semaphore(1), url, timeout=LINK_PAGE_TIMEOUT,
                                               even_slow=True)
     except (RobotsDisallowed, RobotCheck):
@@ -7750,7 +7755,7 @@ async def probe_pages(urls: list[str], wanted: str = "") -> dict:
         row["remembered"] = dict(_host(url))
         return row
 
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         rows = await asyncio.gather(*(one(client, u) for u in urls))
     return {"pages": list(rows)}
 
@@ -7799,7 +7804,7 @@ async def probe_load(n: int = 12, together: bool = True) -> dict:
 
     watcher = asyncio.create_task(watch())
     t = time.monotonic()
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         sem = asyncio.Semaphore(MAX_PAGES if together else 1)
         out = await asyncio.gather(*(one(client, sem, u) for u in urls))
     stop.set()
