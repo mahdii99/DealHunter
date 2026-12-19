@@ -1304,6 +1304,15 @@ class Shown:
                 self.offers[_page_id(r["url"]) or r["url"]] = dict(r)
         return data
 
+    def mark(self, picks: list[Product]) -> None:
+        """The judge's word on offers already shown before it read them (its note, a used / old mark, an
+        alternative): kept on their shown copy, which is what comes back when their page can't be checked now
+        (live 2026-12-19: an old Dell Latitude shown first from our price pages, unmarked again in the answer)."""
+        for p in picks:
+            if (r := self.offers.get(_vid(p))) is not None:
+                r.update({k: getattr(p, k) for k in ("note", "condition", "unconfirmed", "alternative", "variant",
+                                                     "best_deal") if getattr(p, k) is not None})
+
     def contradicts(self, title: str) -> bool:
         """The title says it lacks what was asked, or that it's made only for the other one of women and men (live
         2026-12-09: men's jackets shown first for "جاكيت شتوي حريمي", then gone from the answer)."""
@@ -4293,6 +4302,10 @@ NEW_LOOK_NOTE = ("A first look at these candidates kept only old models or used 
                  "with \"sure\": false when it's borderline. Still drop wrong products, accessories and old or used "
                  "ones.\n")
 
+OVER_LOOK_NOTE = ("Nothing fits the shopper's budget. These candidates cost a little more than it ON PURPOSE: judge them "
+                  "on everything else (the kind, size, features asked for) and ignore the budget and any 'cheaper' "
+                  "wish; the ones you keep are shown marked as a bit over the budget.\n")
+
 
 def _old_or_used(p: Product) -> bool:
     return p.condition in SECONDHAND or OLD_MODEL_NOTE in (p.note or "")
@@ -4391,8 +4404,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             + (f" | link: {_slug(p.url)[:90]}" if _slug_adds(p) else "")
             for i, p in enumerate(fresh))
         before = [q for q in (known or []) + picks]
-        second = (NEW_LOOK_NOTE if plan.get("_second_look") == "new" else SECOND_LOOK_NOTE if plan.get("_second_look")
-                  else "")
+        second = {"new": NEW_LOOK_NOTE, "over": OVER_LOOK_NOTE}.get(plan.get("_second_look"),
+                                                                     SECOND_LOOK_NOTE if plan.get("_second_look") else "")
         known_text = second + (("Offers for this request already checked on their store pages (for comparison and "
                                 "your summary; they are NOT candidates, never return them):\n"
                                 + "\n".join(f"- [{q.store}] {_paid(q):g} | {q.title[:100]}" for q in before[:12])
@@ -4837,6 +4850,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                                                  second_look=True)
         if not picks and firsts:  # a judge that kept nothing at all proves nothing about our price pages' offers
             shown_ledger.refused -= {_vid(p) for p in firsts}
+        shown_ledger.mark(picks)
         early = await first if first and pre else None
         judged = _dedupe(list(pre["pool"]) + products) if pre else products
         kept = picks + ((early["shown"] + early["later"]) if early else [])
@@ -5374,8 +5388,8 @@ async def _over_budget_found(products: list[Product], plan: dict, raw: str, minp
         return []
     try:
         review: dict = {}
-        _, fits, _, _, _ = await _judge(near, {**plan, "max_price": None}, raw, minp, None, codes, web_queries, vkey,
-                                        info=review)
+        _, fits, _, _, _ = await _judge(near, {**plan, "max_price": None, "_second_look": "over"}, raw, minp, None,
+                                        codes, web_queries, vkey, info=review)
         if review.get("failed"):  # (no model judged them: a guess by words is no fit over the budget)
             return []
         _label_other_models(fits, raw)
@@ -6326,7 +6340,14 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         looked = {"للسعة اللي طلبتها": "السعة اللي طلبتها", "للموديل ده": "الموديل ده"}.get(what, "اللي طلبته بالظبط")
         return (f"لسه بنراجع باقي المتاجر وبندوّر على {looked}. لحد دلوقتي دي أقرب "
                 f"بدائل لقيناها ومتعلم على كل واحدة إنها بديل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
-    if not exact and all(p.condition in SECONDHAND for p in picks):
+    if not exact and any(_old_or_used(p) for p in picks) and not all(_old_or_used(p) for p in picks):
+        # used ones with the specs asked and new ones below them (live 2026-12-19: a new Asus at 19,999 among used
+        # Latitudes under "مفيش تطابق مؤكد"): what the cards are, said plainly
+        best = min(picks, key=_paid)
+        return (f"مالقيناش جديد بالشروط دي كلها في المتاجر اللي دورنا فيها، فدي أقرب اختيارات: مستعمل أو متجدد "
+                f"(مكتوب على كل واحد حالته) وجديد بمواصفات أقل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}"
+                ).strip()
+    if not exact and all(_old_or_used(p) for p in picks):
         # used ones in the budget ARE the answer when no new one is sold at that price: said plainly, not "no match"
         best = min(picks, key=_paid)
         return (f"مالقيناش جديد بالشروط دي في المتاجر اللي دورنا فيها، فدي أجهزة مستعملة أو متجددة ومكتوب على كل واحدة "

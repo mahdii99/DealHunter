@@ -164,3 +164,24 @@ def test_ledger_keeps_the_latest_showing_of_an_offer():
     seen.note({"results": [{**row, "note": agent.OLD_MODEL_NOTE, "condition": "maybe used"}]})
     kept = seen.keep([])
     assert kept[0].condition == "maybe used" and agent.OLD_MODEL_NOTE in kept[0].note
+
+
+def test_judges_word_reaches_an_offer_shown_before_it():
+    seen = agent.Shown("")
+    row = {"title": "Dell Latitude E5540 Intel Core i5", "price": 13950, "store": "Amazon.eg",
+           "url": "https://www.amazon.eg/dp/B09BBW4G54"}
+    seen.note({"results": [row]})
+    p = Product(title=row["title"], price=13950, store="Amazon.eg", url=row["url"], note=agent.OLD_MODEL_NOTE,
+                condition="maybe used")
+    seen.mark([p])
+    kept = seen.keep([])
+    assert kept[0].condition == "maybe used" and agent._old_or_used(kept[0])
+
+
+def test_summary_says_used_and_new_below_the_specs():
+    used = Product(title="Dell Latitude 5410", price=13000, store="laptopmasr.com", url="https://laptopmasr.com/a",
+                   alternative=True, condition="maybe used", note=agent.OLD_MODEL_NOTE)
+    new = Product(title="Asus Vivobook Go 15 i3-N305", price=19999, store="B.TECH", url="https://btech.com/a",
+                  alternative=True)
+    text = agent._honest_summary("", [used, new])
+    assert "مفيش تطابق مؤكد" not in text and "مستعمل أو متجدد" in text and "13,000" in text
