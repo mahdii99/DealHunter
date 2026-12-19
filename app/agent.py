@@ -4995,6 +4995,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif not picks and not re.sub(r"\([^)]*\)", "", summary or "").strip():  # (only "removed N sold out" said)
         # never an empty answer with no word on why (live 2026-12-10: sneakers size 46, "reviewed 50" and nothing else)
         summary = (NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "") + " " + (summary or "")).strip()
+    if not picks:  # lines about cards that went since (narrower-kind alternatives, live 2026-12-19: "دي أقرب بدائل ليه،
+        # أرخصها 2,310" over an empty answer) never stay
+        summary = _without_card_lines(summary)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     _drop(fast)  # the index's preview: the full answer replaces it now
@@ -6070,6 +6073,15 @@ def _names_unshown(sentence: str, picks: list[Product]) -> bool:
 
 
 ALTS_BELOW = "وتحت النتايج دي فيه بدائل قريبة"
+
+
+_CARD_LINES = re.compile(r"بدائل|بديل|ضفتلك|أرخصها|ارخصها|أرخص سعر|ارخص سعر|مكتوب على كل|متعلم علي|تحت النتايج")
+
+
+def _without_card_lines(summary: str) -> str:
+    """The summary's sentences that don't speak of cards on screen (for an answer left with none)."""
+    parts = re.split(r"(?<=[.!؟?])\s+", summary or "")
+    return " ".join(x for x in parts if x and not _CARD_LINES.search(x)).strip()
 
 
 _NOTHING_FITS = re.compile(r"مفيش\s+(?:اي\s+|أي\s+)?(?:عروض|عرض|نتايج|نتائج|حاجه|حاجة|منتجات|موبايلات|تطابق)|"
