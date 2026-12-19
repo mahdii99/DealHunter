@@ -1096,7 +1096,9 @@ with "small": true (it goes after the full-size ones), never as the first offers
 An electronic device whose model is several years old and no longer made new (a laptop of an old CPU generation, an
 old business line like a 2013-2018 Latitude/EliteBook/ThinkPad, a phone two or more generations back) is almost
 always used or refurbished when sold today, even if its title doesn't say so: keep it only with "old": true (it goes
-after the new ones, marked), and never leave out a current new model that fits in favour of such an old one.
+after the new ones, marked), and never leave out a current new model that fits in favour of such an old one. A model
+still made and sold new by a big retailer (an entry Celeron / Athlon / Pentium laptop, a budget phone) is NOT old,
+however weak: never "old": true for it, say what it's good for instead.
 Write every Arabic text in Egyptian colloquial (عامية مصرية, not فصحى) and never guess if the shopper is a man or a
 woman: no gendered address or forms about them ("كنتِ", "تبحثين", "يا باشا", "ليكي"), unless they said it. Reply JSON:
 {{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check",
@@ -3837,11 +3839,15 @@ def _judge_flags(p: Product, v: dict) -> None:
             _add_note(p, COPY_NOTE)
     if v.get("other") and not p.variant:
         p.variant, p.best_deal = OTHER_KIND_LABEL, False
-    if v.get("old") and p.condition is None:  # an old device model sold today: most likely used or refurbished
+    own = (v.get("note") or p.note or "").replace(OLD_MODEL_NOTE, "")
+    if v.get("old") and p.condition is None and not _SAYS_NEW_NOTE.search(own):
+        # an old device model sold today: most likely used or refurbished (never when the judge's own note calls it
+        # new: live 2026-12-19, "لابتوب جديد ببروسيسور سيليرون" at B.TECH marked old, after the used Latitudes)
         p.condition, p.best_deal = "maybe used", False
         _add_note(p, OLD_MODEL_NOTE)
     if v.get("small") and not p.variant:  # a decant or a sample of the product: after the full-size ones
         p.variant, p.best_deal = SMALL_SIZE_LABEL, False
+_SAYS_NEW_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<!مش هو )(?<![\u0600-\u06ff])جديد(?!\s*(?:لنج|زي))|\bbrand[\s-]?new\b", re.I)
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
 
 
@@ -3929,6 +3935,11 @@ def _size_off(title: str, eng: str) -> tuple[str, str | None] | None:
                 return want, got
             continue
         if names_a_size(title, u):
+            return want, None
+        # a washer's kilos written as liters by the store (B.TECH: "Fresh Top Load washing Machine , 6 Liter" for
+        # "7 كيلو", live 2026-12-19 shown as the best deal): another small number in liters is another size
+        if u == "kg" and (m := re.search(r"(?<![\d.])(\d{1,2}(?:\.\d)?)\s*-?\s*(?:liters?|litres?|لتر)", title, re.I)) \
+                and float(m.group(1)) != float(n):
             return want, None
     return None
 
@@ -4476,6 +4487,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                         p.kind = str(m.get("kind") or "").strip().lower()[:40] or None if set_kinds(plan) else None
                     p.note = m.get("note")
                     p.unconfirmed = m.get("sure") is False
+                    if _CHECK_WORDS.search(p.note or ""):  # (an offer its own note says to check is no best deal)
+                        p.best_deal = False
                     if p.unconfirmed and _names_code(p, codes):
                         # the requested model's own number is on the listing: the exact product, whatever the
                         # judge's note says (live 2026-11-24: Fresh FTM-8S flagged "model doesn't match")
