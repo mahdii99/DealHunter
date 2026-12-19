@@ -811,6 +811,20 @@ def need_queries(plan: dict) -> None:
     names = [n for n in names if n and n.lower() not in {q.lower() for q in queries}]
     if plan.get("need_based") is True and not set_kinds(plan) and len(queries) == 1 and len(names) >= 2:
         plan["web_queries"] = queries + names[:MAX_WEB_QUERIES - 1]
+    elif kinds := set_kinds(plan):
+        # a set searched with fewer queries than kinds (live 2026-12-19: one perfume query for "بتحب الميكب
+        # والبرفانات", 5 perfumes and no makeup): every kind no query names gets one, the planner's product of that
+        # kind or else the kind itself
+        def joined(text: str) -> str:
+            return re.sub(r"[^a-z]", "", english_words(text).lower() + " " + _fold(text))
+
+        for kind in kinds:
+            words = {w.replace(" ", "") for w in re.findall(r"[a-z]{3,}(?: up)?", kind.lower())} - _KIND_FILLER
+            if not words or any(w in joined(q) for w in words for q in queries) or len(queries) >= MAX_KINDS:
+                continue
+            queries.append(next((n for n in names if any(w in joined(n) for w in words)), kind))
+            log.info("agent: kind %r had no web query: %r searched too", kind, queries[-1])
+        plan["web_queries"] = queries
 
 
 OWN_WORDS_MAX = 3  # a product named in a few words is searched as written; a longer message describes a need
@@ -4267,6 +4281,17 @@ SECOND_LOOK_NOTE = ("A first look at these candidates kept almost nothing, which
                     "for and doesn't SHOW it misses a requirement (a title that leaves a detail unsaid fits, with "
                     "\"sure\": false). Still drop wrong products, other brands and other variants.\n")
 
+NEW_LOOK_NOTE = ("A first look at these candidates kept only old models or used / refurbished devices, and the shopper "
+                 "didn't ask for used. Look again at these, which aren't said to be used: keep every NEW one of the "
+                 "kind asked for that can do what the shopper needs, even if it's weaker on paper than the old ones "
+                 "(say in the note what to know, e.g. that its memory is only enough for office work and browsing), "
+                 "with \"sure\": false when it's borderline. Still drop wrong products, accessories and old or used "
+                 "ones.\n")
+
+
+def _old_or_used(p: Product) -> bool:
+    return p.condition in SECONDHAND or OLD_MODEL_NOTE in (p.note or "")
+
 
 def _without_options(raw: str, picked: list[str]) -> str:
     """The request as the judge reads it: the size the shopper picks on the page is on its own line, not in the
@@ -4332,7 +4357,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     fresh = []
     for p in pool:
         v = _known_verdict(saved.get(_vid(p)), p)
-        if v is None:
+        if v is None or plan.get("_second_look") and not v.get("fit"):  # (a second look is at the refused ones:
+            # their saved refusal from the first look would answer it without one)
             fresh.append(p)
         elif v.get("fit"):
             p.note, p.unconfirmed = v.get("note"), not v.get("sure")
@@ -4360,7 +4386,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             + (f" | link: {_slug(p.url)[:90]}" if _slug_adds(p) else "")
             for i, p in enumerate(fresh))
         before = [q for q in (known or []) + picks]
-        second = (SECOND_LOOK_NOTE if plan.get("_second_look") else "")
+        second = (NEW_LOOK_NOTE if plan.get("_second_look") == "new" else SECOND_LOOK_NOTE if plan.get("_second_look")
+                  else "")
         known_text = second + (("Offers for this request already checked on their store pages (for comparison and "
                                 "your summary; they are NOT candidates, never return them):\n"
                                 + "\n".join(f"- [{q.store}] {_paid(q):g} | {q.title[:100]}" for q in before[:12])
@@ -4493,8 +4520,26 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 more = [p for p in more if not p.alternative]
                 log.info("agent: a second look at %d offers the judge left out kept %d", len(rest), len(more))
                 picks += more
-            except llm.LLMError as e:
+            except Exception as e:  # (never costs the answer)
                 log.info("agent: second look failed: %s", e)
+    if (second_look and fresh and not plan.get("_second_look") and info is not None and not info.get("failed")
+            and picks and all(_old_or_used(p) for p in picks)
+            and not _WANTS_USED.search(_fold(" ".join([raw, str(plan.get("request") or "")])))):
+        # every offer kept is an old model or used while new ones of the kind were among the candidates (live
+        # 2026-12-19: 10 old Latitudes and EliteBooks for "تجارة، وورد وإكسل وتصفح" under 20 thousand, new Asus
+        # laptops at B.TECH left out): one more look at the new ones, the shopper's choice comes first
+        rest = [p for p in fresh if not any(p is q for q in picks) and not _WANTS_USED.search(_fold(p.title))
+                and (p.trusted or (p.trust_score or 0) >= 60)]
+        if rest:
+            try:
+                _, more, _, _, _ = await _judge(rest[:SECOND_LOOK_MAX], {**plan, "_second_look": "new"}, raw, minp,
+                                                maxp, codes, web_queries, vkey, known=(known or []) + picks, info={},
+                                                budget=budget)
+                more = [p for p in more if not _old_or_used(p)]
+                log.info("agent: a look at %d new offers beside only old or used ones kept %d", len(rest), len(more))
+                picks = more + picks
+            except Exception as e:  # (never costs the answer)
+                log.info("agent: new offers' look failed: %s", e)
     if not picks and not known and pool:
         # the judge (now or a verdict kept from an earlier search of the same request) kept nothing, while offers
         # say the very product asked for: its brand, its name and its size (live 2026-12-02: "برفان ديور سوفاج 100
@@ -5023,6 +5068,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         # other choice shown). Each is an alternative marked "a bit over your budget", never mixed with fits
         stretch = await asyncio.to_thread(_over_budget_shelf, plan, raw, maxp)
         _label_other_models(stretch, raw)
+        if not stretch:  # none of our pages: the offers this search found a little over it, judged and checked
+            # (live 2026-12-19: "أرخص شوية" under the cheapest automatic 8 kg washer answered nothing, a Fresh one 6%
+            # over it among the offers)
+            stretch = await _over_budget_found(products, plan, raw, minp, maxp, codes, web_queries, vkey, options)
         picks = _ordered(stretch)
     if (not picks or stretch) and (minp is not None or maxp is not None):  # (stretch: only when none fit)
         # said first and plainly: nothing of what they asked for in their budget (never an accessory or another
@@ -5309,6 +5358,33 @@ def _over_budget_shelf(plan: dict, raw: str, maxp: float) -> list[Product]:
     for p in over[:OVER_SHOWN]:
         p.alternative, p.best_deal, p.above_budget = True, False, maxp
     return over[:OVER_SHOWN]
+
+
+async def _over_budget_found(products: list[Product], plan: dict, raw: str, minp, maxp: float, codes: list[str],
+                             web_queries: list[str], vkey: str, options: str) -> list[Product]:
+    """The cheapest offers this search found over the budget by at most OVER_STRETCH that the judge says fit and
+    whose pages confirm the price, each an alternative marked "a bit over your budget" ([] on any failure)."""
+    near = sorted((p for p in _dedupe(products) if maxp < _paid(p) <= maxp * OVER_STRETCH), key=_paid)[:OVER_JUDGED]
+    if not near:
+        return []
+    try:
+        review: dict = {}
+        _, fits, _, _, _ = await _judge(near, {**plan, "max_price": None}, raw, minp, None, codes, web_queries, vkey,
+                                        info=review)
+        if review.get("failed"):  # (no model judged them: a guess by words is no fit over the budget)
+            return []
+        _label_other_models(fits, raw)
+        fits, _, _ = await checked_only(sorted(fits, key=_paid)[:OVER_SHOWN + 2], options, quick=True)
+    except Exception as e:  # never costs the answer
+        log.info("agent: offers over the budget not judged (%s)", e)
+        return []
+    out = sorted((p for p in fits if p.verified and not p.alternative), key=_paid)[:OVER_SHOWN]
+    for p in out:
+        p.alternative, p.best_deal, p.above_budget = True, False, maxp
+    return out
+
+
+OVER_JUDGED = 10  # offers over the budget given to the judge when nothing fits in it
 
 
 _SHELF_NOTE = re.compile(r"\s*ضفتلك \d+ من صفحات الأسعار.*?إمتى\)\.", re.S)
@@ -6088,6 +6164,7 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
 
 
 _CHECK_WORDS = re.compile(r"تأكد|اتأكد|متأكد|تاكد|اتاكد|متاكد|check|confirm", re.I)
+PICK_OPTION_NOTE = "صفحته فيها {option} متاح، اختاره من الصفحة قبل الشراء"
 _OPTION_NOTE_WORDS = re.compile(r"مقاس|المقاس|size|لون|اللون|colou?r|سعة|المساحة|storage", re.I)
 
 
@@ -6104,9 +6181,15 @@ def _option_settled(p: Product, options: str) -> None:
     def about_option(c: str) -> bool:
         return bool(_CHECK_WORDS.search(c)) and (bool(_OPTION_NOTE_WORDS.search(c))
                                                  or bool(opt & set(re.findall(r"\w+", c.lower()))))
-    kept = [c for c in clauses if not about_option(c)]
+    def other_size(c: str) -> bool:  # "المقاس المذكور 44" while the page offers the 43 asked (live 2026-12-19: an
+        # Amazon listing of one size whose page lets the shopper pick the others)
+        nums = set(re.findall(r"\d+(?:\.\d+)?", cards_mod.latin_digits(c)))
+        return bool(_OPTION_NOTE_WORDS.search(c)) and bool(nums) and not nums & opt
+    kept = [c for c in clauses if not about_option(c) and not other_size(c)]
     if len(kept) == len(clauses):
         return
+    if any(other_size(c) for c in clauses):
+        kept.append(PICK_OPTION_NOTE.format(option=options))
     p.note = "، ".join(kept) or None
     if p.unconfirmed and not any(_CHECK_WORDS.search(c) for c in kept):
         p.unconfirmed = False

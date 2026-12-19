@@ -119,3 +119,38 @@ def test_twin_kind_drops_the_offer_for_an_automatic_request():
         assert [p.store for p in out] == ["B.TECH"]
     finally:
         agent.SEEN_TITLES.reset(token)
+
+
+def test_set_kind_without_a_query_gets_one():
+    plan = {"need_based": True, "kinds": ["women perfume", "makeup gift set", "makeup palette"],
+            "web_queries": ["سعر برفان حريمي اصلي مصر"],
+            "suggested_products": ["Lattafa Yara EDP For Women 100ml", "Maybelline New York Nudes Palette",
+                                   "Essence Make Up Gift Set"]}
+    agent.need_queries(plan)
+    assert plan["web_queries"] == ["سعر برفان حريمي اصلي مصر", "Essence Make Up Gift Set"]
+
+
+def test_note_naming_another_size_goes_when_the_page_offers_the_one_asked():
+    p = Product(title="702338-7223380200-44 Vinitto Men Elastic Light sneakers", price=685, store="Amazon.eg",
+                url="https://www.amazon.eg/dp/B0FT869B9K", note="المقاس المذكور 44", option_ok=True)
+    agent._option_settled(p, "مقاس 43")
+    assert "44" not in p.note and "43" in p.note
+
+
+def test_nothing_in_a_cheaper_budget_shows_the_nearest_found_over_it(monkeypatch):
+    import asyncio
+    offers = [Product(title="Fresh FTM-8S Fully Automatic Top Load Washing Machine 8kg", price=9500, store="Amazon.eg",
+                      url="https://www.amazon.eg/dp/A"),
+              Product(title="Zanussi Front Load 8 kg", price=17999, store="Amazon.eg", url="https://www.amazon.eg/dp/B")]
+
+    async def judge(products, *a, **k):
+        return products, list(products), "", None, []
+
+    async def checked(picks, *a, **k):
+        for p in picks:
+            p.verified = True
+        return picks, [], 0
+    monkeypatch.setattr(agent, "_judge", judge)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    out = asyncio.run(agent._over_budget_found(offers, {}, "غسالة أوتوماتيك 8 كيلو", None, 8998, [], [], "", ""))
+    assert [p.price for p in out] == [9500] and out[0].above_budget == 8998 and out[0].alternative
