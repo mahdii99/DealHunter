@@ -154,3 +154,13 @@ def test_nothing_in_a_cheaper_budget_shows_the_nearest_found_over_it(monkeypatch
     monkeypatch.setattr(agent, "checked_only", checked)
     out = asyncio.run(agent._over_budget_found(offers, {}, "غسالة أوتوماتيك 8 كيلو", None, 8998, [], [], "", ""))
     assert [p.price for p in out] == [9500] and out[0].above_budget == 8998 and out[0].alternative
+
+
+def test_ledger_keeps_the_latest_showing_of_an_offer():
+    seen = agent.Shown("")
+    row = {"title": "Dell Latitude E5540 Intel Core i5", "price": 13950, "store": "Amazon.eg",
+           "url": "https://www.amazon.eg/dp/B09BBW4G54"}
+    seen.note({"results": [row]})
+    seen.note({"results": [{**row, "note": agent.OLD_MODEL_NOTE, "condition": "maybe used"}]})
+    kept = seen.keep([])
+    assert kept[0].condition == "maybe used" and agent.OLD_MODEL_NOTE in kept[0].note
