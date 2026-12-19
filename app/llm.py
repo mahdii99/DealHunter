@@ -249,7 +249,8 @@ COMPAT = {
     "mistral": ("https://api.mistral.ai/v1", "MISTRAL_API_KEY",
                 ("mistral-small-latest", "mistral-medium-latest", "mistral-large-latest")),
     "cloudflare": ("https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1", "CLOUDFLARE_API_KEY",
-                   ("@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/qwen/qwen3-30b-a3b-fp8")),
+                   ("@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")),
+    # (@cf/qwen/qwen3-30b-a3b-fp8 left out: Cloudflare retired it on 2026-11-20, AI models check 2026-12-19)
     "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY",
                ("openai/gpt-oss-120b", "meta/llama-3.3-70b-instruct", "qwen/qwen3-next-80b-a3b-instruct",
                 "deepseek-ai/deepseek-v3.1")),
@@ -844,6 +845,46 @@ def _note_minute_left(model: str, r: httpx.Response) -> None:
 
 
 OVERLOAD_SECONDS = 4  # a provider's "overloaded / try again" (503, Z.ai's 1305): it usually answers on the next try
+OVERLOAD_MAX = 60     # ...but one that keeps saying it, time after time, rests twice as long each time, up to this:
+OVERLOAD_FORGET = 120  # (an overload this long after the last one starts again from OVERLOAD_SECONDS). Live
+# 2026-12-18 /admin: Gemma 58 "503" and gemini-flash-latest 12 in a day, asked again every 4 s while Google was full
+_OVERLOADS: dict[str, tuple[int, float]] = {}  # model -> (overloads in a row, when the last one was)
+
+# Providers whose free tier takes ONE request at a time per model (z.ai: "1 concurrency" on GLM-4.7-Flash and
+# 4.5-Flash): a second request while one is running only earns a 429 (live 2026-12-18 /admin: glm-4.7-flash 54 "429"
+# in a day, page reads sent to it side by side). Such a model counts as resting while it is answering.
+ONE_AT_A_TIME = ("zai",)
+_RUNNING: dict[str, int] = {}  # model -> requests to it running now (only ONE_AT_A_TIME providers' models)
+
+# 413 "Request too large": the prompt is over what the model may take at all in a minute (Groq's free gpt-oss: 8,000
+# tokens a minute; a big judge is more). It can never answer that prompt, so it is not asked again for prompts this
+# big (live 2026-12-18 /admin: gpt-oss-120b 16 "413" in a day, each one a judge's lost seconds).
+_TOO_BIG: dict[str, int] = {}  # model -> the smallest need_tokens() it refused with 413 (in our own estimate)
+
+
+def too_big(model: str, need: int) -> bool:
+    cap = _TOO_BIG.get(model)
+    return cap is not None and need >= cap
+
+
+def _note_too_big(model: str, need: int, r: httpx.Response) -> None:
+    """Remember how big a prompt this model refuses. Groq says "Limit 8000, Requested 9472": the cap is our estimate
+    scaled by the provider's own count, so a prompt a bit smaller than the refused one is still sent."""
+    cap = need
+    if m := re.search(r"limit\D{0,4}(\d+)\D{1,20}requested\D{0,4}(\d+)", r.text[:600], re.I):
+        lim, asked = int(m.group(1)), int(m.group(2))
+        if 0 < lim < asked:
+            cap = max(1, int(need * lim / asked))
+    _TOO_BIG[model] = min(cap, _TOO_BIG.get(model, cap))
+
+
+def _overload_wait(model: str) -> float:
+    """Seconds to rest a model that just said "overloaded": 4 s, then twice as long each time in a row."""
+    now = time.time()
+    n, at = _OVERLOADS.get(model, (0, 0.0))
+    n = 1 if now - at > OVERLOAD_FORGET else n + 1
+    _OVERLOADS[model] = (n, now)
+    return min(OVERLOAD_MAX, OVERLOAD_SECONDS * 2 ** (n - 1))
 
 
 def _overloaded(r: httpx.Response | None) -> bool:
@@ -879,7 +920,7 @@ def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> No
                             else time.time() + (BUSY_SECONDS if busy else COOLDOWN_SECONDS))
     overloaded = _overloaded(r) and not daily and hint is None
     if overloaded:  # the provider's servers were full for this one request: asked again in a few seconds
-        _COOLDOWN[model] = time.time() + OVERLOAD_SECONDS
+        _COOLDOWN[model] = time.time() + _overload_wait(model)
     if r is None or overloaded:  # timed out, failed oddly or "overloaded": it can still answer, so it never counts
         _SOFT.add(model)         # as "busy" for the shopper
     else:
@@ -1303,6 +1344,11 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             every = await (_vision_attempts(client) if _IMAGE.get() else _attempts(client))
             attempts = [a for a in every if not over_budget(a[0], a[1], behind, prefer == "bulk")]
         skipped = {a[1]: "daily limit" for a in every if a not in attempts}
+        need = need_tokens(prompt)
+        if len(attempts) > 1:  # a model that refused a prompt this big (413) can't take this one either
+            fits = [a for a in attempts if not too_big(a[1], need)]
+            skipped.update({a[1]: "prompt too big" for a in attempts if a not in fits})
+            attempts = fits or attempts
         if not attempts:
             _failed(step, "every model", "daily budget used")
             problems.note("llm_budget", f"step {step}: every model is at its daily "
@@ -1311,11 +1357,10 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
         # last model that worked goes first; models that just failed go last (or are skipped)
         now = time.time()
         bulk = prefer == "bulk"
-        need = need_tokens(prompt)
 
         def resting(a) -> bool:
             t = time.time()
-            return _COOLDOWN.get(a[1], 0) > t or minute_short(a[1], need, t) > 0
+            return _COOLDOWN.get(a[1], 0) > t or minute_short(a[1], need, t) > 0 or _RUNNING.get(a[1], 0) > 0
 
         def bad(a) -> bool:  # gave non-JSON answers to this step today: asked after the others, never left out
             return _BAD.get((quota_day(a[1]), a[1], step), 0) >= BAD_REPLIES
@@ -1385,6 +1430,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             """The next model to try, or None. Waits for a resting model only when nothing else is running.
             A hedge (idle False: another model is still answering) skips the models with a small daily quota."""
             left = left_now()
+            # a one-at-a-time model already answering (this call's hedge or another search's) waits in the wings
+            queue[:] = [x for x in queue if not _RUNNING.get(x[1])]
             # models that were resting when the call started and are free now join the queue in their place: a
             # few-seconds rest (an overloaded answer) must not keep the best models out of the whole call while slow
             # ones use up its time (live 2026-12-10: a plan asked 6 slow models, never the Gemini ones, then "busy")
@@ -1431,6 +1478,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
             now = time.time()
             soon = [x for x in attempts if (x[1] not in tries or (x[1] in busy and tries[x[1]] < 2))
                     and hard_wait(x[1], now) < left - 3]
+            while soon and all(_RUNNING.get(x[1]) for x in soon) and left_now() > 3:
+                await asyncio.sleep(0.2)  # only one-at-a-time models answering someone else: wait for one to finish
+            soon = [x for x in soon if not _RUNNING.get(x[1])]
             if not soon:
                 return None
             a = min(soon, key=lambda x: (hard_wait(x[1], now), x[1] in _SOFT, not preferred(x)))
@@ -1474,7 +1524,11 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         if running:
                             log.info("LLM: %s is slow, also asking %s", ", ".join(m for m, _ in running.values()), model)
                         last_launch = time.monotonic()
-                        running[asyncio.ensure_future(attempt(provider, model, call))] = (model, last_launch)
+                        task = asyncio.ensure_future(attempt(provider, model, call))
+                        if provider in ONE_AT_A_TIME:  # counted now, before its task starts: the next choice sees it
+                            _RUNNING[model] = _RUNNING.get(model, 0) + 1
+                            task.add_done_callback(lambda _t, m=model: _RUNNING.__setitem__(m, max(0, _RUNNING.get(m, 0) - 1)))
+                        running[task] = (model, last_launch)
                         continue
                     if not running:
                         break
@@ -1513,6 +1567,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         if not isinstance(data, dict):  # e.g. a bare list: callers expect an object
                             data = {"products": data} if isinstance(data, list) else {}
                         _SLOW_COUNT.pop(model, None)
+                        _OVERLOADS.pop(model, None)
                         if _LAST_GOOD != [model] and not bulk:  # page reads don't decide who judges next
                             _LAST_GOOD[:] = [model]
                             _save_state()
@@ -1522,6 +1577,8 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     _failed(step, model, str(r.status_code))
                     _fail(provider, model, str(r.status_code))
                     log.warning("LLM %s said: %s", model, r.text[:200].replace("\n", " "))
+                    if r.status_code == 413:
+                        _note_too_big(model, need, r)
                     if r.status_code in RETRY_STATUS or r.status_code in (401, 402, 403, 404, 410):  # busy/quota/not allowed/gone
                         _note_reported(provider, model, r)
                         _rest(model, r)
