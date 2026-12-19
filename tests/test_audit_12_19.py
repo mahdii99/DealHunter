@@ -1,0 +1,33 @@
+"""Launch audit 2026-12-19 fixes."""
+from app import agent
+from app.models import Product
+
+
+def _p(title, price, store="El Boghdady"):
+    return Product(store, title, price, f"https://shop.example/p/{abs(hash(title)) % 10**8}")
+
+
+def test_alternatives_never_a_narrower_kind():
+    picks = [_p("Fresh Top Load washing Machine, 8 kg, Black", 8999, "B.TECH"),
+             _p("غسالة اطفال فريش 4 كيلو بحلة عصر", 2310), _p("غسالة هاف فريش 7 كيلو ستار", 5580),
+             _p("غسالة فوق اوتوماتيك وايت بوينت 11 كيلو", 11650)]
+    shown = agent._label_other_models(picks, "غسالة أوتوماتيك 8 كيلو")
+    titles = [p.title for p in shown]
+    assert "غسالة اطفال فريش 4 كيلو بحلة عصر" not in titles and "غسالة هاف فريش 7 كيلو ستار" not in titles
+    assert "غسالة فوق اوتوماتيك وايت بوينت 11 كيلو" in titles  # same kind, other size: still an alternative
+
+
+def test_summary_never_says_nothing_fits_over_fitting_cards():
+    picks = [_p("Xiaomi Redmi 15 128GB", 12490, "Jumia"), _p("Samsung Galaxy A18 128GB", 12895, "Jumia")]
+    text = agent._honest_summary("للأسف مفيش عروض مطابقة للمواصفات في الحدود دي. ريدمي كاميرته كويسة.", picks)
+    assert "مفيش عروض" not in text and "كاميرته كويسة" in text
+
+
+def test_old_device_model_marked_maybe_used():
+    p = _p("Dell Latitude E5540 Intel Core i5 15.6in Notebook", 13950, "Amazon.eg")
+    agent._judge_flags(p, {"old": True})
+    assert p.condition == "maybe used" and agent.OLD_MODEL_NOTE in p.note and agent._doubtful(p)
+    new = _p("Asus Vivobook Go 15 Core i3-N305", 19999, "B.TECH")
+    agent._judge_flags(new, {})
+    assert new.condition is None
+    assert [q.title for q in agent._ordered([p, new])] == [new.title, p.title]

@@ -936,8 +936,9 @@ def other_concentration(title: str, eng: str) -> bool:
 # "كريم مرطب", a semi-automatic (twin tub) washer for "غسالة" (live 2026-12-02: Cerave hand cream first for a
 # moisturizer, a half-automatic Toshiba among two washers). Patterns on _folded text; the label goes on its card.
 SUBTYPES = (
-    (r"semi\s*-?\s*auto|half\s*-?\s*auto|twin\s*-?\s*tub|نصف?\s*(?:ا|او|اوت)?توماتيك|نصف?\s*اوتوماتك|حوضين",
-     "نص أوتوماتيك"),
+    (r"semi\s*-?\s*auto|half\s*-?\s*auto|twin\s*-?\s*tub|نصف?\s*(?:ا|او|اوت)?توماتيك|نصف?\s*اوتوماتك|حوضين|"
+     r"غساله\s*هاف\b", "نص أوتوماتيك"),
+    (r"\b(?:baby|kids?|mini|portable)\s*wash(?:er|ing)|غساله\s*(?:ال)?(?:اطفال|بيبي|صغيره|ميني)\b", "غسالة أطفال صغيرة"),
     (r"\bhands?\s*(?:&|and)?\s*(?:nails?\s*)?(?:cream|lotion)|كريم\s*(?:ال)?(?:يد|يدين|ايد|ايدين)\b|"
      r"(?:مرطب|كريم)\s*(?:ل|لل)(?:يد|يدين|ايد|ايدين)\b", "كريم إيدين"),
     (r"\b(?:foot|feet)\s*(?:cream|lotion)|كريم\s*(?:ال)?(?:قدم|قدمين|رجل|رجلين)\b|(?:مرطب|كريم)\s*(?:ل|لل)(?:قدم|قدمين|رجل|رجلين)\b",
