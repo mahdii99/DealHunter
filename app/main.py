@@ -41,7 +41,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, answer_lang, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, answer_lang, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -196,7 +196,8 @@ def _share_tags(page: str) -> str:
 def _own_address_page(name: str, request: Request) -> Response:
     """A static page whose full addresses (canonical, share tags, JSON-LD) name the address it is served on."""
     if name not in _PAGES:
-        _PAGES[name] = (ROOT / "static" / name).read_text(encoding="utf-8")
+        text = (ROOT / "static" / name).read_text(encoding="utf-8")
+        _PAGES[name] = text if name == "index.html" else theme.plain_page(text)  # the chat page has its own switch
     page = _share_tags(_PAGES[name]).replace(SHARE_SITE, _site(request))
     return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
@@ -4023,14 +4024,14 @@ def _coupons_html(rows: list[dict], site: str) -> str:
 
 def _shell(page: str, site: str, head: str = "") -> str:
     # the price index is a tab too: every page of the site links it, so search engines find and index it
-    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
-                   for k, t in (("deals", "🔥 العروض"), ("brands", "👕 براندات مصرية"), ("p", "📱 الأسعار"),
-                                ("prices", "📊 مؤشر الأسعار"), ("coupons", "🏷️ أكواد الخصم")))
+    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{theme.tab_icon(k)}{t}</a>'
+                   for k, t in (("deals", "العروض"), ("brands", "براندات مصرية"), ("p", "الأسعار"),
+                                ("prices", "مؤشر الأسعار"), ("coupons", "أكواد الخصم")))
     en = english.twin(page)
     if en:  # the page's English twin: Google shows each to searches in its language (hreflang), visitors switch here
         head = english.alternates(site, page, en) + head
-        tabs += f'<a href="/{en}" hreflang="en" lang="en">English</a>'
-    return (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
+        tabs += f'<a href="/{en}" hreflang="en" lang="en">{theme.icon("lang", 17)}English</a>'
+    return (DEALS_PAGE.replace("{HEAD}", theme.themed(head)).replace("{SITE}", site).replace("{PAGE}", page)
             .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", _aff_note()).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
 
@@ -4044,88 +4045,97 @@ DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><m
 <meta property="og:description" content="{DESC}"><meta property="og:image" content="{SITE}/logo-512.png?v=2">
 <meta property="og:locale" content="ar_EG"><meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{TITLE}"><meta name="twitter:description" content="{DESC}">
-<meta name="twitter:image" content="{SITE}/logo-512.png?v=2">{PIC_JS}{HEAD}
-<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;600;700&display=swap" rel="stylesheet">
+<meta name="twitter:image" content="{SITE}/logo-512.png?v=2">{PIC_JS}{HEAD}<meta name="theme-color" content="#0F766E">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Rubik:wght@500;600;700&display=swap" rel="stylesheet">
 <style>
-:root{--bg:#F4F7F6;--card:#fff;--text:#13221F;--muted:#56665F;--border:#DCE4E1;--accent:#0F766E;--on:#fff;--deal:#B93A0A;--deal-bg:#C2410C;--soft:#DDF1EC;--ink:#0B5F58;--ok:#047857}
-@media (prefers-color-scheme:dark){:root{--bg:#0C1312;--card:#141F1D;--text:#E6EEEC;--muted:#9DAEA9;--border:#263633;--accent:#2DD4BF;--on:#04221F;--deal:#FDBA74;--deal-bg:#C2410C;--soft:#103A35;--ink:#5EEAD4;--ok:#047857}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.6 "IBM Plex Sans Arabic",system-ui,Tahoma,sans-serif}
-main{max-width:1080px;margin:0 auto;padding:16px 16px 48px}header{display:flex;align-items:center;flex-wrap:wrap;gap:10px 16px;margin-bottom:6px}
-header>a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:8px;font-weight:700}
-nav.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-inline-start:auto}nav.tabs a{padding:6px 14px;border-radius:999px;text-decoration:none;color:var(--text);border:1px solid var(--border);background:var(--card);font-weight:600;font-size:14px}
-nav.tabs a[aria-current]{background:var(--accent);color:var(--on);border-color:var(--accent)}
-h1{font-size:24px;margin:10px 0 2px}.lead,.when{color:var(--muted);margin:0 0 12px}.when{font-size:13px}
-.chips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}.chips button{flex:none;height:34px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--text);font:inherit;font-size:14px;cursor:pointer}
+{THEME_TOKENS}
+*{box-sizing:border-box}html{overflow-x:clip}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.65 "IBM Plex Sans Arabic",system-ui,Tahoma,sans-serif;-webkit-font-smoothing:antialiased}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+main{max-width:1120px;margin:0 auto;padding:0 16px 56px}
+header{position:sticky;top:0;z-index:10;display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin:0 -16px 10px;padding:10px 16px;background:var(--header);border-bottom:1px solid var(--border);backdrop-filter:saturate(1.4) blur(12px);-webkit-backdrop-filter:saturate(1.4) blur(12px)}
+header>a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:8px;font:700 20px/1 Rubik,"IBM Plex Sans Arabic",sans-serif;letter-spacing:-.01em}
+.themebtn{order:3;flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;border:1px solid var(--border);background:var(--card);color:var(--text);cursor:pointer;transition:border-color .2s,background .2s}
+.themebtn:hover{border-color:var(--border2);background:var(--card2)}
+nav.tabs{order:2;display:flex;gap:6px;margin-inline-start:auto;overflow-x:auto;scrollbar-width:none}nav.tabs::-webkit-scrollbar{display:none}
+nav.tabs a{flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 14px;border-radius:999px;text-decoration:none;color:var(--muted);font-weight:600;font-size:14px;transition:background .2s,color .2s}
+nav.tabs a:hover{background:var(--card2);color:var(--text)}
+nav.tabs a[aria-current]{background:var(--soft);color:var(--ink)}
+@media (max-width:760px){nav.tabs{order:4;flex:1 1 100%;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(to left,#000 90%,transparent);mask-image:linear-gradient(to left,#000 90%,transparent)}.themebtn{margin-inline-start:auto}}
+h1{font:700 clamp(22px,4.2vw,30px)/1.3 Rubik,"IBM Plex Sans Arabic",sans-serif;letter-spacing:-.01em;margin:14px 0 6px}.lead,.when{color:var(--muted);margin:0 0 14px;max-width:72ch}.when{font-size:13px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}.chips button{flex:none;height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--text);font:inherit;font-size:14px;cursor:pointer;transition:border-color .2s,background .2s}.chips button:hover{border-color:var(--border2)}
 .chips button[aria-pressed=true]{background:var(--soft);border-color:var(--accent);color:var(--ink);font-weight:600}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:4px}
-.deal{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:8px;color:inherit;min-width:0}
-.deal:hover{border-color:var(--accent)}.pic{position:relative;display:block;aspect-ratio:1;background:#fff;border-radius:10px;overflow:hidden;margin-bottom:6px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;margin-top:6px}
+.deal,.offer,.coupon,.plist a,.empty{box-shadow:var(--shadow-sm);transition:box-shadow .2s,border-color .2s,transform .2s}
+.deal{display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:8px;color:inherit;min-width:0}
+.deal:hover,.plist a:hover,.offer:hover{box-shadow:var(--shadow);transform:translateY(-2px)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}.deal:hover,.plist a:hover,.offer:hover{transform:none}}
+.pic{position:relative;display:block;aspect-ratio:1;background:#fff;border-radius:12px;overflow:hidden;margin-bottom:8px}
 .pic img{width:100%;height:100%;object-fit:contain}.pic>.ph{display:grid;place-items:center;width:100%;height:100%;font-size:44px;background:var(--soft)}.pct{position:absolute;top:6px;inset-inline-start:6px;background:var(--deal-bg);color:#fff;font-size:13px;padding:1px 8px;border-radius:8px}
 .ok{position:absolute;bottom:6px;inset-inline-start:6px;background:var(--ok);color:#fff;font-size:11.5px;padding:1px 8px;border-radius:8px}
 .t{font-weight:600;font-size:14px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
-.p{font-size:17px;font-weight:700}.deal s{font-size:13px;color:var(--muted)}.claim{font-size:12px;color:var(--muted);opacity:.75}.claim s{font-size:12px}
+.p{font:700 18px/1.3 Rubik,"IBM Plex Sans Arabic",sans-serif}.deal s{font-size:13px;color:var(--muted)}.claim{font-size:12px;color:var(--muted);opacity:.75}.claim s{font-size:12px}
 .st{font-size:12.5px;color:var(--ink)}
 .cgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
-.coupon{display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px dashed var(--accent);border-radius:14px;padding:14px}
+.coupon{display:flex;flex-direction:column;gap:8px;background:var(--card);border:1px dashed var(--accent);border-radius:16px;padding:14px}
 .ch{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--muted)}.ch b{color:var(--text);font-size:16px}
 .coupon .t{margin:0;-webkit-line-clamp:3}.coupon .bank{margin:0;font-size:13px;font-weight:600;color:var(--ink)}.code{display:flex;justify-content:space-between;align-items:center;gap:8px;border:1px solid var(--border);border-radius:10px;background:var(--soft);color:var(--ink);padding:8px 12px;font:700 17px/1.2 ui-monospace,monospace;cursor:pointer}
 .code small{font:600 13px "IBM Plex Sans Arabic",system-ui,sans-serif}.nocode{font-size:13px;color:var(--muted)}
-.go{text-align:center;background:var(--accent);color:var(--on);padding:8px;border-radius:10px;text-decoration:none;font-weight:600}.src{font-size:12px;color:var(--muted)}
-.empty{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:18px}a{color:var(--accent)}[hidden]{display:none!important}
+.go{text-align:center;background:var(--accent);color:var(--on);padding:10px;border-radius:12px;text-decoration:none;font-weight:600;transition:background .2s}.go:hover{background:var(--accent-hover)}.src{font-size:12px;color:var(--muted)}
+.empty{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px}a{color:var(--accent)}[hidden]{display:none!important}
 .cta{display:inline-block;margin:16px 0 0;color:var(--accent);font-weight:600}
-.sf .aff{flex-basis:100%;margin:0;color:var(--muted)}.sf{display:flex;flex-wrap:wrap;gap:6px 18px;border-top:1px solid var(--border);margin-top:28px;padding-top:14px;font-size:13px}.sf a{color:var(--muted)}
+.sf .aff{flex-basis:100%;margin:0;color:var(--muted)}.sf{display:flex;flex-wrap:wrap;gap:6px 18px;border-top:1px solid var(--border);margin-top:36px;padding-top:16px;font-size:13px}.sf a{color:var(--muted)}
 .crumbs{font-size:13px;color:var(--muted);margin:0 0 10px}.crumbs a{color:var(--muted)}
 .offers{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
-.offer{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:10px;flex-wrap:wrap}
+.offer{display:flex;gap:12px;align-items:center;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:12px;flex-wrap:wrap}
 .offer.best{border-color:var(--accent)}.offer .pic{width:84px;flex:none;margin:0}.od{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;gap:2px}
-.od .p s{font-size:13px;color:var(--muted);font-weight:400;margin-inline-start:6px}.ok2{font-size:12px;color:var(--ok)}
+.od .p s{font-size:13px;color:var(--muted);font-weight:400;margin-inline-start:6px}.ok2{font-size:12px;color:var(--ok-text)}
 .oa{display:flex;gap:8px;flex:1 1 100%;flex-wrap:wrap}.oa .go{flex:1 1 140px}
 .follow{flex:1 1 120px;border:1px solid var(--accent);background:var(--card);color:var(--ink);border-radius:10px;padding:8px;font:inherit;font-weight:600;cursor:pointer}
 .follow.on{background:var(--soft)}.hist{flex:1 1 100%;min-width:0}.fmsg{background:var(--soft);color:var(--ink);border-radius:10px;padding:8px 12px;margin:10px 0 0}#gbtn{margin-top:8px}
 h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:8px}
-.plist a{display:flex;justify-content:space-between;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:inherit;text-decoration:none}
-.plist a:hover{border-color:var(--accent)}.plist b{color:var(--ink);white-space:nowrap;font-size:14px}
+.plist a{display:flex;justify-content:space-between;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px 14px;color:inherit;text-decoration:none}.plist b{color:var(--ink);white-space:nowrap;font-size:14px}
 @media (min-width:640px){.oa{flex:0 0 auto;flex-direction:column;width:170px}.oa .go,.follow{flex:none}}
-.chk{font-size:12px;color:var(--ok)}.save{font-size:13px;font-weight:700;color:var(--ok)}
-@media (prefers-color-scheme:dark){.chk,.save{color:#34D399}}
+.chk{font-size:12px}.save{font-size:13px;font-weight:700}
+.chk,.save{color:var(--ok-text)}
 .tools{display:flex;flex-direction:column;gap:2px;margin-bottom:6px}
-.search{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:0 12px;margin-bottom:8px}
-.search:focus-within{border-color:var(--accent)}.search input{flex:1;min-width:0;height:44px;border:0;background:none;color:var(--text);font:inherit;font-size:16px;outline:none}
+.search{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:0 14px;margin-bottom:10px;box-shadow:var(--shadow-sm);transition:border-color .2s,box-shadow .2s}
+.search:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}.search input{flex:1;min-width:0;height:44px;border:0;background:none;color:var(--text);font:inherit;font-size:16px;outline:none}
 #sub .chips button{height:30px;font-size:13px;padding:0 12px}.chips .lbl{flex:none;align-self:center;font-size:13px;color:var(--muted)}
 .more{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.more select{height:34px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--text);font:inherit;font-size:14px;padding:0 10px}
+.more select{height:36px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--text);font:inherit;font-size:14px;padding:0 10px}
 .count{margin-inline-start:auto;font-size:13px;color:var(--muted)}
 .reset{border:0;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;padding:0}
 .deal .dl{display:flex;flex-direction:column;gap:2px;color:inherit;text-decoration:none;flex:1}
 .why{align-self:flex-start;font-size:12px;color:var(--muted);background:var(--bg);border-radius:6px;padding:1px 6px;margin:2px 0}
-.why.real{color:var(--ok);background:var(--soft);font-weight:600}
-@media (prefers-color-scheme:dark){.why.real{color:#34D399}}
+.why.real{color:var(--ok-text);background:var(--soft);font-weight:600}
+
 .hbtn{margin-top:6px;border:1px solid var(--border);background:none;color:var(--ink);border-radius:8px;padding:5px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
 .hbtn:hover{border-color:var(--accent)}
 .moredeals{display:block;width:100%;max-width:420px;margin:16px auto 0;height:44px;border:1px solid var(--accent);border-radius:12px;background:var(--card);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}.moredeals[hidden]{display:none}
-.nw{position:absolute;top:6px;inset-inline-end:6px;background:#1D4ED8;color:#fff;font-size:11.5px;padding:1px 7px;border-radius:8px}
-.newbtn{height:34px;border:1px solid #1D4ED8;border-radius:999px;background:var(--card);color:#1D4ED8;font:inherit;font-size:14px;font-weight:600;padding:0 12px;cursor:pointer}
-.newbtn[aria-pressed=true]{background:#1D4ED8;color:#fff}.newbtn[hidden]{display:none}
-@media (prefers-color-scheme:dark){.newbtn{color:#93C5FD;border-color:#93C5FD}.newbtn[aria-pressed=true]{background:#1D4ED8;color:#fff}}.acts{display:flex;gap:6px;margin-top:6px}.acts .hbtn{flex:1;margin:0}
+.nw{position:absolute;top:6px;inset-inline-end:6px;background:var(--new);color:#fff;font-size:11.5px;padding:1px 7px;border-radius:8px}
+.newbtn{height:36px;border:1px solid var(--new-text);border-radius:999px;background:var(--card);color:var(--new-text);font:inherit;font-size:14px;font-weight:600;padding:0 12px;cursor:pointer}
+.newbtn[aria-pressed=true]{background:var(--new);border-color:var(--new);color:#fff}.newbtn[hidden]{display:none}.acts{display:flex;gap:6px;margin-top:6px}.acts .hbtn{flex:1;margin:0}
 .wa{flex:none;display:grid;place-items:center;width:34px;border:1px solid var(--border);border-radius:8px;color:#16A34A}
 .wa:hover{border-color:#16A34A}.wa svg{width:18px;height:18px}#hfollow{display:block;width:100%;margin-top:12px;padding:10px}
 #hfollow[hidden]{display:none}#hs .fmsg{margin-top:8px}#hs #gbtn{display:flex;justify-content:center}
 #hs{border:0;border-radius:18px;padding:16px;width:min(520px,calc(100% - 24px));background:var(--card);color:var(--text)}
-#hs::backdrop{background:rgba(0,0,0,.45)}
+#hs::backdrop{background:var(--scrim)}
 @media (max-width:560px){#hs{margin:auto 0 0;width:100%;max-width:100%;border-radius:18px 18px 0 0}}
 .hsh{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.hsh b{font-size:16px}
 .x{border:0;background:var(--bg);color:var(--text);width:32px;height:32px;border-radius:50%;font-size:15px;cursor:pointer}
 .hname{font-size:13px;color:var(--muted);margin:0 0 10px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .verdict{display:flex;gap:10px;align-items:center;border-radius:12px;padding:10px 12px;margin-bottom:12px;background:var(--bg)}
 .verdict b{font-size:15px}.verdict span{font-size:13px;color:var(--muted)}.verdict i{font-style:normal;font-size:22px}
-.verdict.low{background:var(--soft)}.verdict.low b{color:var(--ok)}.verdict.high b{color:var(--deal)}
-@media (prefers-color-scheme:dark){.verdict.low b{color:#34D399}}
+.verdict.low{background:var(--soft)}.verdict.low b{color:var(--ok-text)}.verdict.high b{color:var(--deal)}
+
 #hs .pc{max-width:440px;margin:0 auto}
 .hstats{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:12px}
 .hstats div{background:var(--bg);border-radius:10px;padding:8px;text-align:center}.hstats small{display:block;font-size:12px;color:var(--muted)}
 .hstats b{font-size:14px}.hnote{font-size:12px;color:var(--muted);margin:10px 0 0}
+{THEME_TOGGLE_CSS}
 </style>{CHART_STYLE}</head><body><main>
-<header><a href="/"><img src="/logo.svg?v=2" width="32" height="32" alt="">Catchna</a><nav class="tabs">{TABS}</nav></header>
+<header><a href="/"><img src="/logo.svg?v=2" width="34" height="34" alt="">Catchna</a><nav class="tabs" aria-label="أقسام الموقع">{TABS}</nav>{THEME_TOGGLE}</header>
 <h1>{H1}</h1><p class="lead">{LEAD}</p>
 {BODY}
 <a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
@@ -4230,6 +4240,11 @@ hb.querySelector('.hname').textContent=name;hb.querySelector('.verdict span').te
 document.addEventListener('click',function(e){var b=e.target.closest('.code');if(!b)return;var s=b.querySelector('small');
 (navigator.clipboard?navigator.clipboard.writeText(b.dataset.code):Promise.reject()).then(function(){s.textContent='اتنسخ ✓';},function(){s.textContent='انسخه بإيدك';});});
 </script></body></html>"""
+# one look for every page: colour tokens, the dark-mode switch (theme.py); old dark-only rules follow the switch too
+DEALS_PAGE = theme.themed(DEALS_PAGE.replace("{THEME_TOKENS}", theme.TOKENS).replace("{THEME_TOGGLE_CSS}", theme.TOGGLE_CSS)
+                          .replace("{THEME_TOGGLE}", theme.TOGGLE).replace("<meta charset=\"utf-8\">", "<meta charset=\"utf-8\">" + theme.HEAD_JS, 1)
+                          .replace("</body>", theme.TOGGLE_JS + "</body>", 1))
+
 
 
 @app.get("/bot")
@@ -4286,16 +4301,16 @@ def _money_en(n: float) -> str:
 def _shell_en(page: str, site: str, head: str = "", ar_page: str | None = None) -> str:
     """The site's page frame in English: left to right, English tabs (price pages in English, the rest Arabic-only for
     now), its Arabic twin named for search engines (hreflang) and one tap away."""
-    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{t}</a>'
-                   for k, t in (("en/p", "📱 Prices"), ("en/prices", "📊 Price index"), ("en/deals", "🔥 Deals"),
-                                ("en/brands", "👕 Egyptian brands")))
+    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{theme.tab_icon(k)}{t}</a>'
+                   for k, t in (("en/p", "Prices"), ("en/prices", "Price index"), ("en/deals", "Deals"),
+                                ("en/brands", "Egyptian brands")))
     if ar_page is not None:
         head = english.alternates(site, ar_page, page) + head
-        tabs += f'<a href="/{ar_page}" hreflang="ar" lang="ar">عربي</a>'
+        tabs += f'<a href="/{ar_page}" hreflang="ar" lang="ar">{theme.icon("lang", 17)}عربي</a>'
     rules = affiliate.rules()
     aff = (f'<p class="aff">{english.AFF_NOTE}{english.AMAZON_NOTE if any("amazon." in d for d in rules) else ""}</p>'
            if rules else "")
-    page_html = (DEALS_PAGE.replace("{HEAD}", head).replace("{SITE}", site).replace("{PAGE}", page)
+    page_html = (DEALS_PAGE.replace("{HEAD}", theme.themed(head)).replace("{SITE}", site).replace("{PAGE}", page)
                  .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", aff)
                  .replace("{CHART_STYLE}", pricechart.STYLE))
     return english.translate(page_html, english.FRAME)

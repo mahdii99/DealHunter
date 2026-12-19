@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
+import '../theme.dart';
 
 /// A store picture through our server's copy, then the store's own picture, then a placeholder: never an empty box.
 class StoreImage extends StatefulWidget {
@@ -59,9 +60,9 @@ class Badge2 extends StatelessWidget {
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final (Color bg, Color fg) = switch (kind) {
-      BadgeKind.ok => dark ? (const Color(0xFF103A35), const Color(0xFF5EEAD4)) : (const Color(0xFFDDF1EC), const Color(0xFF0B5F58)),
+      BadgeKind.ok => (Brand.of(context).soft, Brand.of(context).ink),
       BadgeKind.warn => dark ? (const Color(0xFF3A2E10), const Color(0xFFFCD34D)) : (const Color(0xFFFDF1DC), const Color(0xFF9A4D00)),
-      BadgeKind.deal => dark ? (const Color(0xFF3A2112), const Color(0xFFFDBA74)) : (const Color(0xFFFDEBE1), const Color(0xFFB93A0A)),
+      BadgeKind.deal => (Brand.of(context).dealSoft, Brand.of(context).deal),
       BadgeKind.plain => (Theme.of(context).colorScheme.surfaceContainerHighest, Theme.of(context).colorScheme.onSurfaceVariant),
     };
     return Container(

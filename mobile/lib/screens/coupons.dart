@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../api.dart';
 import '../format.dart';
+import '../theme.dart';
 import '../widgets/common.dart';
 
 class CouponsScreen extends StatefulWidget {
@@ -38,7 +39,10 @@ class _CouponsScreenState extends State<CouponsScreen> {
     final list = _list;
     final cs = Theme.of(context).colorScheme;
     return Scaffold(
-      appBar: AppBar(title: const Text('كوبونات الخصم', style: TextStyle(fontWeight: FontWeight.w800))),
+      appBar: AppBar(
+        title: const Text('كوبونات الخصم', style: TextStyle(fontWeight: FontWeight.w800)),
+        actions: const [ThemeButton()],
+      ),
       body: list == null
           ? LoadState(error: _error, onRetry: _load)
           : RefreshIndicator(

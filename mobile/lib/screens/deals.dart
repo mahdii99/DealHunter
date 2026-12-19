@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../format.dart';
+import '../theme.dart';
 import '../widgets/common.dart';
 
 class DealsScreen extends StatefulWidget {
@@ -51,7 +52,10 @@ class _DealsScreenState extends State<DealsScreen> {
   Widget build(BuildContext context) {
     final all = _deals;
     return Scaffold(
-      appBar: AppBar(title: const Text('عروض النهارده', style: TextStyle(fontWeight: FontWeight.w800))),
+      appBar: AppBar(
+        title: const Text('عروض النهارده', style: TextStyle(fontWeight: FontWeight.w800)),
+        actions: const [ThemeButton()],
+      ),
       body: all == null
           ? LoadState(error: _error, onRetry: _load)
           : RefreshIndicator(onRefresh: _load, child: _list(all)),
@@ -262,7 +266,7 @@ class _DealCard extends StatelessWidget {
                           color: cs.onSurfaceVariant.withValues(alpha: sure ? 1 : .7))),
                 if (sure && was - price >= 1)
                   Text('توفّر ${money(was - price)}',
-                      style: const TextStyle(fontSize: 12, color: Color(0xFFB93A0A), fontWeight: FontWeight.w600)),
+                      style: TextStyle(fontSize: 12, color: Brand.of(context).deal, fontWeight: FontWeight.w600)),
                 const SizedBox(height: 2),
                 Text('${good ? '✓ ' : ''}$why',
                     maxLines: 2,
