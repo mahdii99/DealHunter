@@ -1,7 +1,7 @@
 """The site's look in one place: colour tokens for light and dark mode, the theme switch, the tab icons.
 
-Every page follows the visitor's choice (saved as `dh-theme`, the same key the chat page uses), else the phone's or
-computer's own setting. Colours follow the design system picked for Catchna (e-commerce: brand teal for trust and
+Every page is light unless the visitor picks dark (mahdy 2026-12-19); the choice is saved as `dh-theme`, the same key
+the chat page uses. The phone's own dark setting does not switch it. Colours follow the design system picked for Catchna (e-commerce: brand teal for trust and
 actions, warm orange only for deals and savings), each text colour at 4.5:1 or better on its background.
 """
 import re
@@ -31,10 +31,8 @@ def _vars(t: dict) -> str:
 
 
 DARK_ON = ':root[data-theme="dark"]'
-DARK_AUTO = ':root:not([data-theme="light"])'
 TOKENS = (f":root{{{_vars(LIGHT)};color-scheme:light}}"
-          f"{DARK_ON}{{{_vars(DARK)};color-scheme:dark}}"
-          f"@media (prefers-color-scheme:dark){{{DARK_AUTO}{{{_vars(DARK)};color-scheme:dark}}}}")
+          f"{DARK_ON}{{{_vars(DARK)};color-scheme:dark}}")
 
 # before the first paint, so a dark-mode visitor never sees a white flash
 HEAD_JS = ("<script>(function(){try{var t=JSON.parse(localStorage.getItem('dh-theme'));if(t==='light'||t==='dark')"
@@ -75,18 +73,18 @@ TOGGLE = ('<button class="themebtn" type="button" aria-label="الوضع الل�
 TOGGLE_CSS_RAW = (".themebtn .i-sun{display:none}.themebtn span{display:inline-flex}"
                   "@media (prefers-color-scheme:dark){.themebtn .i-moon{display:none}.themebtn .i-sun{display:inline-flex}}")
 TOGGLE_JS = """<script>(function(){function dark(){var t=document.documentElement.dataset.theme;
-return t?t==='dark':matchMedia('(prefers-color-scheme: dark)').matches}
+return t==='dark'}
 function show(){document.querySelectorAll('[data-theme-btn]').forEach(function(b){b.setAttribute('aria-pressed',dark())})}
 document.addEventListener('click',function(e){var b=e.target.closest&&e.target.closest('[data-theme-btn]');if(!b)return;
 var n=dark()?'light':'dark';document.documentElement.dataset.theme=n;try{localStorage.setItem('dh-theme',JSON.stringify(n))}catch(x){}show()});
-matchMedia('(prefers-color-scheme: dark)').addEventListener('change',show);show()})();</script>"""
+show()})();</script>"""
 
 _DARK_MEDIA = re.compile(r"@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{")
 
 
 def themed(css: str) -> str:
-    """Old `@media (prefers-color-scheme:dark){...}` rules made to follow the visitor's switch too: each rule inside
-    is written twice, once for a chosen dark theme and once for the system's dark mode unless light was chosen."""
+    """Old `@media (prefers-color-scheme:dark){...}` rules made to follow the visitor's switch instead: each rule
+    inside applies only when dark was chosen (light by default, whatever the system's setting)."""
     out, i = [], 0
     for m in _DARK_MEDIA.finditer(css):
         if m.start() < i:
@@ -100,14 +98,13 @@ def themed(css: str) -> str:
             out.append(css[i:j])
             i = j
             continue
-        on, auto = [], []
+        on = []
         for sel, decl in re.findall(r"([^{}]+)\{([^{}]*)\}", body):
             sels = [s.strip() for s in sel.split(",") if s.strip()]
             pick = lambda root: ",".join(root if s == ":root" else s.replace(":root", root) if s.startswith(":root")
                                          else f"{root} {s}" for s in sels)
             on.append(f"{pick(DARK_ON)}{{{decl}}}")
-            auto.append(f"{pick(DARK_AUTO)}{{{decl}}}")
-        out.append(css[i:m.start()] + "".join(on) + "@media (prefers-color-scheme:dark){" + "".join(auto) + "}")
+        out.append(css[i:m.start()] + "".join(on))
         i = j
     out.append(css[i:])
     return "".join(out)
@@ -129,5 +126,5 @@ STATIC_HEAD = (HEAD_JS + '<link rel="preconnect" href="https://fonts.googleapis.
 
 
 def plain_page(html: str) -> str:
-    return (html.replace("</head>", STATIC_HEAD + "</head>", 1)
+    return (themed(html).replace("</head>", STATIC_HEAD + "</head>", 1)
             .replace("</body>", TOGGLE + TOGGLE_JS + "</body>", 1))

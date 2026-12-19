@@ -2,15 +2,16 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Light, dark, or the phone's own setting; saved, so the app opens the way the shopper left it.
+/// Light unless the shopper picks dark or "like the phone" (mahdy 2026-12-19); saved, so the app opens the way the
+/// shopper left it.
 class ThemeChoice extends ValueNotifier<ThemeMode> {
-  ThemeChoice._() : super(ThemeMode.system);
+  ThemeChoice._() : super(ThemeMode.light);
   static final instance = ThemeChoice._();
   static const _key = 'theme_mode';
 
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    value = ThemeMode.values.firstWhere((m) => m.name == p.getString(_key), orElse: () => ThemeMode.system);
+    value = ThemeMode.values.firstWhere((m) => m.name == p.getString(_key), orElse: () => ThemeMode.light);
   }
 
   Future<void> set(ThemeMode m) async {

@@ -220,9 +220,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('لبس من البراندات المصرية بسعره والمقاسات المتاحة، من موقع البراند نفسه.',
-                style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
-            const SizedBox(height: 8),
+            if (d != null && !look) _banner(d),
             Row(children: [
               Expanded(
                 child: TextField(
@@ -239,6 +237,12 @@ class _BrandsScreenState extends State<BrandsScreen> {
                 ),
               ),
               const SizedBox(width: 6),
+              Badge(
+                isLabelVisible: _active > 0,
+                label: Text(arNum(_active)),
+                child: IconButton.filledTonal(tooltip: 'فلترة وترتيب', onPressed: _filters, icon: const Icon(Icons.tune)),
+              ),
+              const SizedBox(width: 4),
               IconButton.filledTonal(
                 tooltip: 'دوّر بصورة',
                 onPressed: _photoBusy ? null : _photo,
@@ -252,49 +256,6 @@ class _BrandsScreenState extends State<BrandsScreen> {
                 padding: const EdgeInsets.only(top: 6),
                 child: Text(_photoMsg, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
               ),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(child: _pick('kind', 'كل الأنواع', _choices('kinds'))),
-              const SizedBox(width: 8),
-              Expanded(child: _pick('g', 'الكل', _choices('genders'))),
-            ]),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(child: _pick('season', 'صيفي وشتوي', _choices('seasons'))),
-              const SizedBox(width: 8),
-              Expanded(child: _pick('size', 'أي مقاس', _choices('sizes'))),
-            ]),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: _pick('brand', 'كل البراندات', [
-                  for (final b in _choices('brands')) {'v': b['v'], 'name': '${b['name']} (${arNum(asNum(b['n']) ?? 0)})'}
-                ]),
-              ),
-            ]),
-            const SizedBox(height: 8),
-            Row(children: [
-              Expanded(
-                child: _pick('sort', '', [
-                  for (final e in _sorts.entries) {'v': e.key, 'name': e.value}
-                ]),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: TextField(
-                  controller: _max,
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (v) => _set('max', RegExp(r'^\d{2,6}$').hasMatch(v.trim()) ? v.trim() : ''),
-                  decoration: InputDecoration(
-                    hintText: 'أقصى سعر',
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-            ]),
             if (filtered && !look)
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -326,11 +287,15 @@ class _BrandsScreenState extends State<BrandsScreen> {
       else ...[
         SliverPadding(
           padding: const EdgeInsets.all(12),
-          sliver: SliverGrid(
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: 240, mainAxisExtent: 395, crossAxisSpacing: 10, mainAxisSpacing: 10),
-            delegate: SliverChildBuilderDelegate((_, i) => _BrandCard(_products[i]), childCount: _products.length),
-          ),
+          sliver: SliverLayoutBuilder(builder: (context, box) {
+            final n = (box.crossAxisExtent / 230).ceil().clamp(2, 6);
+            final w = (box.crossAxisExtent - 10 * (n - 1)) / n;
+            return SliverGrid(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: n, mainAxisExtent: w * 4 / 3 + 132, crossAxisSpacing: 10, mainAxisSpacing: 12),
+              delegate: SliverChildBuilderDelegate((_, i) => _BrandCard(_products[i]), childCount: _products.length),
+            );
+          }),
         ),
         if (d['more'] == true)
           SliverToBoxAdapter(
@@ -369,6 +334,189 @@ class _BrandsScreenState extends State<BrandsScreen> {
         ),
     ]);
   }
+
+  /// How many filters are on (the filter button's badge).
+  int get _active => ['kind', 'g', 'season', 'size', 'brand', 'max'].where((k) => _f[k]!.isNotEmpty).length +
+      (_f['sort'] != 'new' ? 1 : 0);
+
+  /// The brands as round avatars to flip through and the kinds as quick chips, on a teal banner (mahdy 2026-12-19:
+  /// catch the eye, make shoppers browse more). Same as the site's /brands.
+  Widget _banner(Map<String, dynamic> d) {
+    final faces = _choices('faces');
+    final kinds = _choices('kinds');
+    if (faces.isEmpty) return const SizedBox.shrink();
+    final total = faces.fold<num>(0, (a, b) => a + (asNum(b['n']) ?? 0));
+    Widget face(String v, String name, Widget inner) {
+      final on = _f['brand'] == v;
+      return GestureDetector(
+        onTap: () => _set('brand', on ? '' : v),
+        child: SizedBox(
+          width: 74,
+          child: Column(children: [
+            Container(
+              width: 64,
+              height: 64,
+              padding: const EdgeInsets.all(3),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: on ? Colors.white : null,
+                gradient: on
+                    ? null
+                    : const SweepGradient(colors: [Color(0xFFFDBA74), Color(0xFFFB923C), Color(0xFFF472B6), Color(0xFF5EEAD4), Color(0xFFFDBA74)]),
+              ),
+              child: Container(
+                decoration: BoxDecoration(
+                    shape: BoxShape.circle, color: Colors.white, border: Border.all(color: const Color(0xFF0F766E), width: 3)),
+                clipBehavior: Clip.antiAlias,
+                alignment: Alignment.center,
+                child: inner,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600)),
+          ]),
+        ),
+      );
+    }
+
+    Widget initial(String name) => Text(name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+        style: const TextStyle(color: Color(0xFF0F766E), fontWeight: FontWeight.w800, fontSize: 20));
+    Widget chip(String v, String name) {
+      final on = _f['kind'] == v;
+      return Padding(
+        padding: const EdgeInsetsDirectional.only(end: 6),
+        child: Material(
+          color: on ? Colors.white : Colors.white.withValues(alpha: .14),
+          shape: StadiumBorder(side: BorderSide(color: Colors.white.withValues(alpha: .25))),
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: () => _set('kind', v),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+              child: Text(name,
+                  style: TextStyle(
+                      color: on ? const Color(0xFF0B5F58) : Colors.white, fontSize: 13, fontWeight: FontWeight.w600)),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.fromLTRB(12, 14, 12, 12),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(22),
+        gradient: const LinearGradient(
+            begin: AlignmentDirectional.topStart,
+            end: AlignmentDirectional.bottomEnd,
+            colors: [Color(0xFF14B8A6), Color(0xFF0F766E), Color(0xFF0B3B37)]),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('${arNum(faces.length)} براند · ${arNum(total)} منتج · السعر والمقاسات من موقع البراند',
+            style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 90,
+          child: ListView(scrollDirection: Axis.horizontal, children: [
+            face('', 'الكل', const Icon(Icons.auto_awesome, color: Color(0xFF0F766E))),
+            for (final b in faces)
+              face(
+                  b['v'].toString(),
+                  b['name'].toString(),
+                  (b['image'] ?? '').toString().startsWith('http')
+                      ? Image.network(b['image'].toString(),
+                          width: 52,
+                          height: 52,
+                          cacheWidth: 160,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) => initial(b['name'].toString()))
+                      : initial(b['name'].toString())),
+          ]),
+        ),
+        SizedBox(
+          height: 36,
+          child: ListView(scrollDirection: Axis.horizontal, children: [
+            chip('', 'كله'),
+            for (final k in kinds.take(14)) chip(k['v'].toString(), k['name'].toString().replaceAll(RegExp(r'\s*\(\d+\)$'), '')),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  /// Kind, for whom, season, size, brand, sort and top price: one sheet behind the filter button, so the products
+  /// start right under the search box.
+  Future<void> _filters() => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (c) => SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 0, 16, 16 + MediaQuery.viewInsetsOf(c).bottom),
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              const Text('فلترة وترتيب', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17)),
+              const SizedBox(height: 12),
+              Row(children: [
+                Expanded(child: _pick('kind', 'كل الأنواع', _choices('kinds'))),
+                const SizedBox(width: 8),
+                Expanded(child: _pick('g', 'الكل', _choices('genders'))),
+              ]),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(child: _pick('season', 'صيفي وشتوي', _choices('seasons'))),
+                const SizedBox(width: 8),
+                Expanded(child: _pick('size', 'أي مقاس', _choices('sizes'))),
+              ]),
+              const SizedBox(height: 8),
+              _pick('brand', 'كل البراندات', [
+                for (final b in _choices('brands')) {'v': b['v'], 'name': '${b['name']} (${arNum(asNum(b['n']) ?? 0)})'}
+              ]),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                  child: _pick('sort', '', [
+                    for (final e in _sorts.entries) {'v': e.key, 'name': e.value}
+                  ]),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _max,
+                    keyboardType: TextInputType.number,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (v) => _set('max', RegExp(r'^\d{2,6}$').hasMatch(v.trim()) ? v.trim() : ''),
+                    decoration: const InputDecoration(hintText: 'أقصى سعر', isDense: true),
+                  ),
+                ),
+              ]),
+              const SizedBox(height: 14),
+              Row(children: [
+                Expanded(
+                  child: OutlinedButton(
+                      onPressed: () {
+                        Navigator.pop(c);
+                        _clear();
+                      },
+                      child: const Text('امسح الفلاتر')),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: FilledButton(
+                      onPressed: () {
+                        final v = _max.text.trim();
+                        if (v != _f['max'] && (v.isEmpty || RegExp(r'^\d{2,6}$').hasMatch(v))) _set('max', v);
+                        Navigator.pop(c);
+                      },
+                      child: const Text('اعرض المنتجات')),
+                ),
+              ]),
+            ]),
+          ),
+        ),
+      );
 
   Widget _note(String text, {String? action}) {
     final cs = Theme.of(context).colorScheme;
@@ -422,68 +570,148 @@ class _BrandCard extends StatelessWidget {
     final sizes = (p['sizes'] as List? ?? []).map((e) => e.toString()).toList();
     final every = (p['every'] as List? ?? []).map((e) => e.toString()).toList();
     final url = p['url']?.toString() ?? '';
+    final off = old != null && old > price ? (100 * (1 - price / old)).round() : 0;
+    // orange: a drop we measured; dark: the brand's own crossed-out price (its word, not ours)
+    final flag = drop != null ? '-${arNum(asNum(drop['pct']) ?? 0)}٪' : off >= 5 ? '-${arNum(off)}٪' : '';
     return Card(
-      elevation: 0,
-      margin: EdgeInsets.zero,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: cs.outlineVariant)),
-      clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: url.startsWith('http')
             ? () => openLink(context, Uri.parse('$apiBase/go').replace(queryParameters: {'u': url, 'src': 'app-brands'}).toString())
             : null,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Container(
-            color: Colors.white,
-            height: 170,
-            alignment: Alignment.center,
-            child: StoreImage(p['image']?.toString(), size: 170, direct: true),
+          AspectRatio(
+            aspectRatio: 3 / 4,
+            child: Stack(fit: StackFit.expand, children: [
+              Container(color: cs.surfaceContainerHigh, child: _Photo(p['image']?.toString())),
+              if ((p['brand'] ?? '').toString().isNotEmpty)
+                PositionedDirectional(
+                  start: 8,
+                  bottom: 8,
+                  end: 8,
+                  child: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: .93),
+                        borderRadius: BorderRadius.circular(20),
+                        boxShadow: const [BoxShadow(color: Color(0x26000000), blurRadius: 8, offset: Offset(0, 2))],
+                      ),
+                      child: Text(p['brand'].toString(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF0B5F58))),
+                    ),
+                  ),
+                ),
+              if (flag.isNotEmpty)
+                PositionedDirectional(
+                  top: 8,
+                  end: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                        color: drop != null ? const Color(0xFFC2410C) : const Color(0xB30F1F1C),
+                        borderRadius: BorderRadius.circular(20)),
+                    child: Text(flag, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+            ]),
           ),
           Expanded(
             child: Padding(
-              padding: const EdgeInsets.all(10),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                // the brand's name first, under the picture, where the eye looks (mahdy 2026-12-14)
-                if ((p['brand'] ?? '').toString().isNotEmpty)
-                  Container(
-                    margin: const EdgeInsets.only(bottom: 4),
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                    decoration: BoxDecoration(color: cs.secondaryContainer, borderRadius: BorderRadius.circular(20)),
-                    child: Text(p['brand'].toString(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800, color: cs.onSecondaryContainer)),
-                  ),
                 Text(p['title']?.toString() ?? '',
-                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
-                const SizedBox(height: 4),
-                Text(money(price), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: cs.primary)),
-                // a drop we measured ourselves is said plainly; the brand's own crossed-out price is its word
-                if (drop != null)
-                  Text('📉 أقل ${arNum(asNum(drop['pct']) ?? 0)}٪ من أقل سعر شفناه في ٣٠ يوم',
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: Brand.of(context).deal, fontWeight: FontWeight.w600))
-                else if (old != null && old > price)
-                  Text('${money(old)} حسب البراند',
-                      style: TextStyle(
-                          decoration: TextDecoration.lineThrough,
-                          fontSize: 12,
-                          color: cs.onSurfaceVariant.withValues(alpha: .7))),
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13.5)),
                 const SizedBox(height: 2),
+                Row(children: [
+                  Text(money(price), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17, color: cs.onSurface)),
+                  if (drop == null && old != null && old > price) ...[
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(money(old),
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                              decoration: TextDecoration.lineThrough, fontSize: 12, color: cs.onSurfaceVariant.withValues(alpha: .7))),
+                    ),
+                  ],
+                ]),
+                if (drop != null)
+                  Text('أقل سعر شفناه في ٣٠ يوم',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: Brand.of(context).deal, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
                 if (sizes.isNotEmpty)
-                  Text('المقاسات المتاحة: ${sizes.take(10).join(' · ')}',
-                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12))
+                  Wrap(spacing: 4, runSpacing: 4, clipBehavior: Clip.hardEdge, children: [
+                    for (final z in sizes.take(5)) _SizeChip(z),
+                    if (sizes.length > 5) _SizeChip('+${arNum(sizes.length - 5)}', faded: true),
+                  ])
                 else if (every.isNotEmpty)
-                  Text('بييجي مقاسات ${every.take(10).join(' · ')}، اتأكد من مقاسك في صفحته',
-                      maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
+                  Text('بييجي ${every.take(6).join(' · ')}، اتأكد من مقاسك',
+                      maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11.5, color: cs.onSurfaceVariant)),
                 const Spacer(),
-                Text('السعر والمقاسات من موقع البراند ${ago(DateTime.now().millisecondsSinceEpoch / 1000 - (asNum(p['hours']) ?? 1) * 3600)}',
+                Text('✓ من موقع البراند ${ago(DateTime.now().millisecondsSinceEpoch / 1000 - (asNum(p['hours']) ?? 1) * 3600)}',
                     maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
               ]),
             ),
           ),
         ]),
       ),
+    );
+  }
+}
+
+/// A product photo filling its box (clothes look best cropped to the frame); the store's picture first, then our
+/// copy, then an icon.
+class _Photo extends StatefulWidget {
+  const _Photo(this.url);
+  final String? url;
+
+  @override
+  State<_Photo> createState() => _PhotoState();
+}
+
+class _PhotoState extends State<_Photo> {
+  int _try = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final u = widget.url ?? '';
+    final icon = Center(child: Icon(Icons.checkroom_outlined, size: 40, color: Theme.of(context).colorScheme.onSurfaceVariant));
+    if (!u.startsWith('http') || _try > 1) return icon;
+    final src = _try == 0 ? u : imgUrl(u);
+    return LayoutBuilder(
+      builder: (context, box) => Image.network(
+        src,
+        key: ValueKey(src),
+        fit: BoxFit.cover,
+        cacheWidth: (box.maxWidth * MediaQuery.devicePixelRatioOf(context)).round().clamp(120, 900),
+        errorBuilder: (_, _, _) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _try++);
+          });
+          return icon;
+        },
+      ),
+    );
+  }
+}
+
+class _SizeChip extends StatelessWidget {
+  const _SizeChip(this.text, {this.faded = false});
+  final String text;
+  final bool faded;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(7), border: Border.all(color: cs.outline)),
+      child: Text(text,
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: faded ? cs.onSurfaceVariant : cs.onSurface)),
     );
   }
 }
