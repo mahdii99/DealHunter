@@ -1430,8 +1430,9 @@ def brand_looks_save(rows: list[tuple[str, str, str, float]]) -> None:
 
 
 def brand_looks_clean() -> int:
-    """Fingerprints of products no longer listed, removed."""
-    return _db.count("DELETE FROM brand_looks WHERE url NOT IN (SELECT url FROM brand_products)", ())
+    """Fingerprints of products no longer listed, removed. NOT EXISTS (an anti-join on brand_products' key), not
+    NOT IN (SELECT ...): Postgres ran that one row by row once the table grew, past the statement timeout."""
+    return _db.count("DELETE FROM brand_looks WHERE NOT EXISTS (SELECT 1 FROM brand_products p WHERE p.url = brand_looks.url)", ())
 
 
 def brand_looks_current(since: float) -> list[tuple[str, str, str, str]]:
