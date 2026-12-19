@@ -50,3 +50,10 @@ def test_compare_suggestion_is_not_a_new_search():
     assert not agent._adds_words(planned, current, "مقارنة تفصيلية")
     # a statement that brings its own detail still adds to the request (launch audit 2026-12-18)
     assert agent._adds_words("كريم سيرافي مرطب للبشرة الجافة", "كريم مرطب سيرافي", "بشرتي جافة")
+
+
+def test_budget_in_words_is_kept_for_the_search():
+    """Live 2026-12-19 after the first fix: the planner's 1000-2000 was dropped as "no price words", so 649 showed."""
+    plan = {"min_price": 1000, "max_price": 2000, "budget_kind": "between"}
+    assert agent.settle_budget(plan, "عاوز سماعات اير بودز من الف لالفين") == (1000, 2000)
+    assert agent.settle_budget({"min_price": 1000, "max_price": 2000}, "رواية ألف ليلة وليلة") == (None, None)
