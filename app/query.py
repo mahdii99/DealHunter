@@ -1305,6 +1305,10 @@ def another_product(newest: str, earlier: str) -> bool:
     new_kinds = kinds_in(english_words(newest))
     if new_kinds:  # it names a kind of product: another one than the earlier request's
         return not new_kinds & kinds_in(english_words(earlier))
+    if kinds_in(english_words(earlier)):  # the earlier request names its kind and this names none: what it's for, a
+        # detail ("تجارة، وورد وإكسل وتصفح" after "لابتوب للمذاكرة", live 2026-12-19: searched alone, it showed
+        # Microsoft Office licences)
+        return False
     words = [w.strip(".,!?؟،()") for w in normalize(newest).split()]
     if len(words) < 2 or _FOLLOW_START.match(normalize(newest)):
         return False

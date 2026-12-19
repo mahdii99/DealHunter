@@ -250,3 +250,9 @@ def test_new_device_asked_old_model_marked(monkeypatch):
 
 def test_guessed_feet_leave_a_fridge_note():
     assert "قدم" not in agent._without_guessed_feet("ثلاجة 338 لتر (حوالي 12 قدم)", "Toshiba 338 Liter")
+
+
+def test_follow_up_of_uses_keeps_the_earlier_product():
+    from app.query import another_product
+    assert not another_product("تجارة، وورد وإكسل وتصفح", "لابتوب للمذاكرة تحت 20 ألف")
+    assert another_product("حلة ضغط 6 لتر", "دمبل 10 كيلو")
