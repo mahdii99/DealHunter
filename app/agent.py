@@ -3829,10 +3829,10 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     _label_doubtful(picks, request)
     # an alternative is the same kind of product in another model or size, never a narrower kind as well (live
     # 2026-12-19: kids' and half-automatic washers as the alternatives for "غسالة أوتوماتيك 8 كيلو"): those go, even
-    # from the screen (a wrong kind is worse than a card going away: live, two shown in the first turn stayed in the
-    # follow-up), unless nothing else would be left
+    # from the screen and even when nothing else is left (a wrong kind is worse than a card going away or an empty
+    # answer, which says so and looks in other stores: live, "أرخص شوية" showed only kids' and half washers)
     off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS]
-    if off and len(off) < len(picks):
+    if off:
         log.info("agent: %d alternatives of a narrower kind dropped", len(off))
         picks[:] = [p for p in picks if not any(p is q for q in off)]
     return picks
@@ -4890,7 +4890,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         for p in shelf:
             b = _brand(p.title)
             if b and b not in brands and b not in seen_brands and p.url not in {q.url for q in picks} \
-                    and not shown_ledger.unfit(p.title) and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
+                    and _vid(p) not in shown_ledger.refused and not shown_ledger.unfit(p.title) and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
                 seen_brands.add(b)
                 add.append(p)
         if add and len(brands - {""}) < 3:
@@ -4903,7 +4903,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         except Exception:  # (cancelled) as they were
             shelf = shelf_firsts(shelf_all, plan)[:SHELF_MAX]
         have_urls = {p.url for p in picks}
-        add = [p for p in shelf if p.url not in have_urls and not shown_ledger.unfit(p.title)
+        # (never one the judge turned down in this search: live 2026-12-19, an old Dell Latitude it judged out came
+        # back from the price pages)
+        add = [p for p in shelf if p.url not in have_urls and _vid(p) not in shown_ledger.refused
+               and not shown_ledger.unfit(p.title)
                and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)][:SHELF_MAX - len(picks)]
         if add:
             was_empty = not picks
