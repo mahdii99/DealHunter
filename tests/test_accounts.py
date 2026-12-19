@@ -37,7 +37,7 @@ def _google(monkeypatch, sub="123", email="mona@gmail.com"):
 
 def _signed_in(monkeypatch, **kw) -> TestClient:
     _google(monkeypatch, **kw)
-    c = TestClient(main.app)
+    c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"})  # a browser: its follows are counted on /admin
     d = c.post("/api/auth/google", json={"credential": "x" * 30}).json()
     assert d["user"]["market"] is None  # region not chosen yet: the page asks for it
     return c

@@ -146,6 +146,16 @@ CREATE TABLE IF NOT EXISTS events (
     cached INTEGER                      -- turn: 1 = answered from the price database
 );
 CREATE INDEX IF NOT EXISTS events_at ON events (kind, at);
+CREATE INDEX IF NOT EXISTS events_client ON events (client, at);
+-- a visit (one page opened, sent by the page's own script): detail = the site before ours ('self' = a move inside
+-- ours), request = the page, action = mobile / desktop, store = browser and system, title = the browser's time zone.
+-- client = 'v' + the visitor number the script keeps in a cookie, else a hash of the IP
+-- visitors the owner took out of the /admin numbers (their own devices, friends, outside checkers)
+CREATE TABLE IF NOT EXISTS hidden_visitors (
+    client TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    at {FLOAT} NOT NULL
+);
 -- noon's public product sitemaps (app/noon_index.py): name and address of every product noon lists, no price. A
 -- search shows the few that fit as a "see it on noon" link. Rebuilt one sitemap file at a time (`file`, with no index on
 -- it: ~1.2M rows on the free database, a weekly delete can read the table).
@@ -1095,81 +1105,140 @@ def _rows(sql: str, args: tuple, names: str) -> list[dict]:
     return [dict(zip(names.split(), r)) for r in _db.run(sql, args)]
 
 
-def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
-    """Everything the /admin page shows for the last `days` days. tz_minutes = the viewer's offset from UTC, so the
-    days in the chart start at their midnight (Cairo is +120 or +180)."""
+ACTS = "('visit', 'turn', 'click', 'follow', 'save', 'share')"  # what a person does (the rest is the server's own)
+SESSION_GAP = 30 * 60  # a visitor's actions this far apart are two visits
+
+
+def hidden_visitors() -> list[dict]:
+    """Visitors the owner took out of the numbers on /admin (their own phone, a friend, an outside checker)."""
+    return _rows("SELECT client, label, at FROM hidden_visitors ORDER BY at DESC", (), "client label at")
+
+
+def hide_visitor(client: str, label: str = "") -> None:
+    _db.run("DELETE FROM hidden_visitors WHERE client = ?", (client,))
+    _db.run("INSERT INTO hidden_visitors (client, label, at) VALUES (?, ?, ?)", (client[:40], label[:80], time.time()))
+
+
+def unhide_visitor(client: str) -> None:
+    _db.run("DELETE FROM hidden_visitors WHERE client = ?", (client,))
+
+
+def real_clients(since: float, until: float, egypt: bool = False) -> list[str]:
+    """The people of a period: a browser that ran the page's own script (its visit beacon, or the visitor number the
+    script keeps: the 'v' ids, the app has one too), minus the visitors the owner hid. A script or a scheduled check
+    that calls the API straight (the live check, warm-up searches, link checkers following /go) never runs the
+    page, so it's no visitor: it made 49 of 65 "visitors" of a day (live 2026-12-19). egypt: only visitors whose
+    browser clock is on Cairo time (outside tools usually run on UTC)."""
+    if egypt:
+        rows = _db.run("SELECT DISTINCT client FROM events WHERE kind = 'visit' AND title IN ('Africa/Cairo', 'EET', "
+                       "'EEST') AND at > ? AND at <= ?", (since - 86400, until))  # (the app gives EET)
+    else:
+        rows = _db.run(f"SELECT DISTINCT client FROM events WHERE kind IN {ACTS} AND at > ? AND at <= ? "
+                       "AND (kind = 'visit' OR SUBSTR(client, 1, 1) = 'v')", (since - 86400, until))
+    hidden = {r[0] for r in _db.run("SELECT client FROM hidden_visitors")}
+    return [r[0] for r in rows if r[0] not in hidden]
+
+
+def _who(since: float, until: float, auto: bool, egypt: bool = False) -> tuple[str, tuple]:
+    """The SQL that keeps a query to the period's people (nothing when the owner asked to see everything)."""
+    if auto:
+        return "", ()
+    real = real_clients(since, until, egypt)
+    if not real:
+        return " AND 1 = 0", ()
+    return f" AND client IN ({', '.join('?' * len(real))})", tuple(real)
+
+
+def _bucket(since: float, until: float) -> int:
+    return 3600 if until - since <= 3 * 86400 else 86400  # a short period by the hour, a longer one by the day
+
+
+def usage_stats(days: int = 7, tz_minutes: int = 0, top: int = 25, *, since: float | None = None,
+                until: float | None = None, auto: bool = False, egypt: bool = False) -> dict:
+    """Everything the /admin page shows for a period (since..until, or the last `days` days). tz_minutes = the
+    viewer's offset from UTC, so the chart's days start at their midnight (Cairo is +120 or +180). Only real
+    visitors are counted (real_clients) unless auto: then scripts and checks too."""
     now = time.time()
-    since, off = now - days * 86400, tz_minutes * 60
-    # whole days in the viewer's time: CAST(...)/86400 is integer division in both SQLite and Postgres
-    daily = _rows("SELECT CAST(at + ? AS BIGINT) / 86400 AS d, kind, COUNT(*), COUNT(DISTINCT client) FROM events "
-                  "WHERE at > ? GROUP BY d, kind ORDER BY d", (off, since), "day kind n people")
-    totals = _rows("SELECT kind, COUNT(*), COUNT(DISTINCT client), SUM(member) FROM events WHERE at > ? GROUP BY kind",
-                   (since,), "kind n people members")
-    turn = "FROM events WHERE kind = 'turn' AND at > ?"
-    actions = _rows(f"SELECT action, COUNT(*) {turn} GROUP BY action ORDER BY 2 DESC", (since,), "action n")
+    until = min(until or now, now)
+    since = since if since is not None else now - days * 86400
+    off, bucket = tz_minutes * 60, _bucket(since, until)
+    F, FA = _who(since, until, auto, egypt)
+    W, WA = "at > ? AND at <= ?", (since, until)
+    A = WA + FA
+    daily = _rows(f"SELECT CAST(at + ? AS BIGINT) / {bucket} AS d, kind, COUNT(*), COUNT(DISTINCT client) FROM events "
+                  f"WHERE kind IN {ACTS} AND {W}{F} GROUP BY d, kind ORDER BY d", (off,) + A, "day kind n people")
+    daily_people = _rows(f"SELECT CAST(at + ? AS BIGINT) / {bucket} AS d, COUNT(DISTINCT client) FROM events "
+                         f"WHERE kind IN {ACTS} AND {W}{F} GROUP BY d ORDER BY d", (off,) + A, "day people")
+    totals = _rows(f"SELECT kind, COUNT(*), COUNT(DISTINCT client), SUM(member) FROM events WHERE kind IN {ACTS} "
+                   f"AND {W}{F} GROUP BY kind", A, "kind n people members")
+    everything = _rows(f"SELECT kind, COUNT(*), COUNT(DISTINCT client) FROM events WHERE kind IN {ACTS} AND {W} "
+                       "GROUP BY kind", WA, "kind n people")
+    turn = f"FROM events WHERE kind = 'turn' AND {W}{F}"
+    actions = _rows(f"SELECT action, COUNT(*) {turn} GROUP BY action ORDER BY 2 DESC", A, "action n")
     searches = _rows(f"SELECT LOWER(request), COUNT(*), COUNT(DISTINCT client), MAX(at), AVG(results), SUM(cached) "
                      f"{turn} AND action = 'search' AND request <> '' GROUP BY LOWER(request) ORDER BY 2 DESC, 4 DESC "
-                     "LIMIT ?", (since, top), "request n people last avg_results cached")
+                     "LIMIT ?", A + (top,), "request n people last avg_results cached")
     empty = _rows(f"SELECT LOWER(request), COUNT(*), MAX(at) {turn} AND action = 'search' AND results = 0 "
-                  "GROUP BY LOWER(request) ORDER BY 2 DESC, 3 DESC LIMIT ?", (since, top), "request n last")
-    click = "FROM events WHERE kind = 'click' AND at > ?"
+                  "GROUP BY LOWER(request) ORDER BY 2 DESC, 3 DESC LIMIT ?", A + (top,), "request n last")
+    click = f"FROM events WHERE kind = 'click' AND {W}{F}"
     stores = _rows(f"SELECT store, COUNT(*), COUNT(DISTINCT client) {click} GROUP BY store ORDER BY 2 DESC LIMIT ?",
-                   (since, top), "store n people")
+                   A + (top,), "store n people")
     products = _rows(f"SELECT detail, MAX(title), MAX(store), MIN(price), COUNT(*), MAX(at) {click} "
-                     "GROUP BY detail ORDER BY 5 DESC, 6 DESC LIMIT ?", (since, top), "url title store price n last")
+                     "GROUP BY detail ORDER BY 5 DESC, 6 DESC LIMIT ?", A + (top,), "url title store price n last")
     ranks = _rows(f"SELECT results, COUNT(*) {click} AND results IS NOT NULL GROUP BY results ORDER BY 1",
-                  (since,), "rank n")
-    sources = _rows("SELECT detail, COUNT(*), COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND at > ? "
-                    "GROUP BY detail ORDER BY 2 DESC LIMIT ?", (since, top), "source n people")
-    devices = _rows("SELECT action, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND at > ? "
-                    "GROUP BY action", (since,), "device people")
+                  A, "rank n")
+    visit = f"FROM events WHERE kind = 'visit' AND {W}{F}"
+    # where people came from: the first page of a visit (a move inside the site is saved as 'self')
+    sources = _rows(f"SELECT detail, COUNT(*), COUNT(DISTINCT client) {visit} AND detail <> 'self' "
+                    "GROUP BY detail ORDER BY 2 DESC LIMIT ?", A + (top,), "source n people")
+    pages = _rows(f"SELECT request, COUNT(*), COUNT(DISTINCT client) {visit} AND request <> '' "
+                  "GROUP BY request ORDER BY 2 DESC LIMIT ?", A + (top,), "page n people")
+    devices = _rows(f"SELECT action, COUNT(DISTINCT client) {visit} GROUP BY action", A, "device people")
+    browsers = _rows(f"SELECT store, COUNT(DISTINCT client) {visit} AND store <> '' GROUP BY store ORDER BY 2 DESC "
+                     "LIMIT ?", A + (top,), "browser people")
+    zones = _rows(f"SELECT title, COUNT(DISTINCT client) {visit} AND title <> '' GROUP BY title ORDER BY 2 DESC "
+                  "LIMIT ?", A + (top,), "tz people")
     recent = _rows("SELECT at, kind, client, member, detail, request, store, title, price, action, results, cached "
-                   "FROM events WHERE kind NOT IN ('visit', 'problem', 'llm', 'job', 'chat_error') AND at > ? "
-                   "ORDER BY at DESC LIMIT 80",
-                   (since,),
+                   f"FROM events WHERE kind IN ('turn', 'click', 'follow', 'save', 'share') AND {W}{F} "
+                   "ORDER BY at DESC LIMIT 80", A,
                    "at kind client member detail request store title price action results cached")
-    for r in recent:
-        r["client"] = r["client"][:6]  # enough to tell visitors apart on the page
-    # people = anyone who did anything (opened the page, chatted, opened a store link): the page's own "visit" is
-    # sent by the browser and an ad blocker or a script skips it, so "visitors" alone read fewer than chatters
-    acts = "('visit', 'turn', 'click', 'follow', 'save', 'share')"
-    people = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND at > ?", (since,))[0][0]
-    no_visit = _db.run("SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'turn' AND at > ? AND client NOT IN "
-                       "(SELECT client FROM events WHERE kind = 'visit' AND at > ?)", (since, since))[0][0]
+    people = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {ACTS} AND {W}{F}", A)[0][0]
+    no_visit = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'turn' AND {W} AND client NOT IN "
+                       f"(SELECT client FROM events WHERE kind = 'visit' AND {W})", WA + WA)[0][0]
     # where store links were opened: the chat's results (?q=), /deals (src=deals) or the product pages (src=p)
-    click_sources = _rows("SELECT CASE WHEN request IN ('deals', 'p') THEN request ELSE 'chat' END AS src, COUNT(*), "
-                          f"COUNT(DISTINCT client) {click} GROUP BY src ORDER BY 2 DESC", (since,), "source n people")
-    first_at = _db.run(f"SELECT MIN(at) FROM events WHERE kind IN {acts}")[0][0]
+    click_sources = _rows("SELECT CASE WHEN request IN ('deals', 'p', 'brands', 'app') THEN request ELSE 'chat' END "
+                          f"AS src, COUNT(*), COUNT(DISTINCT client) {click} GROUP BY src ORDER BY 2 DESC", A,
+                          "source n people")
+    first_at = _db.run(f"SELECT MIN(at) FROM events WHERE kind IN {ACTS}")[0][0]
     accounts = {
         "users": _db.run("SELECT COUNT(*) FROM users")[0][0],
-        "new_users": _db.run("SELECT COUNT(*) FROM users WHERE created_at > ?", (since,))[0][0],
-        "active_users": _db.run("SELECT COUNT(*) FROM users WHERE last_login > ?", (since,))[0][0],
+        "new_users": _db.run("SELECT COUNT(*) FROM users WHERE created_at > ? AND created_at <= ?", WA)[0][0],
+        "active_users": _db.run("SELECT COUNT(*) FROM users WHERE last_login > ? AND last_login <= ?", WA)[0][0],
         "watches": _db.run("SELECT COUNT(*) FROM watches")[0][0],
-        "alerts": _db.run("SELECT COUNT(*) FROM notifications WHERE kind = 'price_drop' AND created_at > ?",
-                          (since,))[0][0],
+        "alerts": _db.run("SELECT COUNT(*) FROM notifications WHERE kind = 'price_drop' AND created_at > ? "
+                          "AND created_at <= ?", WA)[0][0],
         "saved_chats": _db.run("SELECT COUNT(*) FROM chats")[0][0],
     }
-    feedback = _rows("SELECT at, kind, message, contact FROM feedback WHERE at > ? ORDER BY at DESC LIMIT 20",
-                     (since,), "at kind message contact")
-    reports = _rows("SELECT at, reason, request, store, title, price, url FROM reports WHERE at > ? "
-                    "ORDER BY at DESC LIMIT 20", (since,), "at reason request store title price url")
+    feedback = _rows(f"SELECT at, kind, message, contact FROM feedback WHERE {W} ORDER BY at DESC LIMIT 20",
+                     WA, "at kind message contact")
+    reports = _rows(f"SELECT at, reason, request, store, title, price, url FROM reports WHERE {W} "
+                    "ORDER BY at DESC LIMIT 20", WA, "at reason request store title price url")
     # the server's own problems (free quotas used up, every model busy, errors): see app/problems.py
-    problems = _rows("SELECT action, COUNT(*), MAX(at) FROM events WHERE kind = 'problem' AND at > ? GROUP BY action "
-                     "ORDER BY 3 DESC", (since,), "kind n last")
-    problem_log = _rows("SELECT at, action, detail, request FROM events WHERE kind = 'problem' AND at > ? "
-                        "ORDER BY at DESC LIMIT 40", (since,), "at kind detail request")
+    problems = _rows(f"SELECT action, COUNT(*), MAX(at) FROM events WHERE kind = 'problem' AND {W} GROUP BY action "
+                     "ORDER BY 3 DESC", WA, "kind n last")
+    problem_log = _rows(f"SELECT at, action, detail, request FROM events WHERE kind = 'problem' AND {W} "
+                        "ORDER BY at DESC LIMIT 40", WA, "at kind detail request")
     # errors shoppers saw in the chat, site and app (app/chaterrors.py): counts per kind and per place, the latest ones
+    ce = f"FROM events WHERE kind = 'chat_error' AND {W}"
     chat_errors = {
-        "by_kind": _rows("SELECT action, COUNT(*), COUNT(DISTINCT client), MAX(at) FROM events WHERE kind = 'chat_error' "
-                         "AND at > ? GROUP BY action ORDER BY 2 DESC", (since,), "kind n people last"),
-        "by_place": _rows("SELECT title, COUNT(*) FROM events WHERE kind = 'chat_error' AND at > ? GROUP BY title "
-                          "ORDER BY 2 DESC", (since,), "place n"),
-        "by_store": _rows("SELECT store, COUNT(*) FROM events WHERE kind = 'chat_error' AND store <> '' AND at > ? "
-                          "GROUP BY store ORDER BY 2 DESC LIMIT 10", (since,), "store n"),
+        "by_kind": _rows(f"SELECT action, COUNT(*), COUNT(DISTINCT client), MAX(at) {ce} GROUP BY action "
+                         "ORDER BY 2 DESC", WA, "kind n people last"),
+        "by_place": _rows(f"SELECT title, COUNT(*) {ce} GROUP BY title ORDER BY 2 DESC", WA, "place n"),
+        "by_store": _rows(f"SELECT store, COUNT(*) {ce} AND store <> '' GROUP BY store ORDER BY 2 DESC LIMIT 10",
+                          WA, "store n"),
         "today": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'chat_error' AND at > ?", (now - 86400,))[0][0],
-        "log": _rows("SELECT at, action, title, request, store, results, detail, client, member FROM events "
-                     "WHERE kind = 'chat_error' AND at > ? ORDER BY at DESC LIMIT 60", (since,),
-                     "at kind place request store status detail client member"),
+        "log": _rows(f"SELECT at, action, title, request, store, results, detail, client, member {ce} "
+                     "ORDER BY at DESC LIMIT 60", WA, "at kind place request store status detail client member"),
     }
     for r in chat_errors["log"]:
         r["client"] = r["client"][:6]
@@ -1178,30 +1247,105 @@ def usage_stats(days: int, tz_minutes: int = 0, top: int = 25) -> dict:
         except ValueError:
             pass
     # LLM calls per step (main._track_llm): one 'turn' row per chat turn with its total, one row per step
-    llm_steps = _rows("SELECT action, COUNT(*), SUM(results), SUM(price) FROM events WHERE kind = 'llm' AND at > ? "
-                      "GROUP BY action ORDER BY 3 DESC", (since,), "step turns calls tokens")
-    llm_by_action = _rows("SELECT detail, COUNT(*), SUM(results), SUM(price) FROM events WHERE kind = 'llm' "
-                          "AND action = 'turn' AND at > ? GROUP BY detail ORDER BY 2 DESC", (since,),
-                          "action turns calls tokens")
-    llm_daily = _rows("SELECT CAST(at + ? AS BIGINT) / 86400 AS d, COUNT(*), SUM(results), SUM(price) FROM events "
-                      "WHERE kind = 'llm' AND action = 'turn' AND at > ? GROUP BY d ORDER BY d", (off, since),
-                      "day turns calls tokens")
-    llm_models = _rows("SELECT detail, SUM(results) FROM events WHERE kind = 'llm' AND action <> 'turn' AND detail <> '' "
-                       "AND at > ? GROUP BY detail ORDER BY 2 DESC LIMIT 15", (since,), "model calls")
+    llm = f"FROM events WHERE kind = 'llm' AND {W}"
+    llm_steps = _rows(f"SELECT action, COUNT(*), SUM(results), SUM(price) {llm} GROUP BY action ORDER BY 3 DESC",
+                      WA, "step turns calls tokens")
+    llm_by_action = _rows(f"SELECT detail, COUNT(*), SUM(results), SUM(price) {llm} AND action = 'turn' "
+                          "GROUP BY detail ORDER BY 2 DESC", WA, "action turns calls tokens")
+    llm_daily = _rows("SELECT CAST(at + ? AS BIGINT) / 86400 AS d, COUNT(*), SUM(results), SUM(price) "
+                      f"{llm} AND action = 'turn' GROUP BY d ORDER BY d", (off,) + WA, "day turns calls tokens")
+    llm_models = _rows(f"SELECT detail, SUM(results) {llm} AND action <> 'turn' AND detail <> '' "
+                       "GROUP BY detail ORDER BY 2 DESC LIMIT 15", WA, "model calls")
     for r in llm_steps + llm_by_action + llm_daily + llm_models:  # Postgres SUM can be a Decimal
         for k in ("calls", "tokens"):
             if k in r:
                 r[k] = int(r[k] or 0)
     for r in searches:  # Postgres gives AVG as a Decimal, which JSON can't carry
         r["avg_results"] = None if r["avg_results"] is None else round(float(r["avg_results"]), 1)
-    return {"days": days, "now": now, "tz_minutes": tz_minutes, "daily": daily, "totals": totals,
+    for r in totals:
+        r["members"] = int(r["members"] or 0)
+    return {"days": max(1, round((until - since) / 86400)), "since": since, "until": until, "now": now,
+            "tz_minutes": tz_minutes, "bucket": bucket, "auto": auto, "egypt": egypt,
+            "daily": daily, "daily_people": daily_people, "totals": totals, "everything": everything,
             "actions": actions, "searches": searches, "empty_searches": empty, "stores": stores,
-            "products": products, "ranks": ranks, "sources": sources, "devices": devices, "recent": recent,
-            "accounts": accounts, "feedback": feedback, "reports": reports,
+            "products": products, "ranks": ranks, "sources": sources, "pages": pages, "devices": devices, "recent": recent,
+            "browsers": browsers, "zones": zones, "accounts": accounts, "feedback": feedback, "reports": reports,
             "problems": problems, "problem_log": problem_log, "chat_errors": chat_errors,
             "people": people, "chat_without_visit": no_visit, "click_sources": click_sources, "first_at": first_at,
+            "hidden": hidden_visitors(),
             "llm": {"steps": llm_steps, "by_action": llm_by_action, "daily": llm_daily, "models": llm_models},
             "blocked_sites": _db.run("SELECT COUNT(*) FROM blocked_sites WHERE blocked = 1")[0][0]}
+
+
+def llm_by_action(since: float) -> list[dict]:
+    """LLM calls and tokens per chat turn kind since a time (the "searches left today" estimate)."""
+    rows = _rows("SELECT detail, COUNT(*), SUM(results), SUM(price) FROM events WHERE kind = 'llm' AND action = 'turn' "
+                 "AND at > ? GROUP BY detail ORDER BY 2 DESC", (since,), "action turns calls tokens")
+    for r in rows:
+        r["calls"], r["tokens"] = int(r["calls"] or 0), int(r["tokens"] or 0)
+    return rows
+
+
+_VISITOR_COLS = "client at kind member detail request store title price action results cached"
+
+
+def visitors(since: float, until: float, auto: bool = False, egypt: bool = False, limit: int = 300) -> dict:
+    """Each visitor of a period: when they came and left, from where (the site before ours, the first page), on
+    what (phone or computer, browser, the browser's time zone), how many visits, pages, searches and store links,
+    their first searches. Newest first."""
+    F, FA = _who(since, until, auto, egypt)
+    rows = _rows(f"SELECT {', '.join(_VISITOR_COLS.split())} FROM events WHERE kind IN {ACTS} AND at > ? AND at <= ?"
+                 f"{F} ORDER BY at LIMIT 30000", (since, until) + FA, _VISITOR_COLS)
+    hidden = {h["client"]: h["label"] for h in hidden_visitors()}
+    real = set(FA) if not auto else set(real_clients(since, until))
+    out: dict[str, dict] = {}
+    for r in rows:
+        v = out.get(r["client"])
+        if v is None:
+            v = out[r["client"]] = {"client": r["client"], "first": r["at"], "last": r["at"], "visits": 0, "pages": 0,
+                                    "searches": 0, "messages": 0, "clicks": 0, "follows": 0, "member": False,
+                                    "source": None, "landing": "", "device": "", "browser": "", "tz": "",
+                                    "asked": [], "app": False, "hidden": hidden.get(r["client"]),
+                                    "auto": r["client"] not in real}
+            v["_prev"] = None
+        if v["_prev"] is None or r["at"] - v["_prev"] > SESSION_GAP:
+            v["visits"] += 1
+        v["_prev"] = v["last"] = r["at"]
+        v["member"] = v["member"] or bool(r["member"])
+        k = r["kind"]
+        if k == "visit":
+            v["pages"] += 1
+            if v["source"] is None and r["detail"] != "self":
+                v["source"] = r["detail"]
+            v["landing"] = v["landing"] or r["request"]
+            v["device"] = v["device"] or r["action"]
+            v["browser"] = v["browser"] or r["store"]
+            v["tz"] = v["tz"] or r["title"]
+            v["app"] = v["app"] or r["request"] == "app"
+        elif k == "turn":
+            v["messages"] += 1
+            if r["action"] == "search":
+                v["searches"] += 1
+            if len(v["asked"]) < 4 and r["detail"] and r["detail"] not in v["asked"]:
+                v["asked"].append(r["detail"][:120])
+        elif k == "click":
+            v["clicks"] += 1
+        elif k == "follow":
+            v["follows"] += 1
+    people = sorted(out.values(), key=lambda v: -v["last"])
+    for v in people:
+        v.pop("_prev", None)
+        v["source"] = v["source"] or ""
+    return {"visitors": people[:limit], "total": len(people), "truncated": len(rows) >= 30000}
+
+
+def visitor_events(client: str, since: float, until: float | None = None) -> list[dict]:
+    """Everything one visitor did, oldest first: the pages they opened, what they asked, the links they opened."""
+    rows = _rows(f"SELECT {', '.join(_VISITOR_COLS.split())} FROM events WHERE client = ? AND kind IN {ACTS} "
+                 "AND at > ? AND at <= ? ORDER BY at LIMIT 600", (client, since, until or time.time()), _VISITOR_COLS)
+    for r in rows:
+        r.pop("client", None)
+    return rows
 
 
 def _month_starts(months: int, tz_minutes: int, now: float) -> list[float]:
@@ -1220,12 +1364,13 @@ def traffic_report(months: int = 6, tz_minutes: int = 0, top: int = 8) -> dict:
     phone. Counted from the same events as the rest of /admin (kept EVENTS_DAYS days), newest month first."""
     now = time.time()
     edges = _month_starts(months, tz_minutes, now)
-    acts = "('visit', 'turn', 'click', 'follow', 'save', 'share')"
+    acts = ACTS
     out = []
     for start, end in itertools.pairwise(edges):
         if start < now - EVENTS_DAYS * 86400 - 31 * 86400:
             continue
-        w, a = "at >= ? AND at < ?", (start, end)
+        F, FA = _who(start, end, False)  # real visitors only: affiliate networks get honest numbers
+        w, a = "at >= ? AND at < ?" + F, (start, end) + FA
         people = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND {w}", a)[0][0]
         if not people:
             continue
@@ -1237,8 +1382,8 @@ def traffic_report(months: int = 6, tz_minutes: int = 0, top: int = 8) -> dict:
                          a)[0][0]
         stores = _rows(f"SELECT store, COUNT(*), COUNT(DISTINCT client) FROM events WHERE kind = 'click' AND {w} "
                        "GROUP BY store ORDER BY 2 DESC LIMIT ?", a + (top,), "store n people")
-        sources = _rows(f"SELECT detail, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND {w} "
-                        "GROUP BY detail ORDER BY 2 DESC LIMIT ?", a + (top,), "source people")
+        sources = _rows(f"SELECT detail, COUNT(DISTINCT client) FROM events WHERE kind = 'visit' AND detail <> 'self' "
+                        f"AND {w} GROUP BY detail ORDER BY 2 DESC LIMIT ?", a + (top,), "source people")
         local = time.gmtime(start + tz_minutes * 60)
         out.append({"month": f"{local.tm_year}-{local.tm_mon:02d}", "start": start, "end": end,
                     "days": max(1, round((end - start) / 86400)), "people": people, "visitors": visitors,
@@ -1249,14 +1394,16 @@ def traffic_report(months: int = 6, tz_minutes: int = 0, top: int = 8) -> dict:
                     "mobile_share": round(mobile / visitors * 100) if visitors else None,
                     "stores": stores, "sources": sources})
     last30 = now - 30 * 86400
-    recent = {"people": _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND at > ?",
-                                (last30,))[0][0],
-              "visits": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'visit' AND at > ?", (last30,))[0][0],
-              "searches": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'turn' AND action = 'search' AND at > ?",
-                                  (last30,))[0][0],
-              "clicks": _db.run("SELECT COUNT(*) FROM events WHERE kind = 'click' AND at > ?", (last30,))[0][0],
-              "stores": _rows("SELECT store, COUNT(*) FROM events WHERE kind = 'click' AND at > ? GROUP BY store "
-                              "ORDER BY 2 DESC LIMIT ?", (last30, top), "store n")}
+    F, FA = _who(last30, now, False)
+    a30 = (last30,) + FA
+    recent = {"people": _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {acts} AND at > ?{F}",
+                                a30)[0][0],
+              "visits": _db.run(f"SELECT COUNT(*) FROM events WHERE kind = 'visit' AND at > ?{F}", a30)[0][0],
+              "searches": _db.run(f"SELECT COUNT(*) FROM events WHERE kind = 'turn' AND action = 'search' AND at > ?{F}",
+                                  a30)[0][0],
+              "clicks": _db.run(f"SELECT COUNT(*) FROM events WHERE kind = 'click' AND at > ?{F}", a30)[0][0],
+              "stores": _rows(f"SELECT store, COUNT(*) FROM events WHERE kind = 'click' AND at > ?{F} GROUP BY store "
+                              "ORDER BY 2 DESC LIMIT ?", a30 + (top,), "store n")}
     return {"now": now, "tz_minutes": tz_minutes, "months": out[::-1], "last30": recent,
             "first_at": _db.run(f"SELECT MIN(at) FROM events WHERE kind IN {acts}")[0][0]}
 

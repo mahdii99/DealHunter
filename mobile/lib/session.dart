@@ -23,6 +23,7 @@ class Session extends ChangeNotifier {
 
   Future<void> start() async {
     await Api.instance.load();
+    Api.instance.countVisit(); // (not awaited: never slows the start)
     try {
       final cfg = await Api.instance.config();
       _webClientId = cfg['google_client_id'] as String?;

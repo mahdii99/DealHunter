@@ -732,7 +732,7 @@ function directUrl(u) {
   } catch (e) { return null; }
 }
 const link = u => /^https?:\/\//i.test(u || '') ? esc(directUrl(u) || goUrl(u)) : '#';  // only web addresses become links (never javascript:)
-function beacon(data) {  // usage counting for the site owner (no cookies, nothing personal): never slows the page
+function beacon(data) {  // usage counting for the site owner (nothing personal): never slows the page
   try {
     const body = new Blob([JSON.stringify(data)], {type: 'application/json'});
     if (!navigator.sendBeacon || !navigator.sendBeacon('/api/event', body)) fetch('/api/event', {method: 'POST', body, keepalive: true}).catch(() => {});
@@ -1683,11 +1683,7 @@ $('#year').textContent = new Date().getFullYear();
 restoreChat(); applyLang(); themeState();
 { const asked = new URLSearchParams(location.search).get('q');  // a product page's "search every store" link: /?q=<name>
   if (asked && asked.trim().length >= 2) { window.history.replaceState(null, '', location.pathname); send(asked.slice(0, 200)); } }
-(function countVisit() {  // the site the visitor came from (its name only) and phone or computer
-  let source = '';
-  try { const r = new URL(document.referrer); if (r.hostname !== location.hostname) source = r.hostname; } catch (e) {}
-  beacon({kind: 'visit', source, mobile: matchMedia('(pointer: coarse)').matches});
-})();
+// each page opened is counted by the server's own small script (main.TRACK_JS), added to every page
 </script>
 </body>
 </html>
