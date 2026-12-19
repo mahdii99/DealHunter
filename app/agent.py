@@ -1299,7 +1299,9 @@ class Shown:
             data = {**data, "results": results, "count": len(results)}
         for r in results:
             if r.get("url") and isinstance(r.get("price"), (int, float)):
-                self.offers.setdefault(_page_id(r["url"]) or r["url"], dict(r))
+                # (the latest showing wins: a price page shown before the judge read it comes back with the judge's
+                # note and marks, live 2026-12-19: an old Dell Latitude kept as first shown, unmarked, first again)
+                self.offers[_page_id(r["url"]) or r["url"]] = dict(r)
         return data
 
     def contradicts(self, title: str) -> bool:
