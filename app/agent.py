@@ -1076,12 +1076,17 @@ product meet, keep the matches of one kind together in your order (best kind fir
 A sample, decant ("تقسيمة"), travel or mini size, tester, refill or a few-ml/g portion of a product normally sold in
 a full size is not what a shopper asking for that product means unless they asked for a small size: keep it only
 with "small": true (it goes after the full-size ones), never as the first offers. Real discounts are a plus.
+An electronic device whose model is several years old and no longer made new (a laptop of an old CPU generation, an
+old business line like a 2013-2018 Latitude/EliteBook/ThinkPad, a phone two or more generations back) is almost
+always used or refurbished when sold today, even if its title doesn't say so: keep it only with "old": true (it goes
+after the new ones, marked), and never leave out a current new model that fits in favour of such an old one.
 Write every Arabic text in Egyptian colloquial (عامية مصرية, not فصحى) and never guess if the shopper is a man or a
 woman: no gendered address or forms about them ("كنتِ", "تبحثين", "يا باشا", "ليكي"), unless they said it. Reply JSON:
 {{"matches": [{{"id": <id>, "sure": true|false, "note": "very short Egyptian Arabic note on why it fits, or what to check",
                  "kind": "what kind of product it is, in 1-3 English words (e.g. 'necktie', 'car cover')",
                  "copy": true only if it may not be genuine, "other_kind": true only if it's another kind (above),
-                 "small": true only if it's a sample / decant / mini size (above)}}],
+                 "small": true only if it's a sample / decant / mini size (above),
+                 "old": true only if it's an old device model likely sold used or refurbished (above)}}],
              // for a need, a gift or a set: best for THIS shopper first (fit to the need and the occasion, quality,
              // value, a trusted store), not cheapest first; otherwise any order
   "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if NO candidate meets every
@@ -3756,6 +3761,7 @@ OTHER_KIND_LABEL = "نوع تاني"  # the judge kept another kind than the one
 # 2026-12-14: three decants of one Lattafa perfume were the first cards for "برفانات لطافة أصلية")
 SMALL_SIZE_LABEL = "عبوة صغيرة / تقسيمة"
 NARROWER_LABELS = {label for _, label in SUBTYPES} | FORM_LABELS | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
+OLD_MODEL_NOTE = "موديل قديم بقاله سنين مش بيتصنع جديد، فغالبًا مستعمل أو متجدد: اتأكد من حالته قبل الشراء"
 COPY_NOTE = "ممكن ميكونش أصلي، اتأكد من المتجر قبل الشراء"
 
 
@@ -3768,6 +3774,9 @@ def _judge_flags(p: Product, v: dict) -> None:
             _add_note(p, COPY_NOTE)
     if v.get("other") and not p.variant:
         p.variant, p.best_deal = OTHER_KIND_LABEL, False
+    if v.get("old") and p.condition is None:  # an old device model sold today: most likely used or refurbished
+        p.condition, p.best_deal = "maybe used", False
+        _add_note(p, OLD_MODEL_NOTE)
     if v.get("small") and not p.variant:  # a decant or a sample of the product: after the full-size ones
         p.variant, p.best_deal = SMALL_SIZE_LABEL, False
 OTHER_MODEL_NOTE = "بديل: موديل تاني غير اللي طلبته"
@@ -3817,9 +3826,19 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
             _add_note(p, (OTHER_STORAGE_NOTE.format(got=got, want=want) if got
                           else OTHER_SIZE_ANY_NOTE.format(want=want)))
     _label_doubtful(picks, request)
+    # an alternative is the same kind of product in another model or size, never a narrower kind as well (live
+    # 2026-12-19: kids' and half-automatic washers as the alternatives for "غسالة أوتوماتيك 8 كيلو"): those go, unless
+    # already on the shopper's screen or nothing else would be left
+    seen = SHOWN.get()
+    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS
+           and not (seen is not None and seen.was_shown(p))]
+    if off and len(off) < len(picks):
+        log.info("agent: %d alternatives of a narrower kind dropped", len(off))
+        picks[:] = [p for p in picks if not any(p is q for q in off)]
     return picks
 
 
+SUBTYPE_LABELS = {label for _, label in SUBTYPES}
 OTHER_STORAGE_NOTE = "بديل: سعته {got} أقل من {want} اللي طلبتها"
 OTHER_SIZE_ANY_NOTE = "بديل: مقاسه مش {want} اللي طلبته"
 _UNIT_AR = {"inch": "بوصة", "kg": "كيلو", "gb": "جيجا", "tb": "تيرا", "hp": "حصان", "ml": "مل", "gram": "جرام",
@@ -4148,7 +4167,7 @@ VERDICT_PRICE_MOVE = 0.15  # ... unless its price moved more than this since (a 
 _VERDICTS: dict[str, dict] = {}  # verdict key -> {page id: verdict}, also kept in the database (see _verdicts)
 
 
-VERDICTS_VERSION = "__verdicts7__:"  # a new judge prompt: verdicts the older one gave aren't reused
+VERDICTS_VERSION = "__verdicts8__:"  # a new judge prompt: verdicts the older one gave aren't reused
 
 
 def verdict_key(plan: dict, raw: str, options: str = "") -> str:
@@ -4379,7 +4398,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                         p.unconfirmed, p.note = False, None
                     p.alternative = alternatives
                     _judge_flags(p, {"copy": m.get("copy") is True, "other": m.get("other_kind") is True,
-                                     "small": m.get("small") is True})
+                                     "small": m.get("small") is True, "old": m.get("old") is True})
                     picks.append(p)
                     if not alternatives:
                         fits[id(p)] = p
@@ -4397,7 +4416,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                                     else {}),
                                  **({"copy": True} if p.suspect else {}),
                                  **({"other": True} if p.variant == OTHER_KIND_LABEL else {}),
-                                 **({"small": True} if p.variant == SMALL_SIZE_LABEL else {})}
+                                 **({"small": True} if p.variant == SMALL_SIZE_LABEL else {}),
+                                 **({"old": True} if p.note and OLD_MODEL_NOTE in p.note else {})}
                        for p in fresh}
                 if typical:
                     new["_typical"] = {"price": typical, "at": now}
@@ -6049,6 +6069,11 @@ def _names_unshown(sentence: str, picks: list[Product]) -> bool:
 ALTS_BELOW = "وتحت النتايج دي فيه بدائل قريبة"
 
 
+_NOTHING_FITS = re.compile(r"مفيش\s+(?:اي\s+|أي\s+)?(?:عروض|عرض|نتايج|نتائج|حاجه|حاجة|منتجات|موبايلات|تطابق)|"
+                           r"مالقيتش|ما\s*لقيتش|مالقيناش|ما\s*لقيناش|لم\s+(?:اجد|أجد|نجد)|لا\s+توجد|"
+                           r"no\s+(?:matching\s+)?(?:offers?|results?|matches)|nothing\s+(?:fits|matches)", re.I)
+
+
 def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
@@ -6058,10 +6083,13 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
         sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
+    exact = [p for p in picks if not p.alternative]
+    if exact:  # offers that fit are on screen: a judge's "nothing fits" about one batch never stays (live 2026-12-19:
+        # "للأسف مفيش عروض مطابقة" over 11 phones in the budget)
+        sentences = [x for x in sentences if not _NOTHING_FITS.search(x)]
     keep = without_counts(" ".join(sentences))
     if not picks:
         return keep
-    exact = [p for p in picks if not p.alternative]
     what = ("للسعة اللي طلبتها" if any(p.other_size for p in picks) else "للموديل ده"
             if any(p.other_model for p in picks) else "للي طلبته بالظبط")
     if not exact and pending:  # a preview while the search goes on: no verdict yet (live 2026-12-07: "0 تطابق" at
