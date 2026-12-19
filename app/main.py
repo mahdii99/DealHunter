@@ -2706,6 +2706,49 @@ async def llm_probe(request: Request):
     return {"models": await agent.llm.probe()}
 
 
+class PlanCompare(BaseModel):
+    """One shopper chat (its turns, oldest first) planned by each model, for the owner's model comparison."""
+    turns: list[str] = Field(default_factory=list, max_length=4)
+    models: list[str] = Field(default_factory=list, max_length=6)  # "provider:model", e.g. "gemini:gemini-flash-latest"
+
+
+@app.post("/api/cron/plan-compare")
+async def plan_compare(body: PlanCompare, request: Request):
+    """How each model understands one shopper chat: the plan the site would search with (agent.plan_turn, one model
+    each, no market check, nothing saved or shown). With no turns: the models each provider offers now.
+    For the "compare understanding" workflow."""
+    secret = os.getenv("CRON_SECRET", "")
+    if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
+        raise HTTPException(403, "forbidden")
+    llm = agent.llm
+    if not body.turns:
+        async with httpx.AsyncClient(timeout=20) as client:
+            providers = (["gemini"] if os.getenv("GEMINI_API_KEY") else []) + [p for p in llm.COMPAT if llm._configured(p)]
+            return {"listed": {p: await llm._list_models(client, p) for p in providers}}
+    messages = []
+    for i, t in enumerate(body.turns):
+        if i:
+            messages.append({"role": "assistant", "text": "..."})
+        messages.append({"role": "user", "text": t[:400]})
+
+    async def one(name: str) -> dict:
+        provider, _, model = name.partition(":")
+        if provider != "gemini" and provider not in llm.COMPAT or not model:
+            return {"model": name, "error": "unknown provider"}
+        token, start = llm.only(provider, model), time.monotonic()
+        try:
+            plan = await agent.plan_turn(messages, market_check=False)
+            keep = ("action", "request", "need_based", "kinds", "product", "queries", "web_queries", "requirements",
+                    "preferences", "budget_min", "budget_max", "suggested_products", "reply", "question", "places")
+            return {"model": name, "seconds": round(time.monotonic() - start, 1),
+                    "plan": {k: plan.get(k) for k in keep if plan.get(k) not in (None, "", [], {})}}
+        except Exception as e:  # (a model that can't answer is a result too)
+            return {"model": name, "seconds": round(time.monotonic() - start, 1), "error": str(e)[:300]}
+        finally:
+            llm.only_end(token)
+    return {"turns": body.turns, "results": await asyncio.gather(*(one(m) for m in body.models))}
+
+
 @app.post("/api/cron/page-probe")
 async def page_probe(request: Request, urls: str = Query(..., max_length=4000), wanted: str = Query("", max_length=40)):
     """Checks from this server how store pages answer us (app/agent.py probe_pages): robots.txt, our two ways of
