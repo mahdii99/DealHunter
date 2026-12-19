@@ -44,7 +44,7 @@ from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, 
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
-                    wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, kind_from_twin, WEAR_KINDS, amounts_in,
+                    wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, kind_from_twin, subtype_of, WEAR_KINDS, amounts_in,
                     FORM_LABELS, other_form, ruled_out_kind)
 from .ranking import rank
 from .stores import ALL_STORES
@@ -1332,7 +1332,8 @@ class Shown:
         for vid, r in self.offers.items():
             if vid in have or vid in self.gone or vid in self.refused or self.unfit(r.get("title") or "") \
                     or r.get("alternative") and r.get("variant") in SUBTYPE_LABELS \
-                    or ruled_out_kind(r.get("variant"), self.wanted):  # (_label_other_models drops those)
+                    or ruled_out_kind(r.get("variant"), self.wanted) \
+                    or ruled_out_kind(subtype_of(r.get("title") or ""), SHOPPER_SAID.get()):  # (_label_other_models drops those)
                 continue
             p = Product(**{f.name: r[f.name] for f in fields(Product) if f.name in r})
             if (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
@@ -1378,6 +1379,9 @@ FEATURES_WANTED: contextvars.ContextVar = contextvars.ContextVar("features_wante
 # Every offer title this search looked at (any store), so a kind one store's title names carries over to the same
 # product in another store whose title doesn't (query.kind_from_twin)
 SEEN_TITLES: contextvars.ContextVar = contextvars.ContextVar("seen_titles", default=None)
+# The shopper's own messages for this search: the planner's request may leave out what they ruled out ("فوق
+# أوتوماتيك" planned as "washing machines 7 kg", live 2026-12-19, with half-automatic ones as one of its kinds)
+SHOPPER_SAID: contextvars.ContextVar = contextvars.ContextVar("shopper_said", default="")
 
 
 def _note_gone(products) -> None:
@@ -3890,7 +3894,9 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     # 2026-12-19: kids' and half-automatic washers as the alternatives for "غسالة أوتوماتيك 8 كيلو"): those go, even
     # from the screen and even when nothing else is left (a wrong kind is worse than a card going away or an empty
     # answer, which says so and looks in other stores: live, "أرخص شوية" showed only kids' and half washers)
-    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS or ruled_out_kind(p.variant, request)]
+    said = SHOPPER_SAID.get()
+    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS or ruled_out_kind(p.variant, request)
+           or said and ruled_out_kind(subtype_of(p.title) or p.variant, said)]
     if off:
         log.info("agent: %d alternatives of a narrower kind dropped", len(off))
         picks[:] = [p for p in picks if not any(p is q for q in off)]
@@ -4697,6 +4703,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
     SEEN_TITLES.set([])
+    SHOPPER_SAID.set(budget_text or "")
     want = plan.get("request") or raw
     maxp, minp = plan.get("max_price"), plan.get("min_price")
     if not plan.get("budget_ok"):  # (a chat turn settled it already, in main: settle_budget)
