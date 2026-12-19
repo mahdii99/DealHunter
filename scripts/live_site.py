@@ -23,17 +23,30 @@ def search(site: str, text: str, no_llm: bool = False, raw: bool = False) -> dic
     # "first message >> next message": a chat of several turns, each answered before the next is sent
     turns = [t.strip() for t in text.split(">>") if t.strip()]
     messages: list[dict] = []
+    current, shown = "", []  # sent with each turn as the site's page sends them (its request and the offers on screen)
     for said in turns[:-1]:
         messages.append({"role": "user", "text": said})
-        got = search(site, json.dumps(messages, ensure_ascii=False), no_llm, raw=True)["final"]
+        got = _stream(site, messages, no_llm, current, shown)["final"]
         messages.append({"role": "assistant", "text": got.get("question") or got.get("answer") or got.get("understood")
                          or got.get("summary") or "..."})
+        current = str(got.get("request") or got.get("query") or current)[:600]
+        if got.get("action") == "search" and got.get("results"):
+            shown = [_shown(p) for p in got["results"][:12]]
     messages.append({"role": "user", "text": turns[-1] if turns else text})
-    return _stream(site, messages, no_llm)
+    return _stream(site, messages, no_llm, current, shown)
 
 
-def _stream(site: str, messages: list[dict], no_llm: bool = False) -> dict:
-    body = json.dumps({"messages": messages}).encode()
+def _shown(p: dict) -> dict:
+    """One offer on screen, the fields the page sends back (static/index.html lastResults)."""
+    return {"title": str(p.get("title") or "")[:300], "price": p.get("price"), "old_price": p.get("old_price"),
+            "store": str(p.get("store") or "")[:100], "trusted": bool(p.get("trusted")),
+            "trust_score": p.get("trust_score"), "verified": p.get("verified"), "condition": p.get("condition"),
+            "unconfirmed": bool(p.get("unconfirmed"))}
+
+
+def _stream(site: str, messages: list[dict], no_llm: bool = False, current: str = "",
+            shown: list[dict] | None = None) -> dict:
+    body = json.dumps({"messages": messages, "request": current, "shown": shown or []}).encode()
     headers = {"Content-Type": "application/json", "User-Agent": "dealhunter-live-check"}
     if no_llm:  # the answer the site gives when every model rests (needs our CRON_SECRET)
         headers.update({"x-cron-secret": os.environ.get("CRON_SECRET", ""), "x-no-llm": "1"})

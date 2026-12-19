@@ -3512,7 +3512,7 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     page = await _db(pages.get, slug)
     if not page:
         raise HTTPException(404, "مفيش صفحة للمنتج ده")
-    page = await pages.refresh(page)  # checked over an hour ago: its store pages are opened again first
+    page = await pages.refresh(page, wait=not is_bot(request))  # checked over an hour ago: its store pages are opened again
     urls = [o["url"] for o in pages.fresh_offers(page)]
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
     index = _PRICE_INDEX.get("index") or {}  # (the last one made: linking needs no fresh one)
@@ -4437,7 +4437,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
     page = await _db(pages.get, slug)
     if not page:
         raise HTTPException(404, "No page for this product")
-    page = await pages.refresh(page)
+    page = await pages.refresh(page, wait=not is_bot(request))
     offers = pages.fresh_offers(page)
     hist = (await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}) or {}
     site, name = _site(request), page["name"]
