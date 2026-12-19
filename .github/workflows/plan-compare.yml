@@ -1,0 +1,31 @@
+# Run by hand: how each AI model understands 20 vague shopper requests (scripts/vague_requests.json), planned on the
+# live server one model at a time. Leave models empty to list the models each provider offers now.
+# Each request is one plan call per model (paid models cost a little; free ones use their daily quota).
+name: compare understanding
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "provider:model, separated by commas (empty = list models)"
+        default: ""
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Plan the requests with each model
+        env:
+          SITE_URL: ${{ secrets.SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+          MODELS: ${{ inputs.models }}
+        run: python -m scripts.plan_compare "$MODELS"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: plan-compare
+          path: plan_compare.json
+          if-no-files-found: ignore

@@ -30,6 +30,7 @@ from . import problems
 RETRY_STATUS = {429, 500, 502, 503, 504}
 log = logging.getLogger("uvicorn.error")
 TOTAL_BUDGET = float(os.getenv("LLM_BUDGET_SECONDS", "25"))  # give up and use the simple fallback after this
+ONLY_SECONDS = 60  # a model comparison call (only()) waits this long
 
 
 _TEMPERATURE: contextvars.ContextVar = contextvars.ContextVar("temperature", default=0.0)  # set per ask_json call
@@ -45,6 +46,18 @@ _LIVE = 0
 _BACKGROUND: contextvars.ContextVar = contextvars.ContextVar("llm_background", default=False)
 # A photo sent with the prompt (ask_image_json): (mime type, base64 text). Only models that see pictures are asked.
 _IMAGE: contextvars.ContextVar = contextvars.ContextVar("llm_image", default=None)
+# One model only (provider, model), for the owner's model comparison (main /api/cron/plan-compare): every call in
+# this task goes to that model, with a longer time limit, and nothing else is tried.
+_ONLY: contextvars.ContextVar = contextvars.ContextVar("llm_only", default=None)
+
+
+def only(provider: str, model: str) -> contextvars.Token:
+    """Sends this task's LLM calls to one model (undo with only_end(token))."""
+    return _ONLY.set((provider, model))
+
+
+def only_end(token: contextvars.Token) -> None:
+    _ONLY.reset(token)
 # Model names that take a picture with the prompt, on the OpenAI-style providers (each lists dozens of models and
 # says nothing of what they read; Groq's picture models change often: llama-4-scout, then qwen3.8, docs 2026-12).
 # Every Gemini flash model and the bigger Gemma models see pictures too.
@@ -1265,6 +1278,8 @@ async def ask_json(prompt: str, timeout: float = 10, prefer: str | None = None, 
         while _LIVE > 0 and waited < BACKGROUND_WAIT:
             await asyncio.sleep(1)
             waited += 1
+    if _ONLY.get():  # (a comparison waits for slower, stronger models)
+        timeout, budget = max(timeout, ONLY_SECONDS), max(budget or 0, ONLY_SECONDS)
     token = _TEMPERATURE.set(temperature)
     effort = _EFFORT.set(None if step in DEEP_STEPS else "low")
     try:
@@ -1281,8 +1296,12 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
     async with httpx.AsyncClient(timeout=max(timeout, GEMMA_BACKGROUND_TIMEOUT) if behind else timeout) as client:
         # a model whose free daily requests are used up (or, for background work, all but the shoppers' share) is
         # not asked: a 429 would only cost time, and background work must leave the rest of the day to shoppers
-        every = await (_vision_attempts(client) if _IMAGE.get() else _attempts(client))
-        attempts = [a for a in every if not over_budget(a[0], a[1], behind, prefer == "bulk")]
+        if only_model := _ONLY.get():
+            every = [(only_model[0], only_model[1], _gemini if only_model[0] == "gemini" else _caller(only_model[0]))]
+            attempts = list(every)
+        else:
+            every = await (_vision_attempts(client) if _IMAGE.get() else _attempts(client))
+            attempts = [a for a in every if not over_budget(a[0], a[1], behind, prefer == "bulk")]
         skipped = {a[1]: "daily limit" for a in every if a not in attempts}
         if not attempts:
             _failed(step, "every model", "daily budget used")
