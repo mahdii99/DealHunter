@@ -1668,6 +1668,25 @@ def _small_judge_cut(fresh: list[Product], plan: dict, raw: str, codes: list[str
     return cut
 
 
+def _slug_adds(p: Product) -> bool:
+    """The offer's link says something its title doesn't (a model code, a size, the product's name in English for an
+    Arabic title): then the judge reads it. A link that only repeats the title's words is left out of the judge's list
+    (fewer tokens, nothing lost)."""
+    slug = _slug(p.url)
+    if not slug:
+        return False
+    words = {w for w in re.split(r"[^a-z0-9\u0600-\u06ff]+", unquote(slug).lower()) if len(w) > 1 and not w.isdigit()
+             or w.isdigit() and len(w) >= 2}
+    have = set(re.split(r"[^a-z0-9\u0600-\u06ff]+", _UNIT_GLUE.sub(r"\1\2", (p.title or "").lower())))
+    have |= set(re.split(r"[^a-z0-9\u0600-\u06ff]+", (p.title or "").lower()))
+    return bool(words - have - _SLUG_NOISE)
+
+
+_UNIT_GLUE = re.compile(r"(\d)\s+(gb|tb|kg|ml|inch|hp)\b")
+_SLUG_NOISE = {"html", "htm", "php", "aspx", "en", "ar", "eg", "egypt", "product", "products", "p", "dp", "item", "buy",
+               "with", "and", "for", "the", "of", "in", "by", "ref"}
+
+
 def _judge_lesson(fresh: list[Product], fits: dict, plan: dict, raw: str, codes: list[str], model: str) -> dict | None:
     """The LLM judge's verdicts on these candidates: saved as lessons for the small judge, which judges beside it."""
     cands = [judgemodel.cand_of(p, _slug(p.url), _paid(p)) for p in fresh]
@@ -4324,7 +4343,7 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             + (f" | CONDITION: {p.condition}" if p.condition else "") + f" | {p.price:g}"
             + (f" ({p.coupon_price:g} with checkout coupon)" if p.coupon_price else "")
             + (f" | -{p.discount_pct}% off" if p.discount_pct else "") + f" | {p.title[:140]}"
-            + (f" | link: {_slug(p.url)[:90]}" if _slug(p.url) else "")
+            + (f" | link: {_slug(p.url)[:90]}" if _slug_adds(p) else "")
             for i, p in enumerate(fresh))
         before = [q for q in (known or []) + picks]
         second = (SECOND_LOOK_NOTE if plan.get("_second_look") else "")
