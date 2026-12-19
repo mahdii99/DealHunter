@@ -4791,6 +4791,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         judged = _dedupe(list(pre["pool"]) + products) if pre else products
         kept = picks + ((early["shown"] + early["later"]) if early else [])
         _funnel("offers", [p.url for p in judged])
+        if (seen := SEEN_TITLES.get()) is not None:  # (the price list's offers judged on the early path too)
+            seen.extend(p.title for p in judged if p.title)
         _funnel("fit", [p.url for p in kept])
         kept_urls = {p.url for p in kept}
         judged_out = [{"store": p.store, "title": p.title, "price": p.price} for p in judged
