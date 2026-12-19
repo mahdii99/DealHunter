@@ -45,10 +45,16 @@ class ChatController extends ChangeNotifier {
   String chatId = newId();
   Turn? running;
   StreamSubscription<StreamEvent>? _sub;
+  String? _runId;  // the search running now, for /api/chat/stop when the shopper drops it
   final Stopwatch watch = Stopwatch();
+
+  /// What the screen says while the connection is down: the search goes on and continues when it is back.
+  static const reconnecting = 'النت فصل عندك، أول ما يرجع هكمل من مكاني...';
 
   void newChat() {
     _sub?.cancel();
+    if (_runId != null) Api.instance.stopRun(_runId!);
+    _runId = null;
     running = null;
     turns.clear();
     history = [];
@@ -194,9 +200,12 @@ class ChatController extends ChangeNotifier {
       ..._lastBudget(),
       'run_id': newId(),
     };
+    final runId = _runId = body['run_id'] as String;
     var answered = false;
     _sub = Api.instance.chatStream(body).listen((e) {
       switch (e.type) {
+        case 'retry':
+          turn.status = reconnecting;
         case 'status':
           turn.status = e.text ?? turn.status;
         case 'reply':
@@ -225,6 +234,7 @@ class ChatController extends ChangeNotifier {
       }
       turn.running = false;
       if (running == turn) running = null;
+      if (_runId == runId) _runId = null;
       watch.stop();
       if (answered) _save();
       notifyListeners();
@@ -274,6 +284,7 @@ class ChatController extends ChangeNotifier {
     String? err;
     await for (final e in Api.instance.moreStores(req)) {
       if (e.type == 'status') turn.moreStatus = e.text ?? turn.moreStatus;
+      if (e.type == 'retry') turn.moreStatus = reconnecting;
       if (e.type == 'done') got = e.data;
       if (e.type == 'error') {
         err = ApiError(e.status ?? 500, e.text ?? '').friendly;

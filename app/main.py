@@ -464,14 +464,19 @@ MORE_PREFIX = "__more__:"  # `searches` rows: what another round in more stores 
 class MoreTurn(BaseModel):
     request: str = Field(min_length=2, max_length=600)  # the answer's request (its saved search's key)
     lang: str = Field("", pattern="^(|ar|en)$")  # the page's language ("" from the app): the answer's language
+    run_id: str = Field("", pattern="^[0-9a-f]{0,40}$")  # the page's id for this round: picked up again (_Run)
 
 
 @app.post("/api/more/stream")
-async def more_stream(turn: MoreTurn, request: Request):
+async def more_stream(turn: MoreTurn, request: Request, after: int = Query(0, ge=0)):
     """The "search more stores" button under an answer with few offers: one more search round in other stores
     (web searches + LLM, so it counts as a search for the daily limit). NDJSON like /api/chat/stream: status lines,
     then {"type": "done", "data": {"results": [the new checked offers], "summary": ...}}. The saved answer gets the
-    new offers too, so the next shopper asking the same thing sees them all with no new round."""
+    new offers too, so the next shopper asking the same thing sees them all with no new round.
+    The same run_id again (the connection dropped and came back) follows the round already going from line `after`
+    on (_Run), instead of starting another."""
+    if run := _RUNS.get(turn.run_id):
+        return _follow_response(run, after)
     queue: asyncio.Queue = asyncio.Queue()
     client = None if _from_cron(request) else client_id(request)
     user = await asyncio.to_thread(current_user, request)
@@ -507,23 +512,19 @@ async def more_stream(turn: MoreTurn, request: Request):
             agent.PROGRESS.reset(progress)
             market.reset(token)
 
-    async def lines():
+    async def pump(run: _Run):
         task = asyncio.create_task(work())
         try:
             while True:
-                try:
-                    event = await asyncio.wait_for(queue.get(), timeout=KEEPALIVE_SECONDS)
-                except asyncio.TimeoutError:
-                    yield '{"type": "ping"}\n'
-                    continue
-                yield json.dumps(event, ensure_ascii=False) + "\n"
+                event = await queue.get()
+                run.push(event)
                 if event["type"] in ("done", "error"):
                     break
         finally:
             if not task.done():
                 task.cancel()
 
-    return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+    return _follow_response(_start_run(turn.run_id, pump), new=True)
 
 
 async def _more_stores(req: str, client: str | None, user: dict | None) -> dict:
@@ -642,13 +643,18 @@ def _interim(partial: dict) -> dict:
 
 
 @app.post("/api/chat/stream")
-async def chat_stream(turn: ChatTurn, request: Request):
+async def chat_stream(turn: ChatTurn, request: Request, after: int = Query(0, ge=0)):
     """Same as /api/chat, but sends progress lines while it works (NDJSON: one JSON object per line):
     {"type": "status", "text": ...} and {"type": "reply", "text": <the reply so far, while the LLM writes it>},
     {"type": "partial", "data": {"results": [...], ...}} (the first checked offers while the search goes on) ...
     then {"type": "done", "data": <the /api/chat answer>}.
     A search still going after SEARCH_CAP_SECONDS with checked offers already found answers with those right away:
-    {"type": "done", "data": {..., "pending": true}}, then {"type": "update", "data": <the full answer>} at the end."""
+    {"type": "done", "data": {..., "pending": true}}, then {"type": "update", "data": <the full answer>} at the end.
+    Every line but "ping" carries "seq", its place in the run. The shopper's connection may drop mid-search (a phone
+    losing signal, iPhone Safari's "Load failed" when the shopper switches apps): the search goes on here (_Run),
+    and the same body with the same run_id and ?after=<last seq + 1> picks it up from there, not from the start."""
+    if run := _RUNS.get(turn.run_id):
+        return _follow_response(run, after)
     queue: asyncio.Queue = asyncio.Queue()
     client = None if _from_cron(request) else client_id(request)
     user = await asyncio.to_thread(current_user, request)
@@ -707,26 +713,19 @@ async def chat_stream(turn: ChatTurn, request: Request):
                 if _STEERS.get(turn.run_id) is steer:
                     del _STEERS[turn.run_id]
 
-    async def lines():
+    async def pump(run: _Run):
+        """The lines of this search, kept on the run (_Run.push) for whoever follows it now or after reconnecting."""
         task = asyncio.create_task(work())
         t0, early, answered = time.monotonic(), None, False
-
-        def line(event: dict) -> str:
-            return json.dumps(event, ensure_ascii=False) + "\n"
         try:
             while True:
                 left = SEARCH_CAP_SECONDS - (time.monotonic() - t0)
-                wait = min(KEEPALIVE_SECONDS, left) if not answered and left > 0 else KEEPALIVE_SECONDS
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=wait)
+                    event = await asyncio.wait_for(queue.get(), timeout=left if not answered and left > 0 else None)
                 except asyncio.TimeoutError:
-                    if not answered and early and time.monotonic() - t0 >= SEARCH_CAP_SECONDS:
+                    if not answered and early:
                         answered = True
-                        yield line({"type": "done", "data": _interim(early)})
-                    else:
-                        # nothing new for a while (a slow model): a small line keeps proxies and phones from
-                        # closing a connection that looks idle, which the page showed as an error
-                        yield '{"type": "ping"}\n'
+                        run.push({"type": "done", "data": _interim(early)})
                     continue
                 if event["type"] == "done" and answered:
                     event = {**event, "type": "update"}
@@ -734,21 +733,135 @@ async def chat_stream(turn: ChatTurn, request: Request):
                     early = None
                 if event["type"] == "partial" and answered:  # more offers checked since: they replace the answer
                     early = event["data"]
-                    yield line({"type": "done", "data": _interim(early)})
+                    run.push({"type": "done", "data": _interim(early)})
                     continue
-                yield line(event)
+                run.push(event)
                 if event["type"] in ("done", "update", "error"):
                     break
                 if event["type"] == "partial":
                     early = event["data"]
                     if not answered and time.monotonic() - t0 >= SEARCH_CAP_SECONDS:
                         answered = True
-                        yield line({"type": "done", "data": _interim(early)})
+                        run.push({"type": "done", "data": _interim(early)})
         finally:
-            if not task.done():  # the shopper closed the page: stop working for nobody
+            if not task.done():  # stopped (_Run.stop): stop working for nobody
                 task.cancel()
 
-    return StreamingResponse(lines(), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+    return _follow_response(_start_run(turn.run_id, pump), new=True)
+
+
+RUN_ORPHAN_SECONDS = 180  # a search nobody follows any more (the connection dropped and never came back) stops then
+RUN_KEEP_SECONDS = 900    # a finished search's lines stay this long, for a shopper whose connection came back late
+
+
+class _Run:
+    """One streamed search (a chat turn or a more-stores round) by the page's run_id, with every line it sent.
+    The search no longer lives and dies with one connection: when the shopper's connection drops it goes on, and the
+    page (or the app) asks again with the same run_id and the next line it needs; it gets the lines it missed and
+    then follows live, so the answer continues from where it stopped instead of starting over or breaking. Nobody
+    following for RUN_ORPHAN_SECONDS stops it (the shopper left), and so does /api/chat/stop (the page dropped it)."""
+
+    def __init__(self, key: str):
+        self.key = key
+        self.events: list[dict] = []
+        self.ended_at: float | None = None
+        self.followers = 0
+        self.task: asyncio.Task | None = None
+        self._changed = asyncio.Event()
+        self._orphan: asyncio.TimerHandle | None = None
+
+    def push(self, event: dict) -> None:
+        self.events.append({**event, "seq": len(self.events)})
+        self._wake()
+
+    def _wake(self) -> None:
+        old, self._changed = self._changed, asyncio.Event()
+        old.set()
+
+    def end(self) -> None:
+        if self.ended_at is None:
+            self.ended_at = time.time()
+            if self._orphan:
+                self._orphan.cancel()
+            self._wake()
+
+    def stop(self) -> None:
+        if self.task and not self.task.done():
+            self.task.cancel()
+
+    def _abandoned(self) -> None:
+        self._orphan = None
+        if not self.followers and self.ended_at is None:
+            log.info("run %s: nobody came back for %d s, stopped", self.key[:8], RUN_ORPHAN_SECONDS)
+            self.stop()
+
+    async def follow(self, after: int = 0):
+        """The lines from `after` on, then live until the search ends; a ping when nothing came for a while keeps
+        proxies and phones from closing a connection that looks idle."""
+        self.followers += 1
+        if self._orphan:
+            self._orphan.cancel()
+            self._orphan = None
+        try:
+            i = after
+            while True:
+                while i < len(self.events):
+                    yield json.dumps(self.events[i], ensure_ascii=False) + "\n"
+                    i += 1
+                if self.ended_at is not None:
+                    return
+                changed = self._changed
+                try:
+                    await asyncio.wait_for(changed.wait(), timeout=KEEPALIVE_SECONDS)
+                except asyncio.TimeoutError:
+                    yield '{"type": "ping"}\n'
+        finally:
+            self.followers -= 1
+            if not self.followers and self.ended_at is None and self.task and not self.task.done():
+                self._orphan = asyncio.get_running_loop().call_later(RUN_ORPHAN_SECONDS, self._abandoned)
+
+
+# the streamed searches by run_id, running or finished in the last RUN_KEEP_SECONDS (one server: kept in memory)
+_RUNS: dict[str, _Run] = {}
+
+
+def _start_run(run_id: str, pump) -> _Run:
+    """A new run for this search: `pump(run)` makes its lines. Kept by run_id (when the client sent one) so a
+    dropped connection can pick it up again."""
+    now = time.time()
+    for k in [k for k, r in _RUNS.items() if r.ended_at is not None and now - r.ended_at > RUN_KEEP_SECONDS]:
+        del _RUNS[k]
+    run = _Run(run_id or os.urandom(12).hex())
+    if run_id:
+        _RUNS[run_id] = run
+
+    async def go():
+        try:
+            await pump(run)
+        finally:
+            run.end()
+    run.task = asyncio.create_task(go())
+    return run
+
+
+def _follow_response(run: _Run, after: int = 0, new: bool = False) -> StreamingResponse:
+    """`new`: this request started the search ("X-Run: new"). A page asking to continue (?after=N) that gets a new one
+    knows the server lost its search (it restarted meanwhile) and reads this one from its first line."""
+    return StreamingResponse(run.follow(0 if new else after), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Run": "new" if new else "same"})
+
+
+class StopRun(BaseModel):
+    run_id: str = Field(pattern="^[0-9a-f]{1,40}$")
+
+
+@app.post("/api/chat/stop", status_code=204)
+async def chat_stop(r: StopRun):
+    """The page dropped this search (another product asked meanwhile, the shopper started a new chat or left): stop
+    it now instead of waiting RUN_ORPHAN_SECONDS for a connection that won't come back."""
+    if run := _RUNS.get(r.run_id):
+        run.stop()
+    return Response(status_code=204)
 
 
 async def _chat_error(request: Request, client: str | None, user: dict | None, where: str, text: str, step: str,

@@ -32,13 +32,15 @@ class ApiError implements Exception {
   String toString() => 'ApiError($status, $message)';
 }
 
-/// One line of /api/chat/stream (NDJSON): status, reply, partial, done, update or error.
+/// One line of /api/chat/stream (NDJSON): status, reply, partial, done, update or error; [seq] is its place in the
+/// search. "retry" is the app's own: the connection dropped and it is waiting to pick the search up again.
 class StreamEvent {
-  StreamEvent(this.type, this.text, this.data, this.status);
+  StreamEvent(this.type, this.text, this.data, this.status, [this.seq]);
   final String type;
   final String? text;
   final Map<String, dynamic>? data;
   final int? status;
+  final int? seq;
 
   static StreamEvent? parse(String line) {
     line = line.trim();
@@ -48,7 +50,7 @@ class StreamEvent {
       if (m is! Map<String, dynamic>) return null;
       final d = m['data'];
       return StreamEvent(m['type']?.toString() ?? '', m['text']?.toString(), d is Map<String, dynamic> ? d : null,
-          m['status'] is int ? m['status'] as int : null);
+          m['status'] is int ? m['status'] as int : null, m['seq'] is int ? m['seq'] as int : null);
     } catch (_) {
       return null;
     }
@@ -150,39 +152,86 @@ class Api {
   Stream<StreamEvent> chatStream(Map<String, dynamic> turn) => _ndjson('/api/chat/stream', turn);
 
   /// "دوّر في متاجر أكتر" under an answer with few offers: status lines, then "done" with the new offers.
-  Stream<StreamEvent> moreStores(String request) => _ndjson('/api/more/stream', {'request': request});
+  Stream<StreamEvent> moreStores(String request) =>
+      _ndjson('/api/more/stream', {'request': request, 'run_id': newId()});
 
+  /// Seconds without a connection before a search is given up (the server stops one nobody follows at 180).
+  static const _reconnectMax = Duration(seconds: 170);
+
+  /// The lines of one streamed search. When the connection drops (signal lost, the app sent to the background) the
+  /// search goes on on the server: this asks again with the same run_id for the next line it needs, so the answer
+  /// continues from where it stopped instead of starting over or breaking (mahdy 2026-12-19). Meanwhile it sends
+  /// "retry" lines for the screen.
   Stream<StreamEvent> _ndjson(String path, Map<String, dynamic> turn) async* {
-    final req = http.Request('POST', Uri.parse('$apiBase$path'));
-    req.headers.addAll(_headers(json: true));
-    req.body = jsonEncode(turn);
-    http.StreamedResponse r;
-    try {
-      r = await _client.send(req).timeout(const Duration(seconds: 90));
-    } catch (e) {
-      yield StreamEvent('error', null, _local('network', e), 0);
-      return;
-    }
-    await _keepSession(r);
-    if (r.statusCode >= 400) {
-      final text = await r.stream.bytesToString();
-      var msg = '';
+    final resumable = (turn['run_id'] ?? '').toString().isNotEmpty;
+    var seq = 0, wait = 1500, idle = 0;
+    DateTime? lost;
+    final body = jsonEncode(turn);
+    while (true) {
+      var got = 0;
+      StreamEvent failure;
       try {
-        final d = jsonDecode(text);
-        if (d is Map && d['detail'] is String) msg = d['detail'] as String;
-      } catch (_) {}
-      yield StreamEvent('error', msg, _local('http', 'HTTP ${r.statusCode}'), r.statusCode);
-      return;
-    }
-    try {
-      final lines = r.stream.transform(utf8.decoder).transform(const LineSplitter());
-      await for (final line in lines.timeout(const Duration(minutes: 4))) {
-        final e = StreamEvent.parse(line);
-        if (e != null) yield e;
+        final req = http.Request('POST', Uri.parse('$apiBase$path${seq > 0 ? '?after=$seq' : ''}'));
+        req.headers.addAll(_headers(json: true));
+        req.body = body;
+        final r = await _client.send(req).timeout(const Duration(seconds: 90));
+        await _keepSession(r);
+        if (r.statusCode >= 400) {
+          final text = await r.stream.bytesToString();
+          var msg = '';
+          try {
+            final d = jsonDecode(text);
+            if (d is Map && d['detail'] is String) msg = d['detail'] as String;
+          } catch (_) {}
+          failure = StreamEvent('error', msg, _local('http', 'HTTP ${r.statusCode}'), r.statusCode);
+          // what the server meant (the daily limit, a bad message) is the answer; a restarting server is not
+          if (r.statusCode < 500 || !resumable) {
+            yield failure;
+            return;
+          }
+        } else {
+          if (r.headers['x-run'] == 'new') seq = 0;  // the server lost the search meanwhile (it restarted): a new one
+          final lines = r.stream.transform(utf8.decoder).transform(const LineSplitter());
+          await for (final line in lines.timeout(const Duration(minutes: 4))) {
+            final e = StreamEvent.parse(line);
+            if (e == null) continue;
+            if (e.seq != null) {
+              if (e.seq! < seq) continue;
+              seq = e.seq! + 1;
+            }
+            got++;
+            lost = null;
+            wait = 1500;
+            idle = 0;
+            yield e;
+            // the server's last line: an error, the whole answer, or the update after the first answer
+            if (e.type == 'error' || e.type == 'update' || (e.type == 'done' && e.data?['pending'] != true)) return;
+          }
+          failure = StreamEvent('error', null, _local('no_answer', 'stream ended'), 0);
+          if (got == 0 && ++idle > 2) {  // it ended with nothing more to send
+            yield failure;
+            return;
+          }
+        }
+      } catch (e) {
+        failure = StreamEvent('error', null, _local('network', e), 0);
       }
-    } catch (e) {
-      yield StreamEvent('error', null, _local('network', e), 0);
+      lost ??= DateTime.now();
+      if (!resumable || DateTime.now().difference(lost) > _reconnectMax) {
+        yield failure;
+        return;
+      }
+      yield StreamEvent('retry', null, null, null);
+      await Future.delayed(Duration(milliseconds: wait));
+      wait = min(wait * 2, 8000);
     }
+  }
+
+  /// The app dropped this search (a new chat): the server stops it now instead of waiting for it to be picked up.
+  Future<void> stopRun(String runId) async {
+    try {
+      await _send('POST', '/api/chat/stop', body: {'run_id': runId});
+    } catch (_) {}
   }
 
   /// An error seen here, not sent by the server ("local"): the app reports it with [reportError].
