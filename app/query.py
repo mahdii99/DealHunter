@@ -975,6 +975,8 @@ def title_sounds(title: str) -> tuple[frozenset[str], ...]:
     Model codes ("TMH-HS07") are kept as written."""
     out = []
     for w in re.findall(r"[a-z\u0600-\u06ff][\w-]*", _SIZE_NUMBER.sub(" ", _folded(title))):
+        if w in COLORS:  # (two products of one colour aren't one product)
+            continue
         if re.search(r"\d", w):
             ways = {re.sub(r"[^a-z0-9]", "", w)}
         elif re.search(r"[\u0600-\u06ff]", w):
@@ -1004,7 +1006,8 @@ def kind_from_twin(title: str, others: list[str], request: str) -> str | None:
     says, when this title doesn't: Amazon's "Fresh Washing Machine STAR 7 KG" is El Boghdady's "غسالة هاف فريش 7 كيلو
     ستار" (live 2026-12-19: shown for "فوق أوتوماتيك"). The same product = the same sizes, both naming one, and at
     least SAME_PRODUCT_WORDS words in common that few of the search's titles have (brand and line names, never the
-    kind's own words), in either script."""
+    kind's own words), in either script, at least one of them rare (the brand may be most of the search's offers:
+    live, Fresh), and no two different model codes."""
     sizes = title_sizes(title)
     if not sizes or narrower_kind(title, request):
         return None
@@ -1013,11 +1016,17 @@ def kind_from_twin(title: str, others: list[str], request: str) -> str | None:
         return None
     common = max(2, int(len(pool) * RARE_SHARE))
     asked = set().union(*title_sounds(request or ""))  # (the kind's own words: "اوتوماتيك" = "Automatic")
-    mine = [w for w in title_sounds(title)
-            if not w & asked and sum(bool(w & sounds) for _, sounds in pool) <= common]
+    mine = [(w, sum(bool(w & sounds) for _, sounds in pool) <= common) for w in title_sounds(title) if not w & asked]
+    codes = {k for w, _ in mine for k in w if re.search(r"\d", k)}
     for other, sounds in pool:
         label = narrower_kind(other, request)
-        if label and title_sizes(other) == sizes and sum(bool(w & sounds) for w in mine) >= SAME_PRODUCT_WORDS:
+        if not label or title_sizes(other) != sizes:
+            continue
+        theirs = {k for k in sounds if re.search(r"\d", k)}
+        if codes and theirs and not codes & theirs:
+            continue
+        shared = [rare for w, rare in mine if w & sounds]
+        if len(shared) >= SAME_PRODUCT_WORDS and any(shared):
             return label
     return None
 
