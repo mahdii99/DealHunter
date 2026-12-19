@@ -3634,6 +3634,51 @@ def _missing_kinds(picks: list[Product], plan: dict | None) -> list[str]:
     return [k for k, n in count.items() if n == 0 or n < THIN_KIND and many]
 
 
+_ASKS_NEW = re.compile(r"(?<![\u0600-\u06ff])جديد(?:ه|ة)?(?![\u0600-\u06ff])|\bbrand[\s-]?new\b|\bnew\b", re.I)
+OLD_CHECK_PROMPT = """A shopper in Egypt asked for a NEW device. Which of these listings are models no longer made
+and sold new today (discontinued years ago, e.g. a 2014 business laptop, a phone several generations back), so they're
+used or refurbished whatever the listing says? A model still sold new by big retailers, however cheap or weak, is NOT
+one. Listings:
+{items}
+Reply JSON: {{"old": [ids of the old models only]}}"""
+
+
+async def _new_only(picks: list[Product], said: str) -> None:
+    """The shopper said "جديد": the judge's word on old models isn't left to its one long prompt (live 2026-12-19: a
+    2014 Dell Latitude E5540 unmarked for "لابتوب جديد للكلية"). The kept offers it didn't mark go to one short
+    question, and an old model gets the used mark and goes after the new ones as an alternative."""
+    if not _ASKS_NEW.search(said or "") or _WANTS_USED.search(_fold(said or "")) or not llm.available():
+        return
+    ask = [p for p in picks if p.condition is None and not _SAYS_NEW_NOTE.search(p.note or "")][:NEW_ONLY_MAX]
+    if not ask:
+        return
+    items = "\n".join(f"{i}. [{p.store}] {p.title[:110]}" for i, p in enumerate(ask))
+    try:
+        got = await llm.ask_json(OLD_CHECK_PROMPT.format(items=items), timeout=12, prefer="strong", step="judge")
+    except Exception as e:  # (never costs the answer)
+        log.info("agent: old models check failed: %s", e)
+        return
+    for i in got.get("old") or [] if isinstance(got, dict) else []:
+        if (i := _index(i)) is not None and 0 <= i < len(ask):
+            p = ask[i]
+            p.condition, p.best_deal, p.alternative = "maybe used", False, True
+            _add_note(p, OLD_MODEL_NOTE)
+
+
+NEW_ONLY_MAX = 15
+
+
+def _off_set(kind: str, plan: dict) -> bool:
+    """The judge's kind for an offer names none of the set's kinds (no word in common but set/gift words, either
+    way: "skincare gift set" for makeup and perfume), while it names a kind word of its own."""
+    def words(text: str) -> set[str]:
+        return {w.replace(" ", "") for w in re.findall(r"[a-z]{3,}(?: up)?", (text or "").lower())} - _KIND_FILLER
+
+    mine, kinds = words(kind), [words(k) for k in set_kinds(plan)]
+    return bool(mine) and bool(kinds) and not any(mine & k or any(a in b or b in a for a in mine for b in k)
+                                                  for k in kinds)
+
+
 THIN_KIND = 2  # fewer offers of a kind of a set than this, beside more of another: that kind is looked for again
 
 
@@ -3854,6 +3899,15 @@ def _judge_flags(p: Product, v: dict) -> None:
         p.condition, p.best_deal = "maybe used", False
     if v.get("small") and not p.variant:  # a decant or a sample of the product: after the full-size ones
         p.variant, p.best_deal = SMALL_SIZE_LABEL, False
+def _without_guessed_feet(note, title: str):
+    """A fridge's liters turned into feet by the judge ("338 لتر يعني حوالي 12 قدم", live 2026-12-19): feet in Egypt
+    aren't liters / 28, so a feet figure the title doesn't give goes from the note."""
+    if not note or not isinstance(note, str) or re.search(r"قدم|\bft\b|feet", title or "", re.I):
+        return note
+    out = re.sub(r"\s*[(،,-]?\s*(?:يعني\s*|تقريب[اًا]?\s*|حوالي\s*|حوالى\s*|~\s*)+\d+(?:\.\d+)?\s*قدم\s*\)?", "", note)
+    return re.sub(r"\s{2,}", " ", out).strip() or None
+
+
 _SAYS_USED_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<![\u0600-\u06ff])(?:مستعمل|مجدد|متجدد|ريفربش)|\brefurbished\b|"
                              r"\bused\b|\brenewed\b|\bpre-?owned\b", re.I)
 _SAYS_NEW_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<!مش هو )(?<![\u0600-\u06ff])جديد(?!\s*(?:لنج|زي))|\bbrand[\s-]?new\b", re.I)
@@ -4456,7 +4510,9 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                        "the shopper buys the pieces separately, so never require one product that has every kind, "
                        "and requirements about the set as a whole (matching, one style) only rule out items that "
                        "clash with it. Return the fitting ones of EVERY kind (the best few of each), not just one "
-                       "kind, and typical_price null.\n") if set_kinds(plan) else "",
+                       "kind, and typical_price null. Each match's \"kind\" is one of these kinds, written as above; "
+                       "an item of none of them (skincare for makeup, a body lotion for perfume) doesn't fit.\n")
+                if set_kinds(plan) else "",
                 suggested=json.dumps(plan.get("suggested_products") or [], ensure_ascii=False))
             verdict = await llm.ask_json(prompt, timeout=min(20, budget or 20),
                                          budget=budget or plan.get("judge_budget") or JUDGE_BUDGET, prefer="strong",
@@ -4494,7 +4550,11 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                         # a set's kinds take turns on the list; a need's kinds stay together, in the judge's order
                         # (live 2026-12-07: fans between the air coolers for "حاجة تبرد الأوضة")
                         p.kind = str(m.get("kind") or "").strip().lower()[:40] or None if set_kinds(plan) else None
-                    p.note = m.get("note")
+                        if p.kind and _off_set(p.kind, plan):  # (live 2026-12-19: 5 Korean "skincare gift set"s
+                            # among 8 for "بتحب الميكب والبرفانات")
+                            log.info("agent: %s is a %r, none of the set's kinds: not a match", p.title[:60], p.kind)
+                            continue
+                    p.note = _without_guessed_feet(m.get("note"), p.title)
                     p.unconfirmed = m.get("sure") is False
                     if _CHECK_WORDS.search(p.note or ""):  # (an offer its own note says to check is no best deal)
                         p.best_deal = False
@@ -5104,6 +5164,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     else:
         _flag_price_outliers(picks, None if fit_order(plan) else typical, one_product=_one_product(plan, codes))
     await asyncio.to_thread(_flag_copies, picks, list(pool) + list(products))
+    await _new_only(picks, budget_text or raw)
     picks, over = _keep_budget(picks, minp, maxp)
     picks = _shown_varied(_ordered(picks, options), plan)
     if wanted_places := [x for x in plan.get("places") or [] if isinstance(x, str)]:
