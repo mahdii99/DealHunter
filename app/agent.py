@@ -39,7 +39,7 @@ from .models import ParsedQuery, Product
 from .query import _folded as query_fold
 from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
-from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in,
+from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
@@ -3277,8 +3277,9 @@ BUDGET_WORDS = re.compile(
 
 
 def _states_budget(raw: str) -> bool:
-    """A price limit counts only if the shopper used price words; '650' alone is usually a model or spec."""
-    return bool(BUDGET_WORDS.search(raw))
+    """A price limit counts only if the shopper used price words; '650' alone is usually a model or spec. Amounts in
+    words count ("من الف لالفين": live 2026-12-19, the planner's 1000-2000 was dropped as a guess)."""
+    return bool(BUDGET_WORDS.search(raw) or BUDGET_WORDS.search(money_words(normalize(raw or ""))))
 
 
 
