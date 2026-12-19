@@ -1156,6 +1156,10 @@ async function send(text, opts = {}) {
   if (!opts.quiet) add('u', esc(text));  // quiet: its bubble is on screen already (written while the last search ran)
   if (!history.length) remember(text);
   if (!opts.inHistory) history.push({role: 'user', text});
+  else {  // written while the last search ran: it goes after that search's answer, so it reads as the newest message
+    const at = history.map(m => m.role === 'user' && m.text === text).lastIndexOf(true);
+    if (at >= 0 && at < history.length - 1) history.push(...history.splice(at, 1));
+  }
   chat.querySelectorAll('.a').forEach(x => x.classList.add('past'));  // the answers above were to earlier messages
   const a = add('a', `<div class="sum" hidden>${SPARK}<div><span class="typing"></span></div></div>` +
                      `<div class="meta live"><span class="step">${t('understanding')}</span> <span class="secs"></span></div>`);

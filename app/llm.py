@@ -1238,6 +1238,18 @@ def _text(provider: str, r: httpx.Response) -> str:
     return content
 
 
+def _why_bad(provider: str, r: httpx.Response) -> str:
+    """Why a reply wasn't JSON, when the provider says: it stopped at its output limit or a safety filter (/admin
+    showed only "bad reply" for the judge's Gemini answers, live 2026-12-19). "" for a normal stop."""
+    try:
+        data = r.json()
+        why = (data["candidates"][0].get("finishReason") if provider == "gemini"
+               else data["choices"][0].get("finish_reason"))
+    except Exception:
+        return ""
+    return f" ({str(why).lower()[:20]})" if why and str(why).lower() not in ("stop", "end_turn") else ""
+
+
 async def _attempts(client: httpx.AsyncClient) -> list[tuple]:
     """Every (provider, model, caller) this server could ask, in no particular order."""
     load_reported()  # (models retired or used up before a restart are skipped from the start)
@@ -1562,7 +1574,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                             data = _json(_text(provider, r))
                         except (KeyError, IndexError, ValueError, TypeError):  # TypeError: no text in the reply (cut off)
                             _BAD[(quota_day(model), model, step)] = _BAD.get((quota_day(model), model, step), 0) + 1
-                            errors.append(f"{model}: bad reply")
+                            errors.append(f"{model}: bad reply{_why_bad(provider, r)}")
                             _failed(step, model, "bad reply")
                             _fail(provider, model, "bad reply")
                             exhausted, last_launch = False, -1e9
