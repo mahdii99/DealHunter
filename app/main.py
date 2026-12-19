@@ -2537,6 +2537,8 @@ async function done(r) {
   } catch (e) { msg.textContent = 'مقدرناش نسجّل دخولك، جرّب تاني.'; }
 }
 </script></html>"""
+APP_LOGIN_PAGE = theme.themed(APP_LOGIN_PAGE)  # light, like the rest of the site
+
 
 
 @app.post("/api/auth/logout")
@@ -3296,6 +3298,18 @@ def _brands_choices(facets: dict, listed: list[dict], lang: str = "ar") -> tuple
     return shops, insta, kinds, sizes, shop_opts
 
 
+def _brand_faces(rows: list[dict], shops: dict, facets: dict) -> list[dict]:
+    """The brands as round avatars (like stories), most products first: each one's picture is its first product in
+    this list; a brand with none here shows its initial."""
+    pic: dict[str, str] = {}
+    for r in rows:
+        if r["domain"] not in pic and r.get("image"):
+            pic[r["domain"]] = brands.small_image(r["image"])
+    counts = facets.get("shops", {})
+    return [{"v": d, "name": shops[d]["name"], "n": n, "image": pic.get(d, "")}
+            for d, n in sorted(counts.items(), key=lambda x: -x[1]) if d in shops and n][:40]
+
+
 def _brand_card(r: dict, shops: dict, hist: dict, now: float) -> dict:
     """One product as both the page and the app show it: sizes from our one dictionary (XS-6XL, numbers, children's
     ages), a drop only when we measured it ourselves."""
@@ -3311,6 +3325,7 @@ def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, pa
     """/api/brands: the page's products and choices as data (the app draws them itself)."""
     shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed)
     more = len(rows) > BRANDS_PER_PAGE * page
+    faces = _brand_faces(rows, shops, facets)
     rows = rows if f.get("look") else rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
     now = time.time()
     out = []
@@ -3329,7 +3344,8 @@ def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, pa
             "sizes": [{"v": z, "name": brands.size_label(z)} for z in sizes],
             "brands": [{"v": d, "name": shops[d]["name"], "n": facets.get("shops", {}).get(d, 0)}
                        for d, _ in shop_opts],
-            "instagram": [{"name": b["name"], "handle": b["instagram"]} for b in insta]}
+            "instagram": [{"name": b["name"], "handle": b["instagram"]} for b in insta],
+            "faces": faces, "total": len(rows) if f.get("look") else None}
 
 
 def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, f: dict, page: int,
@@ -3349,6 +3365,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
         return arabic if ar else eng
     shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed, lang)
     more = len(rows) > BRANDS_PER_PAGE * page
+    faces = _brand_faces(rows, shops, facets)
     rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
     now = time.time()
     cards = []
@@ -3359,7 +3376,9 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
             kids = r.get("gender") == "kids"
             has = [size_label(x) for x in brands.clean_sizes(r["sizes"], kids)]
             every = [size_label(x) for x in brands.clean_sizes(r["all_sizes"], kids)]
-        sz = (f'<span class="sz">{L("المقاسات المتاحة", "Sizes in stock")}: <b dir="auto">{e(" · ".join(has[:10]))}</b></span>'
+        sz = (f'<span class="szs" aria-label="{L("المقاسات المتاحة", "Sizes in stock")}">'
+              + "".join(f'<i dir="auto">{e(z)}</i>' for z in has[:6])
+              + (f'<i class="more">+{len(has) - 6}</i>' if len(has) > 6 else "") + '</span>'
               if has else
               L(f'<span class="sz">بييجي مقاسات <b dir="auto">{e(" · ".join(every[:10]))}</b>، اتأكد من مقاسك في صفحته</span>',
                 f'<span class="sz">Comes in <b dir="auto">{e(" · ".join(every[:10]))}</b>; check your size on its page</span>')
@@ -3371,10 +3390,13 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
                   if drop else
                   f'<span class="claim"><s>{money(r["old_price"])}</s> {L("حسب البراند", "says the brand")}</span>'
                   if r.get("old_price") else "")
+        off = (round(100 * (1 - r["price"] / r["old_price"])) if r.get("old_price") and r["old_price"] > r["price"] else 0)
+        # orange: a drop we measured; grey: the brand's own crossed-out price (its word, not ours)
+        flag = (f'<b class="flag drop">-{drop["pct"]}%</b>' if drop else
+                f'<b class="flag claim">-{off}%</b>' if off >= 5 else "")
         cards.append(
-            f'<div class="deal"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
-            f'<span class="pic">{_pic(c["image"], "", "👕")}</span>'
-            f'<span class="bn" dir="auto">{e(name)}</span>'
+            f'<div class="deal bc"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
+            f'<span class="pic">{_pic(c["image"], "", "👕")}<span class="bn" dir="auto">{e(name)}</span>{flag}</span>'
             f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{money(r["price"])}</span>{strike}'
             f'{sz}<span class="chk">'
             + L(f"السعر والمقاسات من موقع البراند من {hours} ساعة",
@@ -3481,7 +3503,31 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
                    'pick a size or price above. <a href="/en/brands">Back to all products</a></p>') if cards else "")
     if f.get("look_gone"):
         cards, loose = [], ""
-    body = (f'{loose}<div class="grid">{"".join(cards)}</div>{pager}' if cards else
+    # the brands as round avatars to flip through, and the kinds as quick chips (mahdy 2026-12-19: catch the eye,
+    # make shoppers browse more)
+    def face(b: dict) -> str:
+        on = f.get("brand") == b["v"]
+        img = f'<b>{e(b["name"][:1].upper())}</b>' + (  # the initial stays if the picture fails
+            f'<img src="{e(b["image"])}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">'
+            if b["image"] else "")
+        return (f'<a class="face{" on" if on else ""}" href="{base}?{e(urlencode({"brand": b["v"]}))}"'
+                f'{" aria-current=true" if on else ""}><span class="ring">{img}</span>'
+                f'<span class="fn" dir="auto">{e(b["name"])}</span></a>')
+    total = sum(facets.get("shops", {}).values())
+    site_word = L("السعر والمقاسات من موقع البراند", "Price and sizes from the brand's site")
+    strip = ('<section class="bhero"><div class="bstats">'
+             f'<span><b>{len(faces)}</b> {L("براند", "brands")}</span><span><b>{total:,}</b> {L("منتج", "products")}</span>'
+             f'<span>{site_word}</span></div>'
+             f'<nav class="faces" aria-label="{L("البراندات", "The brands")}">'
+             + (f'<a class="face all{"" if f.get("brand") else " on"}" href="{base}"><span class="ring"><b>✦</b></span>'
+                f'<span class="fn">{L("الكل", "All")}</span></a>')
+             + "".join(face(b) for b in faces) + '</nav>'
+             + '<nav class="kchips" aria-label="' + L("الأنواع", "Kinds") + '">'
+             + f'<a href="{base}"{"" if f.get("kind") else " aria-current=true"}>{L("كله", "Everything")}</a>'
+             + "".join(f'<a href="{base}?{e(urlencode({"kind": k}))}"{" aria-current=true" if f.get("kind") == k else ""}>'
+                       f'{e(kind_names[k])}</a>' for k, _ in kinds[:14])
+             + '</nav></section>') if faces and not f.get("look") else ""
+    body = (f'{loose}<div class="grid bgrid">{"".join(cards)}</div>{pager}' if cards else
             (L('<p class="empty">الصورة دي قديمة شوية ومبقتش محفوظة عندنا. دوس "📷 بصورة" وابعتها تاني.</p>',
                '<p class="empty">This photo is a bit old and no longer kept. Tap "📷 Photo" and send it again.</p>')
              if f.get("look_gone") else
@@ -3535,7 +3581,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'text-overflow:ellipsis}'
              '#totop{position:fixed;bottom:18px;inset-inline-end:18px;z-index:20;width:46px;height:46px;border-radius:50%;'
              'border:0;background:var(--accent);color:var(--on);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}'
-             '</style>')
+             + BRANDS_LOOK + '</style>')
     if not ar:
         return _fill(_shell_en("en/brands", site, style, "brands"),
                      "Egyptian clothing brands in one place: prices and sizes in stock | Catchna",
@@ -3543,14 +3589,57 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
                      "and the sizes in stock, from each brand's own site, filtered by kind, size and price.",
                      "Egyptian clothing brands in one place",
                      "Every local brand product with its price and sizes in stock, from each brand's own site.",
-                     form + body + lists + add + TO_TOP_EN)
+                     strip + form + body + lists + add + TO_TOP_EN)
     title = "براندات لبس مصرية في مكان واحد: الأسعار والمقاسات المتاحة | Catchna"
     return (_shell("brands", site, style).replace("{TITLE}", title)
             .replace("{DESC}", "كل منتجات البراندات المصرية المحلية (هوديز، فساتين، جينز، تيشيرتات...) بأسعارها والمقاسات "
                                "المتاحة من موقع كل براند، وفلتر بالنوع والمقاس والسعر.")
             .replace("{H1}", "براندات لبس مصرية في مكان واحد")
             .replace("{LEAD}", "كل منتجات اللوكال براندز بالسعر والمقاسات المتاحة، من موقع كل براند نفسه.")
-            .replace("{BODY}", form + body + lists + add + TO_TOP))
+            .replace("{BODY}", strip + form + body + lists + add + TO_TOP))
+
+
+# the brands page's look (mahdy 2026-12-19: "something that catches the eye and makes shoppers browse more"): a banner
+# with the brands as round avatars to flip through, kinds as quick chips, filters in one scrolling row on phones, and
+# fashion cards: tall photo filling the card, brand and discount on the photo, sizes as small chips
+BRANDS_LOOK = (
+    '.bhero{position:relative;overflow:hidden;margin:4px 0 14px;padding:16px 14px 10px;border-radius:22px;color:#fff;'
+    'background:radial-gradient(120% 140% at 100% 0%,#14B8A6 0%,#0F766E 45%,#0B3B37 100%)}'
+    '.bhero:after{content:"";position:absolute;inset:auto -40px -60px auto;width:220px;height:220px;border-radius:50%;'
+    'background:radial-gradient(circle,rgba(253,186,116,.45),transparent 65%);pointer-events:none}'
+    '.bstats{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:13px;opacity:.95;margin-bottom:10px}.bstats b{font:700 18px Rubik,sans-serif}'
+    '.faces{display:flex;gap:12px;overflow-x:auto;scrollbar-width:none;padding:4px 2px 8px;scroll-snap-type:x proximity}'
+    '.faces::-webkit-scrollbar{display:none}'
+    '.face{flex:none;width:74px;display:flex;flex-direction:column;align-items:center;gap:5px;color:#fff;text-decoration:none;'
+    'scroll-snap-align:start}'
+    '.ring{position:relative;display:grid;place-items:center;width:66px;height:66px;border-radius:50%;padding:3px;'
+    'background:conic-gradient(from 200deg,#FDBA74,#FB923C,#F472B6,#5EEAD4,#FDBA74);transition:transform .2s}'
+    '.ring img,.ring b{width:100%;height:100%;border-radius:50%;border:3px solid #0F766E;background:#fff;object-fit:cover;'
+    'display:grid;place-items:center;font:700 22px Rubik,sans-serif;color:#0F766E}'
+    '.ring img{position:absolute;inset:3px;width:calc(100% - 6px);height:calc(100% - 6px)}'
+    '.face:hover .ring{transform:scale(1.06)}.face.on .ring{background:#fff}'
+    '.fn{max-width:100%;font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'
+    '.kchips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-top:4px}.kchips::-webkit-scrollbar{display:none}'
+    '.kchips a{flex:none;padding:6px 14px;border-radius:999px;background:rgba(255,255,255,.14);color:#fff;text-decoration:none;'
+    'font-size:13.5px;font-weight:600;border:1px solid rgba(255,255,255,.22);transition:background .2s}'
+    '.kchips a:hover{background:rgba(255,255,255,.26)}.kchips a[aria-current]{background:#fff;color:#0B5F58}'
+    '.bgrid{grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:14px}'
+    '.deal.bc{padding:0;overflow:hidden;border-radius:18px}'
+    '.bc .pic{aspect-ratio:3/4;border-radius:0;margin:0;background:var(--card2)}'
+    '.bc .pic img{object-fit:cover;transition:transform .4s}.bc:hover .pic img{transform:scale(1.05)}'
+    '.bc .dl{gap:3px}.bc .dl>:not(.pic){margin-inline:10px}.bc .chk{margin-bottom:10px;font-size:11px;color:var(--muted)}'
+    '.bc .pic .bn{position:absolute;bottom:8px;inset-inline-start:8px;max-width:calc(100% - 16px);margin:0;'
+    'background:rgba(255,255,255,.92);color:#0B5F58;box-shadow:0 2px 8px rgba(0,0,0,.15);backdrop-filter:blur(4px)}'
+    '.flag{position:absolute;top:8px;inset-inline-end:8px;padding:2px 9px;border-radius:999px;background:var(--deal-bg);color:#fff;'
+    'font:700 12.5px Rubik,sans-serif}.flag.claim{background:rgba(15,31,28,.7)}'
+    '.bc .t{margin-top:8px;font-weight:500}.bc .p{font-size:19px}'
+    '.szs{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px}.szs i{font-style:normal;font-size:11.5px;font-weight:600;'
+    'padding:1px 7px;border-radius:7px;border:1px solid var(--border2);color:var(--text)}.szs .more{color:var(--muted)}'
+    '@media (max-width:640px){.bgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}'
+    '.bf .sel{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}.bf .sel::-webkit-scrollbar{display:none}'
+    '.bf select,.bf .sel input{flex:0 0 auto;width:auto;max-width:170px;border-radius:999px}.bf .go{flex:0 0 auto;padding:0 16px;border-radius:999px}}'
+    '@media (prefers-reduced-motion:reduce){.bc .pic img,.ring{transition:none}}'
+)
 
 
 # a long list of products: once scrolled down, one tap goes back to the search and filters (mahdy 2026-12-14)

@@ -55,7 +55,7 @@ void main() {
     });
   }
 
-  test('the theme choice is light, dark or like the phone', () {
-    expect(ThemeChoice.instance.value, ThemeMode.system);
+  test('the app opens light unless the shopper chose otherwise', () {
+    expect(ThemeChoice.instance.value, ThemeMode.light);
   });
 }

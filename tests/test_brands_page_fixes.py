@@ -105,7 +105,7 @@ def test_the_brand_name_is_under_the_picture_and_pictures_are_card_sized():
     d = c.get("/api/brands").json()
     assert all(p["image"] == "https://cdn.shopify.com/s/files/1/x.jpg?v=12&width=480" for p in d["products"])
     page = c.get("/brands").text
-    card = page[page.index('<div class="deal">'):]
+    card = page[page.index('<div class="deal bc">'):]
     assert card.index('class="pic"') < card.index('class="bn"') < card.index('class="t"')
     assert 'id="totop"' in page and "width=480" in page
     assert brands.small_image("https://shop.com/cdn/shop/files/a.jpg?v=1&width=3000") == \
@@ -120,7 +120,8 @@ def test_the_app_tab_has_the_same_and_doesnt_call_browsing_a_search_limit():
     assert "البحث" not in bare  # the real daily limit always comes with the server's own Arabic words
     tab = (ROOT / "mobile/lib/screens/brands.dart").read_text(encoding="utf-8")
     assert "_pick('season'" in tab and "resizeToAvoidBottomInset: false" in tab and "ارجع لفوق" in tab
-    assert "direct: true" in tab and "secondaryContainer" in tab  # shop's card-sized picture first; brand name chip
+    # shop's card-sized picture first, then our copy; brand name on the picture
+    assert "_try == 0 ? u : imgUrl(u)" in tab and "p['brand'].toString()" in tab
     assert "cacheWidth" in (ROOT / "mobile/lib/widgets/common.dart").read_text(encoding="utf-8")
 
 

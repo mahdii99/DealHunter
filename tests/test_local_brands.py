@@ -150,7 +150,7 @@ def test_the_page_filters_and_shows_sizes_for_sale_from_the_brands_own_shop():
     db.brand_products_save("mavin-wear.com", rows, now - 1)
     c = TestClient(main.app)
     page = c.get("/brands").text
-    assert "Zip Hoodie" in page and "Slim Jeans" in page and "M · L" in page and "1,200 ج.م" in page
+    assert "Zip Hoodie" in page and "Slim Jeans" in page and "<i dir=\"auto\">M</i><i dir=\"auto\">L</i>" in page and "1,200 ج.م" in page
     assert "Mavin" in page and 'aria-current=page' in page
     only = c.get("/brands", params={"kind": "jeans"}).text
     assert "Slim Jeans" in only and "Zip Hoodie" not in only
@@ -266,7 +266,7 @@ def test_brand_names_are_clean_on_the_page():
                                              "all_sizes": "|XLARGE|", "seen_at": now}], now - 1)
     page = TestClient(main.app).get("/brands").text
     assert "Abayanoir" in page and "IT FITS FROM" not in page and "65K" not in page
-    assert "المقاسات المتاحة: <b dir=\"auto\">XL</b>" in page
+    assert 'aria-label="المقاسات المتاحة"><i dir="auto">XL</i></span>' in page
 
 
 def test_a_drop_is_only_called_real_from_our_own_readings():
@@ -437,7 +437,7 @@ def test_the_phone_app_gets_the_brands_page_as_data():
     assert c.get("/api/brands", params={"look": "expired-token1"}).json()["look_gone"] is True
     # the page still shows the same products after sharing its code with the app
     page = c.get("/brands").text
-    assert "Zip Hoodie" in page and "M · L" in page and "بييجي مقاسات" in page
+    assert "Zip Hoodie" in page and "<i dir=\"auto\">M</i><i dir=\"auto\">L</i>" in page and "بييجي مقاسات" in page
 
 
 def test_a_shop_that_sorts_its_products_in_gender_collections_gives_them_that_gender():

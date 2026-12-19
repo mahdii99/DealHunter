@@ -49,11 +49,7 @@
           --deal:#FDBA74; --deal-soft:#3A2112; --warn:#FCD34D; --warn-soft:#3A2E10; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.5);
           --shadow-sm:0 1px 2px rgba(0,0,0,.4);
           color-scheme: dark; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#0A1110; --header:rgba(10,17,16,.84); --card:#121C1A; --card2:#192623; --text:#E8F0EE; --muted:#A0B1AC;
-          --border:#22322F; --border2:#30443F; --accent:#2DD4BF; --on-accent:#04221F; --soft:#0F3531; --ink:#5EEAD4;
-          --deal:#FDBA74; --deal-soft:#3A2112; --warn:#FCD34D; --warn-soft:#3A2E10; --scrim:rgba(0,0,0,.6); --shadow:rgba(0,0,0,.5);
-          --shadow-sm:0 1px 2px rgba(0,0,0,.4);
-          color-scheme: dark; } }
+  /* light unless the visitor picks dark (mahdy 2026-12-19): no automatic dark from the system */
   * { box-sizing:border-box; }
   html { overflow-x:clip; }  /* nothing may widen the page on phones */
   [hidden] { display:none !important; }
@@ -98,7 +94,6 @@
   .mobile-only { display:none; }
   .moon { display:inline; } .sun { display:none; }
   :root[data-theme="dark"] .moon { display:none; } :root[data-theme="dark"] .sun { display:inline; }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .moon { display:none; } :root:not([data-theme="light"]) .sun { display:inline; } }
   .pop-wrap { position:relative; }
   .pop { position:absolute; top:calc(100% + 8px); inset-inline-end:0; z-index:20; width:270px; padding:8px; border-radius:16px; background:var(--card);
          border:1px solid var(--border); box-shadow:0 16px 40px var(--shadow); display:grid; gap:4px; }
@@ -136,8 +131,21 @@
   main { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; gap:16px; }
 
   /* empty state */
-  .hero { padding:64px 24px 16px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:14px; }
-  .hero h1 { margin:0; font-size:40px; line-height:1.25; }
+  .hero { position:relative; isolation:isolate; padding:56px 24px 22px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:14px; }
+  /* a soft teal and orange glow behind the question: the page's first look */
+  .hero::before { content:""; position:absolute; z-index:-1; inset:0; border-radius:32px;
+    background:radial-gradient(60% 55% at 50% 30%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+               radial-gradient(35% 40% at 80% 75%, color-mix(in srgb, var(--deal) 12%, transparent), transparent 70%),
+               radial-gradient(30% 35% at 18% 70%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%); }
+  .hero > img { border-radius:20px; box-shadow:0 14px 34px -10px color-mix(in srgb, var(--accent) 55%, transparent); animation:float 5s ease-in-out infinite; }
+  @keyframes float { 50% { transform:translateY(-6px); } }
+  .hero h1 { margin:0; font-size:42px; line-height:1.25; letter-spacing:-.01em;
+    background:linear-gradient(90deg, var(--text) 35%, var(--accent)); -webkit-background-clip:text; background-clip:text; color:transparent; }
+  .trust { display:flex; flex-wrap:wrap; justify-content:center; gap:6px 16px; margin:2px 0 0; padding:0; list-style:none; font-size:13.5px; color:var(--muted); }
+  .trust li { display:inline-flex; align-items:center; gap:6px; }
+  .trust svg { color:var(--accent); }
+  .sug { transition:border-color .2s, background .2s, transform .2s, box-shadow .2s; }
+  .sug:hover { background:var(--soft); color:var(--ink); transform:translateY(-2px); box-shadow:var(--shadow-sm); }
   .deals-btn { display:inline-flex; align-items:center; gap:8px; padding:8px 16px; border-radius:999px; text-decoration:none;
     font-weight:600; color:var(--deal); background:var(--deal-soft); border:1px solid transparent; }
   .deals-btn:hover { border-color:var(--deal); }
@@ -206,6 +214,15 @@
   .rec button { flex-shrink:0; min-height:40px; padding:0 14px; border-radius:10px; border:1px solid var(--accent); background:transparent; color:var(--ink); font-size:13px; font-weight:600; }
   .chip.next { border-color:var(--border2); }
   .chats-box[hidden] { display:none; }
+  /* "your chats": closed until tapped, then the list drops down (mahdy 2026-12-19) */
+  details.chats-box > summary { list-style:none; cursor:pointer; border-radius:10px; }
+  details.chats-box > summary::-webkit-details-marker { display:none; }
+  details.chats-box > summary h2 { margin:0; }
+  details.chats-box .chev { margin-inline-start:auto; transition:transform .2s; }
+  details.chats-box[open] .chev { transform:rotate(180deg); }
+  details.chats-box[open] > summary h2 { margin-bottom:8px; }
+  details.chats-box .chats-list { max-height:360px; overflow-y:auto; scrollbar-width:thin; animation:drop .2s ease-out; }
+  @keyframes drop { from { opacity:0; transform:translateY(-6px); } to { opacity:1; transform:none; } }
   .chat-row { display:flex; align-items:center; gap:2px; }
   .chat-row .hist { flex:1; min-width:0; }
   .chat-row .del { width:36px; height:36px; flex-shrink:0; border:0; border-radius:8px; background:transparent; color:var(--muted); display:inline-flex; align-items:center; justify-content:center; }
@@ -354,7 +371,6 @@
     .brand .name { font-size:19px; white-space:nowrap; }
     .tools, .acct { gap:6px; flex-shrink:0; }
     .btn.icon { width:40px; height:40px; border-radius:11px; }
-    .mobile-only [data-act="theme"] { display:none; }  /* dark mode is in the menu; the header has no room for it */
     .btn.deals-nav { height:40px; padding:0 12px; gap:6px; border-radius:11px; font-size:14px; flex-shrink:0; margin-inline-start:auto; }
   }
   /* a signed-in phone header (bell + account + deals + menu) has no room left for the name: the logo stands for it */
@@ -365,7 +381,7 @@
     input, select, textarea, .field, .range input { font-size:16px; }
     .layout { padding:16px 16px 0; }
     main.chatting { min-height:calc(100dvh - var(--head, 61px) - 16px); }
-    .hero { padding:28px 4px 8px; } .hero h1 { font-size:26px; }
+    .hero { padding:28px 4px 8px; } .hero h1 { font-size:28px; } .trust { font-size:12.5px; gap:4px 12px; }
     .wrap { padding:12px; } .wrap.best { padding:11px; }
     .item { gap:12px; }
     .thumb { width:88px; height:88px; }
@@ -464,10 +480,10 @@
 
 <div class="layout">
   <aside class="desktop-only">
-    <section class="panel chats-box" hidden>
-      <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/></svg><span data-t="chatsTitle"></span></h2>
+    <details class="panel chats-box" hidden>
+      <summary><h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/></svg><span data-t="chatsTitle"></span><span class="count chats-count"></span><svg class="chev" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></h2></summary>
       <div class="chats-list" style="display:grid;gap:2px"></div>
-    </section>
+    </details>
     <section class="panel">
       <h2><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span data-t="historyTitle"></span></h2>
       <div class="history-list" style="display:grid;gap:2px"></div>
@@ -488,6 +504,11 @@
       <img src="/logo.svg?v=2" width="72" height="72" alt="Catchna">
       <h1 class="display" data-t="emptyTitle"></h1>
       <p data-t="emptySub"></p>
+      <ul class="trust">
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span data-t="trust1"></span></li>
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9h18l-2 11H5z"/><path d="M8 9V6a4 4 0 0 1 8 0v3"/></svg><span data-t="trust2"></span></li>
+        <li><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg><span data-t="trust3"></span></li>
+      </ul>
       <div class="sugs" id="sugs"></div>
       <div class="hero-links"><a class="deals-btn" href="/deals"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/></svg><span data-t="dealsBtn"></span></a>
       <a class="deals-btn prices-btn" href="/prices"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span data-t="pricesBtn"></span></a></div>
@@ -646,6 +667,7 @@ const T = {
     priceFrom: 'من', priceTo: 'لحد', any: 'أي سعر', done: 'تمام', anyPrice: 'أي سعر', priceLbl: 'السعر',
     rangeHint: 'هندورلك ونرشحلك في الرينج ده بس، لحد ما تغيّره.', upTo: n => 'لحد ' + n, from: n => 'من ' + n,
     overBudget: names => 'شلت ' + names.join(' و') + ' لأن سعرها النهارده فوق ميزانيتك.', about: 'حوالي', at: 'في',
+    trust1: 'كل سعر متشيّك من صفحة المتجر', trust2: 'أمازون ونون وجوميا وبي تك وأكتر', trust3: 'مجاني تماماً',
     chatsTitle: 'محادثاتك', delChat: 'امسح المحادثة', voice: 'اتكلم بدل ما تكتب', listening: 'سامعك... اتكلم',
     photo: 'دوّر بصورة المنتج', photoLook: 'بشوف الصورة...', photoSaw: 'شايف في الصورة:', photoLike: 'شوف حاجات شبهها من البراندات المصرية ←', photoWait: 'استنى البحث اللي شغال يخلص، وبعدين ابعت الصورة.',
     photoNone: 'مش لاقي منتج واضح في الصورة. صوّر المنتج لوحده وقريب، أو ابعت سكرين شوت لصفحته، أو اكتب اسمه.',
@@ -685,6 +707,7 @@ const T = {
     priceFrom: 'From', priceTo: 'To', any: 'Any', done: 'Done', anyPrice: 'Any price', priceLbl: 'Price',
     rangeHint: 'We’ll search and suggest only in this range until you change it.', upTo: n => 'Up to ' + n, from: n => 'From ' + n,
     overBudget: names => 'I left out ' + names.join(', ') + ': today it costs more than your budget.', about: 'About', at: 'at',
+    trust1: 'Every price checked on the store page', trust2: 'Amazon, noon, Jumia, B.TECH and more', trust3: 'Completely free',
     chatsTitle: 'Your chats', delChat: 'Delete chat', voice: 'Speak instead of typing', listening: 'Listening... speak now',
     photo: 'Search with a photo', photoLook: 'Looking at the photo...', photoSaw: 'I see:', photoLike: 'See look-alikes from Egyptian brands →', photoWait: 'Wait for the running search to finish, then send the photo.',
     photoNone: 'I can’t see a clear product in this photo. Take it close up on its own, send a screenshot of its page, or type its name.',
@@ -757,7 +780,7 @@ function applyLang() {
 }
 function isDark() {
   const th = document.documentElement.dataset.theme;
-  return th ? th === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  return th === 'dark';  // light unless chosen
 }
 function toggleTheme() {
   const next = isDark() ? 'light' : 'dark';
@@ -1044,6 +1067,7 @@ async function drawChats() {  // the "your chats" list (signed-in shoppers only)
       `<button class="del" type="button" data-delchat="${esc(c.id)}" aria-label="${t('delChat')}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`).join('')
     : `<div class="empty">${t('noHistory')}</div>`;
   $$('.chats-list').forEach(el => { el.innerHTML = html; });
+  $$('.chats-count').forEach(el => { el.textContent = list.length ? list.length.toLocaleString(lang === 'ar' ? 'ar-EG' : 'en-US') : ''; el.hidden = !list.length; });
 }
 async function openChat(id) {
   if (running) return;

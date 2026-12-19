@@ -105,7 +105,7 @@ def test_english_brands_page_and_its_arabic_twin():
     db.brand_products_save("mavin-wear.com", rows, now - 1)
     c = TestClient(main.app, base_url="https://example.test")
     page = c.get("/en/brands").text
-    assert "Zip Hoodie" in page and "Slim Jeans" in page and "M · L" in page and "EGP 1,200" in page
+    assert "Zip Hoodie" in page and "Slim Jeans" in page and "<i dir=\"auto\">M</i><i dir=\"auto\">L</i>" in page and "EGP 1,200" in page
     assert 'hreflang="ar" href="https://example.test/brands"' in page and 'lang="en"' in page
     assert not _no_arabic_words(page), _no_arabic_words(page)
     only = c.get("/en/brands", params={"kind": "jeans"}).text
