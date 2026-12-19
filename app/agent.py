@@ -113,7 +113,7 @@ Choose ONE action for the newest message:
   and without writing prices. We then find all of them in the stores right away with today's checked prices, so
   ALSO fill the search fields: need_based true, suggested_products = those products, and web_queries that find them.
 - "answer": a QUESTION about results already shown or buying advice ("أول نتيجة دي أصلية؟", "الفرق بين الاتنين إيه؟",
-  "أنهي أحسن؟", "عليها ضمان؟", "السعر ده كويس؟") that doesn't ask for different products: reply from the shown results
+  "أنهي أحسن؟", "عليها ضمان؟", "السعر ده كويس؟", "مقارنة تفصيلية", "قارنلي بينهم") that doesn't ask for different products: reply from the shown results
   (their stores, prices, discounts, trust, price history) and your knowledge, without a new search, and give your
   honest pick. To compare 2-4 products or offers, also fill "table". NEVER write a price, price range or estimate
   that isn't one of the shown results' prices: your memory of prices is old and the shopper must only see prices
@@ -679,7 +679,8 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
              "tier": str(r.get("tier") or "").strip()[:40]}
             for r in plan.get("recommendations") or [] if isinstance(r, dict) and str(r.get("name") or "").strip()]
     action = plan.get("action")
-    if action == "answer" and current and not _asks(last) and _adds_words(plan["request"], current):
+    if action == "answer" and current and not _asks(last) and not _about_shown(last) \
+            and _adds_words(plan["request"], current, last):
         # no question, and the planner's request says more than the one on screen: the shopper told more about
         # their need ("بشرتي جافة" after "كريم مرطب سيرافي", launch audit 2026-12-18: advice, no results): search
         log.info("agent: %r adds to the request with no question: a search, not an answer", last)
@@ -878,16 +879,31 @@ _QUESTION = re.compile(r"[?؟]|(?:^|\s)(?:ايه|إيه|ازاي|إزاي|هل|�
                        r"يستاهل|تنصح|تفتكر|مين|ولا ايه|what|which|how|why|is|are|does|should)(?:\s|$)", re.I)
 
 
+# asks about the offers on screen without a question word: "مقارنة تفصيلية", "قارنلي بينهم", "الفرق بينهم"
+_ABOUT_SHOWN = re.compile(r"مقارن|قارن|الفرق|فرق بين|بينهم|بينهما|compare|comparison|\bvs\.?\b|versus", re.I)
+
+
+def _about_shown(text: str) -> bool:
+    """The message asks to compare or weigh the offers on screen (a tapped suggestion often has no "?")."""
+    return bool(_ABOUT_SHOWN.search(text or ""))
+
+
 def _asks(text: str) -> bool:
     """The message is a question (a question mark or an everyday question word)."""
     return bool(_QUESTION.search(text or ""))
 
 
-def _adds_words(new: str, old: str) -> bool:
-    """The new request has content words the old one hasn't (folded, as words of 3+ letters)."""
+def _adds_words(new: str, old: str, said: str | None = None) -> bool:
+    """The new request has content words the old one hasn't (folded, as words of 3+ letters). With `said` (the
+    shopper's newest message), only words that message itself brought count: a tapped "مقارنة تفصيلية" whose plan
+    copied earlier details into the request adds nothing (live 2026-12-19: it ran a new search instead of comparing)."""
     def words(t: str) -> set[str]:
         return {w for w in re.findall(r"[\w]{3,}", query_fold(t or "")) if not w.isdigit()}
-    return bool(words(new) - words(old))
+    added = words(new) - words(old)
+    if said is None:
+        return bool(added)
+    own = words(said)
+    return any(w == s or (min(len(w), len(s)) >= 4 and (w in s or s in w)) for w in added for s in own)
 
 
 def set_kinds(plan: dict) -> list[str]:
@@ -1225,7 +1241,10 @@ def _partial(data: dict, grow: bool = False) -> bool:
 
 def _preview(offers: list[Product], plan: dict, raw: str, options: str, note: str, grow: bool = True) -> bool:
     """Checked offers shown while the search goes on, in the order and mix the answer uses."""
-    firsts = _shown_varied(_ordered(_label_other_models(list(offers), raw), options), plan)
+    # each offer streams in as its page confirms it, before the answer's own budget check: the budget holds here
+    # too (live 2026-12-19: cheap offers far under "من الف لالفين" flashed on screen before the answer)
+    offers = _keep_budget(list(offers), _amount(plan.get("min_price")), _amount(plan.get("max_price")))[0]
+    firsts = _shown_varied(_ordered(_label_other_models(offers, raw), options), plan)
     if not firsts:
         return False
     return _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts),
@@ -7094,11 +7113,17 @@ def _purpose(w: str) -> bool:
     return not english_words(w).strip()
 
 
+# a price that fell a little under the shopper's range since our list read it is kept (good news); one far under it
+# is another class of product, never what they asked for (live 2026-12-19: 100 EGP wired earphones for 1000-2000)
+UNDER_SLACK = 0.85
+
+
 def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]]:
     """The last word on the budget, with each offer's price as its page showed it just now (a price moves between
     our list or the search and the check: live 2026-12-02, 1,499 became 1,545 and was shown for "تحت 1500"). Over the
     top of the range: left out, and named in the answer. In range but over the amount of "في حدود X": kept and marked
-    "a bit over your budget". Cheaper than the range after the check: kept (a price that fell is good news).
+    "a bit over your budget". A little cheaper than the range after the check: kept (a price that fell is good news);
+    far under it (UNDER_SLACK): left out.
     Returns (kept, names of the ones left out)."""
     hi, lo = _amount(hi), _amount(lo)
     said = around_amount(lo, hi)
@@ -7107,6 +7132,8 @@ def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]
         if hi is not None and _paid(p) > hi:
             over.append(p.title[:60])
             continue
+        if lo is not None and _paid(p) < lo * UNDER_SLACK:
+            continue  # far under the range: another class of product (100 EGP wired earphones for 1000-2000)
         p.above_budget = said if said and _paid(p) > said else None
         kept.append(p)
     return kept, over

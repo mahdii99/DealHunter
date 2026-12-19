@@ -33,7 +33,7 @@ _AMOUNT = r"(\d[\d,]*(?:\.\d+)?)\s*(الف|ألف|آلاف|الاف|k(?![a-z]))?
 _UNDER = r"تحت|اقل من|أقل من|مش اكتر من|مش أكتر من|ما يزيدش عن|ميزانيتي|ميزانيه|ميزانية|بحد اقصى|بحد أقصى|لحد|under|below|less than|max|<"
 _OVER = r"فوق|اكتر من|أكتر من|اكثر من|أكثر من|over|above|more than|min|>"
 _AROUND = r"في حدود|فى حدود|حدود|حوالي|حوالى|تقريبا|تقريبًا|around|about|approximately|~"
-_FROM_TO = re.compile(rf"(?:من|between|from)\s*{_AMOUNT}\s*(?:-|–|لحد|لـ|ل|الى|إلى|و|to|and)\s*{_AMOUNT}", re.I)
+_FROM_TO = re.compile(rf"(?:من|بين|between|from)\s*{_AMOUNT}\s*(?:-|–|لحد|لـ|ل|الى|إلى|و|to|and)\s*{_AMOUNT}", re.I)
 _DASHED = re.compile(rf"(?<![\w.]){_AMOUNT}\s*(?:-|–)\s*{_AMOUNT}", re.I)
 _LIMITED = re.compile(rf"(?:(?P<u>{_UNDER})|(?P<o>{_OVER})|(?P<a>{_AROUND}))\s*{_AMOUNT}", re.I)
 # an amount alone counts only with a money word next to it ("موبايل 15 ألف", "بـ 9000 جنيه"): "ايفون 15" is a model
@@ -81,12 +81,68 @@ def _bare_price(text: str) -> re.Match | None:
     return None
 
 
+# amounts written in words, the way Egyptians type a budget ("من الف لالفين", "تلات تلاف", "الف ونص", "خمسمية
+# جنيه"): turned into digits with their thousands word ("1 الف"), so the budget readers below see them (live
+# 2026-12-19: "اير بودز من الف لالفين" read as no budget at all, and 100 EGP wired earphones were shown)
+_AR = r"(?<![\u0600-\u06ff\w])"  # word start (an Arabic letter or a digit before it is another word)
+_AR_END = r"(?![\u0600-\u06ff\w])"
+_ONES = {"تلات": 3, "تلاتة": 3, "تلاته": 3, "ثلاث": 3, "ثلاثة": 3, "ثلاثه": 3, "اربع": 4, "اربعة": 4, "اربعه": 4,
+         "أربع": 4, "أربعة": 4, "خمس": 5, "خمسة": 5, "خمسه": 5, "ست": 6, "ستة": 6, "سته": 6, "سبع": 7, "سبعة": 7,
+         "سبعه": 7, "تمن": 8, "تمان": 8, "تمانية": 8, "تمانيه": 8, "ثمان": 8, "ثمانية": 8, "ثماني": 8, "تسع": 9,
+         "تسعة": 9, "تسعه": 9, "عشر": 10, "عشرة": 10, "عشره": 10}
+_TEENS_TENS = {"حداشر": 11, "احداشر": 11, "اتناشر": 12, "اطناشر": 12, "تلتاشر": 13, "اربعتاشر": 14, "اربعطاشر": 14,
+               "خمستاشر": 15, "خمسطاشر": 15, "ستاشر": 16, "سطاشر": 16, "سبعتاشر": 17, "سبعطاشر": 17,
+               "تمنتاشر": 18, "تمنطاشر": 18, "تسعتاشر": 19, "تسعطاشر": 19, "عشرين": 20, "تلاتين": 30, "ثلاثين": 30,
+               "اربعين": 40, "أربعين": 40, "خمسين": 50, "ستين": 60, "سبعين": 70, "تمانين": 80, "ثمانين": 80,
+               "تسعين": 90, "مية": 100, "ميه": 100, "مائة": 100, "مئة": 100}
+_HUNDREDS = {"مية": 100, "ميه": 100, "مائة": 100, "مئة": 100, "ميت": 100, "ميتين": 200, "متين": 200, "مئتين": 200,
+             "مائتين": 200, "تلتمية": 300, "تلاتمية": 300, "تلتميه": 300, "ثلاثمائة": 300, "ربعمية": 400,
+             "ربعميه": 400, "اربعمية": 400, "أربعمائة": 400, "اربعمائة": 400, "خمسمية": 500, "خمسميه": 500,
+             "خمسمائة": 500, "ستمية": 600, "ستميه": 600, "ستمائة": 600, "سبعمية": 700, "سبعميه": 700,
+             "سبعمائة": 700, "تمنمية": 800, "تمنميه": 800, "ثمانمائة": 800, "تسعمية": 900, "تسعميه": 900,
+             "تسعمائة": 900}
+_THOUSAND_WORD = r"(?:الف|ألف|آلاف|الاف|ألاف|تلاف|تالاف|آلف)"
+_ALT = lambda words: "|".join(sorted(map(re.escape, words), key=len, reverse=True))
+_COUNT_THOUSANDS = re.compile(rf"{_AR}(?P<pre>[لب]ـ?)?(?P<n>{_ALT(list(_ONES) + list(_TEENS_TENS))})\s+{_THOUSAND_WORD}{_AR_END}")
+_TWO_THOUSAND = re.compile(rf"{_AR}(?P<pre>[لبو]ـ?)?(?:الفين|ألفين|الفان|ألفان){_AR_END}")
+_ONE_THOUSAND = re.compile(rf"(?<!\d )(?<!\d){_AR}(?P<pre>[لب]ـ?)?(?:الف|ألف){_AR_END}")
+_HUNDRED_WORD = re.compile(rf"{_AR}(?P<pre>[لب]ـ?)?(?P<n>{_ALT(_HUNDREDS)}){_AR_END}")
+_AND_HALF = re.compile(r"(\d+(?:\.\d+)?) الف\s+(?:و\s*نص|ونص|و\s*نصف|ونصف)" + _AR_END)
+# a lone "الف" is money only next to a price word: "من الف", "تحت الف", "الف جنيه" (never "ألف ليلة وليلة")
+_MONEY_CUE_BEFORE = re.compile(r"(?:من|لحد|تحت|فوق|حدود|حوالي|حوالى|تقريبا|اقل من|أقل من|اكتر من|أكتر من|ميزانيتي|"
+                               r"ميزانية|ميزانيه|بين|max|under|around)\s*$")
+_MONEY_CUE_AFTER = re.compile(r"\s*(?:جنيه|جنية|جنيهات|ج\.?\s?م|egp|و\s*نص|ونص|لـ?\s*\d|لالف|لألف|ل\s*الف|$)")
+
+
+def money_words(text: str) -> str:
+    """The text with budgets written in Arabic words as digits and a thousands word: "من الف لالفين" -> "من 1 الف ل
+    2 الف", "تلات تلاف" -> "3 الف", "الف ونص" -> "1.5 الف", "خمسمية جنيه" -> "500 جنيه". Other words stay."""
+    text = _COUNT_THOUSANDS.sub(lambda m: f"{m.group('pre') or ''} {_ONES.get(m.group('n')) or _TEENS_TENS[m.group('n')]} الف",
+                                text)
+    text = _TWO_THOUSAND.sub(lambda m: f"{m.group('pre') or ''} 2 الف", text)
+
+    def one(m: re.Match) -> str:
+        if m.group("pre") or _MONEY_CUE_BEFORE.search(text[:m.start()]) or _MONEY_CUE_AFTER.match(text, m.end()):
+            return f"{m.group('pre') or ''} 1 الف"
+        return m.group(0)
+    text = _ONE_THOUSAND.sub(one, text)
+    text = _AND_HALF.sub(lambda m: f"{float(m.group(1)) + 0.5:g} الف", text)
+
+    def hundreds(m: re.Match) -> str:  # ("ميت مرة" is no money)
+        if m.group("pre") or _MONEY_CUE_BEFORE.search(text[:m.start()]) or _MONEY_CUE_AFTER.match(text, m.end()):
+            return f"{m.group('pre') or ''} {_HUNDREDS[m.group('n')]}"
+        return m.group(0)
+    text = _HUNDRED_WORD.sub(hundreds, text)
+    return re.sub(r"[ \t]{2,}", " ", text).strip()
+
+
 def budget_in(text: str) -> tuple[float | None, float | None, list[str]]:
     """The price range the shopper wrote, read with no model, as (min, max, the phrases that say it):
     "تحت 2000" -> (None, 2000), "فوق 10 الاف" -> (10000, None), "من 9 لـ 12 ألف" -> (9000, 12000), and "في حدود
     15 ألف" / "حوالي 15k" / "موبايل 15 ألف جنيه" -> a band near 15,000 (what a shopper still calls "around" it).
-    A bare number with no price word ("ايفون 15", "شاشة 55") is never a budget."""
-    text = normalize(text or "")
+    A bare number with no price word ("ايفون 15", "شاشة 55") is never a budget. Amounts in words count too
+    ("من الف لالفين": money_words)."""
+    text = money_words(normalize(text or ""))
     if m := _FROM_TO.search(text) or _DASHED.search(text):
         thousands = m.group(2) or m.group(4)  # "من 9 لـ 12 ألف": the first end takes the second's thousands word
         lo, hi = _money(m.group(1), thousands), _money(m.group(3), m.group(4) or thousands)
@@ -136,6 +192,8 @@ def latest_budget(said: str) -> tuple[float | None, float | None, list[str]]:
 def without_budget(text: str) -> str:
     """The request without its budget ("في حدود 15 ألف"): a price is not a product word to search or match."""
     text = normalize(text or "")
+    if budget_in(text)[2]:
+        text = money_words(text)  # (amounts in words too: "من الف لالفين")
     # every budget it states: "في حدود 10 الاف (السعر من 7000 لحد 10500 ج.م)" (the request with the range in force
     # added to it) has two, and budget_in reads one at a time (live 2026-12-14: the "10" left behind read as a model
     # number, "Samsung 10", and every Samsung phone in the budget was shown as "another model")
