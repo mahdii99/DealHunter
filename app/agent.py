@@ -4568,13 +4568,15 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 picks += more
             except Exception as e:  # (never costs the answer)
                 log.info("agent: second look failed: %s", e)
-    if (second_look and fresh and not plan.get("_second_look") and info is not None and not info.get("failed")
+    if (second_look and pool and not plan.get("_second_look") and info is not None and not info.get("failed")
             and picks and all(_old_or_used(p) for p in picks)
             and not _WANTS_USED.search(_fold(" ".join([raw, str(plan.get("request") or "")])))):
         # every offer kept is an old model or used while new ones of the kind were among the candidates (live
         # 2026-12-19: 10 old Latitudes and EliteBooks for "تجارة، وورد وإكسل وتصفح" under 20 thousand, new Asus
         # laptops at B.TECH left out): one more look at the new ones, the shopper's choice comes first
-        rest = [p for p in fresh if not any(p is q for q in picks) and not _WANTS_USED.search(_fold(p.title))
+        # (from every candidate: one refused by an earlier search of this request has a saved verdict and isn't
+        # "fresh", live 2026-12-19: the new Asus laptops never reached this look)
+        rest = [p for p in pool if not any(p is q for q in picks) and not _WANTS_USED.search(_fold(p.title))
                 and (p.trusted or (p.trust_score or 0) >= 60)]
         if rest:
             try:
