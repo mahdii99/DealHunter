@@ -72,3 +72,10 @@ def test_thin_kind_of_a_gift_is_looked_for():
              k("E", "women perfume")]
     assert agent._missing_kinds(picks, plan) == ["makeup kit"]
     assert agent._missing_kinds(picks + [k("F", "makeup palette")], plan) == []
+
+
+def test_manual_washer_ruled_out_by_automatic():
+    picks = [_p("Fresh Smart Top Load Manual Washing Machine , 7 kg , White", 3579, "B.TECH"),
+             _p("Fresh Washing Machine - 7 Kg - White", 6075, "Jumia")]
+    shown = agent._label_other_models(picks, "غسالة فوق أوتوماتيك 7 كيلو")
+    assert [p.price for p in shown] == [6075]

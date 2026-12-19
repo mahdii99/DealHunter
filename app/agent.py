@@ -4848,7 +4848,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         one_brand = not few and bool(picks) and bool(_one_brand(picks, plan)) and source == "web" and llm.available()
         # a set or a gift of kinds the shopper named ("بتحب الميكب والبرفانات") whose offers are all of some of them
         # (live 2026-12-18: six perfumes, no makeup): the same round looks for the kinds still missing
-        one_store = one_store or one_brand or (not few and bool(_missing_kinds(picks, plan)) and source == "web"
+        # (with few offers too: live 2026-12-19, 3 offers and 1 makeup for a makeup-and-perfume gift got only the
+        # button)
+        one_store = one_store or one_brand or (bool(picks) and bool(_missing_kinds(picks, plan)) and source == "web"
                                                and llm.available())
         varied_now = one_store and SEARCH_TARGET - (time.monotonic() - t0) >= WIDEN_MIN
         seen_urls = {_page_id(p.url) or p.url for p in pool}
