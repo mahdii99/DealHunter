@@ -664,7 +664,7 @@ async def chat(turn: ChatTurn, request: Request):
     user = await asyncio.to_thread(current_user, request)
     answer_lang.LANG.set("en" if answer_lang.wants_english(turn.messages[-1].text, turn.lang) else "ar")
     d = await _chat_turn(turn, None if _from_cron(request) else client_id(request), user)
-    await _track_turn(request, turn.messages[-1].text, d)
+    await _track_turn(request, _newest(turn), d)
     return d
 
 
@@ -733,7 +733,7 @@ async def chat_stream(turn: ChatTurn, request: Request, after: int = Query(0, ge
             d = await _chat_turn(turn, client, user)
             queue.put_nowait({"type": "done", "data": d})
             # on its own: the stream ends right after "done" and cancels this task, which would lose the count
-            _later(_track_turn(request, turn.messages[-1].text, d))
+            _later(_track_turn(request, _newest(turn), d))
             # a search parses many big store pages: what it freed goes back to the system, so the next search or
             # background job doesn't start from this one's peak on the 512 MB server
             _later(asyncio.to_thread(give_back_memory))
@@ -1139,6 +1139,12 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
     return d
 
 
+def _newest(turn: ChatTurn) -> str:
+    """The shopper's newest message: the chat sent may end with the agent's answer (a message written while the last
+    search ran goes on after that answer), and /admin showed the agent's own words as what the visitor wrote."""
+    return next((m.text for m in reversed(turn.messages) if m.role == "user"), turn.messages[-1].text)
+
+
 async def _track_turn(request: Request, message: str, d: dict) -> None:
     """Counts a chat message for the owner's /admin page: what was asked, what the agent did, how many results."""
     if _from_cron(request):  # our own warm-up searches aren't visitors
@@ -1244,6 +1250,8 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         raise HTTPException(422, "empty message")
     log.info("=" * 70)
     log.info("CHAT: %s (current request: %s)", newest, turn.request or "-")
+    if link := agent.shop_link(newest):  # a store page the shopper sent: opened and its price checked, never guessed
+        return await _link_turn(link, turn)
     plan, failed = None, None
     agent.llm.reset_usage()
     websearch.reset_usage()
@@ -1397,6 +1405,55 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         payload["suggestions"] = await _doable(payload["suggestions"], request, budget,
                                                empty=not payload.get("results"))
     return {**payload, "action": "search"}
+
+
+LINK_WHY = {  # why a store page the shopper sent shows no price we can stand behind
+    "refused": "المتجر ده مش بيسمحلنا نفتح صفحاته",
+    "open": "الصفحة مفتحتش معانا دلوقتي",
+    "sold_out": "الصفحة بتقول إن المنتج خلصان",
+    "option": "الاختيار اللي طلبته مش متاح في الصفحة دي",
+    "no_price": "الصفحة مبتظهرش سعر نقدر نقراه ونتأكد منه (غالباً بتحمّل السعر بعد ما تفتح في المتصفح)",
+}
+
+
+async def _link_turn(link: str, turn: ChatTurn) -> dict:
+    """The shopper sent a store page ("it's on this page but your search didn't list it"): we open it now and show
+    its product only with the price its own page shows, next to the cheapest offer they already had. When the page
+    can't be read, the answer says so and names no price, no stock and no warranty for it (live 2026-12-19: an
+    Etisalat link was answered from the model's memory, "their price there is great", the page never opened)."""
+    agent._progress("بفتح اللينك اللي بعته وبتأكد من السعر من صفحة المتجر...")
+    budget = {"max_price": turn.budget_max or None, "min_price": turn.budget_min or None}
+    priced = [r for r in turn.shown if r.price]
+    best = min(priced, key=lambda r: r.price) if priced else None
+    try:
+        offer, why = await agent.check_link(link)
+    except Exception:  # one odd page never ends the chat with an error
+        log.exception("chat: checking the shopper's link failed")
+        offer, why = None, "open"
+    store = agent.trust.store_name(link)
+    if not offer:
+        log.info("chat: the shopper's link (%s) gave no checked price: %s", store, why)
+        text = f"فتحت اللينك اللي بعته من {store}، بس {LINK_WHY.get(why, LINK_WHY['open'])}، فمش هقولك سعر أو ضمان أو توافر مش متأكد منهم."
+        if why not in ("sold_out", "option"):
+            text += " افتح اللينك وشوف السعر بنفسك"
+            text += f"، وقارنه بأرخص عرض اتأكدنا منه: {_money(best.price)} في {best.store}." if best else "."
+        log.info("=" * 70 + "\n")
+        return {"action": "answer", "answer": text, "table": None, "suggestions": [], "request": turn.request,
+                "results": [], "demo": DEMO, **budget}
+    log.info("chat: the shopper's link: %s %g, checked on its page", offer.store, offer.price)
+    line = f"فتحت اللينك اللي بعته واتأكدت من سعره من صفحة {offer.store} دلوقتي: {_money(offer.price)}."
+    if best and best.price:
+        if offer.price < best.price - 1:
+            line += f" ده أرخص من أرخص عرض كان قدامك ({_money(best.price)} في {best.store})."
+        elif offer.price > best.price + 1:
+            line += f" أرخص عرض كان قدامك أقل منه: {_money(best.price)} في {best.store}."
+        else:
+            line += f" نفس سعر أرخص عرض كان قدامك ({best.store})."
+    log.info("=" * 70 + "\n")
+    return {"action": "search", "understood": line, "summary": "", "request": turn.request or offer.title,
+            "query": turn.request or offer.title, "results": [offer.to_dict()], "count": 1, "candidates_checked": 1,
+            "unchecked": [], "store_errors": {}, "suggestions": [], "cached": False, "demo": DEMO, "link_check": True,
+            **budget}
 
 
 async def _doable(options: list[str], request: str, budget: dict, fill: bool = False,

@@ -1,0 +1,100 @@
+"""Fixes from reviewing shoppers' real chats (2026-12-19): a store link sent in the chat is opened and its price
+checked (never answered from memory), and a message written while a search ran is counted as the shopper's."""
+import asyncio
+
+from fastapi.testclient import TestClient
+
+from app import agent, llm, main
+from app.models import Product
+
+ETISALAT = "https://www.etisalat.com.eg/eshop2/product/Handset-Infinix-Note60-Pro-12-256GB?pid=156845"
+SHOWN = [{"title": "Infinix Note 60 Pro 256GB", "price": 24430, "store": "Jumia"},
+         {"title": "Infinix Note 60 Pro 256GB", "price": 24890, "store": "B.TECH"}]
+
+
+def _chat(text: str, shown=SHOWN):
+    return TestClient(main.app).post("/api/chat", json={
+        "messages": [{"role": "user", "text": "Infinix NOTE 60 Pro"}, {"role": "assistant", "text": "Shown: ..."},
+                     {"role": "user", "text": text}],
+        "request": "Infinix NOTE 60 Pro", "shown": shown}).json()
+
+
+def test_shop_link_finds_a_store_page_only():
+    assert agent.shop_link(f"it is here {ETISALAT}.") == ETISALAT
+    assert agent.shop_link("شوف ده https://www.jumia.com.eg/infinix-note-60-pro-123.html؟") == \
+        "https://www.jumia.com.eg/infinix-note-60-pro-123.html"
+    assert agent.shop_link("https://catchna.com/p/infinix-note-60-pro") == ""  # our own page
+    assert agent.shop_link("https://www.jumia.com.eg/") == ""  # a home page names no product
+    assert agent.shop_link("موبايل انفنكس نوت 60 برو") == ""
+
+
+def test_unreadable_link_names_no_price_and_no_warranty(monkeypatch):
+    async def unreadable(url, options=""):
+        assert url == ETISALAT
+        return None, "no_price"
+
+    async def no_planner(*a, **kw):
+        raise AssertionError("a link is checked on its page, not answered by the planner")
+    monkeypatch.setattr(agent, "check_link", unreadable)
+    monkeypatch.setattr(agent, "plan_turn", no_planner)
+    d = _chat(f"mobile is available on below link but was not listed by your search? {ETISALAT}")
+    assert d["action"] == "answer" and not d["results"]
+    assert "مش هقولك سعر أو ضمان" in d["answer"]
+    assert "24,430 ج.م في Jumia" in d["answer"]  # the cheapest checked offer they already had
+
+
+def test_readable_link_shows_its_checked_offer(monkeypatch):
+    async def readable(url, options=""):
+        return Product("etisalat.com.eg", "Infinix Note 60 Pro 12/256GB", 23999, url, verified=True), ""
+    monkeypatch.setattr(agent, "check_link", readable)
+    d = _chat(ETISALAT)
+    assert d["action"] == "search" and len(d["results"]) == 1 and d["results"][0]["price"] == 23999
+    assert d["results"][0]["verified"] is True
+    assert "أرخص من أرخص عرض" in d["understood"] and d["request"] == "Infinix NOTE 60 Pro"
+
+
+def test_check_link_reads_the_page_price(monkeypatch):
+    async def page(client, sem, url, timeout=0, even_slow=False, patient=False):
+        return [], "<html><h1>Infinix Note 60 Pro</h1><b>23,999 EGP</b><button>Add to cart</button></html>"
+
+    async def read(url, html, title, spread=0, wanted="", reuse=False):
+        return Product("etisalat.com.eg", title, 23999.0, url)
+    monkeypatch.setattr(agent, "_open_page", page)
+    monkeypatch.setattr(agent, "_read_main_price", read)
+    offer, why = asyncio.run(agent.check_link(ETISALAT))
+    assert why == "" and offer.price == 23999 and offer.verified and offer.checked_at and offer.url == ETISALAT
+
+
+def test_check_link_never_guesses_a_price(monkeypatch):
+    async def page(client, sem, url, timeout=0, even_slow=False, patient=False):
+        return [], "<html><div id=app></div></html>"  # a page that loads its price in the browser
+
+    async def read(url, html, title, spread=0, wanted="", reuse=False):
+        return None
+    monkeypatch.setattr(agent, "_open_page", page)
+    monkeypatch.setattr(agent, "_read_main_price", read)
+    assert asyncio.run(agent.check_link(ETISALAT)) == (None, "no_price")
+
+    async def refused(*a, **kw):
+        raise agent.RobotCheck()
+    monkeypatch.setattr(agent, "_open_page", refused)
+    assert asyncio.run(agent.check_link(ETISALAT)) == (None, "refused")
+
+
+def test_planner_is_told_not_to_vouch_for_what_it_did_not_see():
+    assert "Never state as a fact anything about a store, page, link or product" in agent.UNDERSTAND_PROMPT
+
+
+def test_message_written_while_searching_is_counted_as_the_shoppers():
+    turn = main.ChatTurn(messages=[{"role": "user", "text": "روج سيبال"}, {"role": "user", "text": "اللون الأحمر"},
+                                   {"role": "assistant", "text": "هبحث عن روج سيبال... Shown: 1) Cybele"}])
+    assert main._newest(turn) == "اللون الأحمر"
+
+
+def test_bad_reply_says_why_when_the_provider_does():
+    import httpx
+    cut = httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "{\"a\": "}]},
+                                                    "finishReason": "MAX_TOKENS"}]})
+    assert llm._why_bad("gemini", cut) == " (max_tokens)"
+    ok = httpx.Response(200, json={"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]})
+    assert llm._why_bad("groq", ok) == ""

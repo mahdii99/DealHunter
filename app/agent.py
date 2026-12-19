@@ -121,6 +121,9 @@ Choose ONE action for the newest message:
   that only tells more about the shopper or their need ("بشرتي جافة", "عندنا عيلة كبيرة", "للجيم") is NOT a
   question: it's a "search" with that detail added to the request. If a price looks too low for that product, say it
   may be a mistake, a different variant or a used/refurbished listing and how to check; if a store is unverified, say so.
+  Never state as a fact anything about a store, page, link or product that the shown results don't show: whether
+  its price is good, its warranty, its stock, its delivery. Say plainly you can't confirm it and that its own page
+  says it; what is usual ("official dealers usually give a 2-year warranty") only as usual, never as that store's.
 
 Understand the need before you offer anything: bring what this shopper really needs, not just the cheapest thing
 that shares a word with the request. Read the WHOLE message for who it's for, the occasion and the use:
@@ -6085,6 +6088,74 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
         if p.verified:
             p.checked_at = now
     return [p for p in picks if p.verified], unchecked, gone
+
+
+# A product link the shopper pasted into the chat ("it's on this page but your search didn't list it", live
+# 2026-12-19: an Etisalat link for the Infinix NOTE 60 Pro, answered from the model's memory, "their price there is
+# great", with the page never opened)
+_LINK = re.compile(r"https?://[^\s<>\"'«»]+", re.I)
+_LINK_TAIL = ".,،؛;:!?؟)]}'\""
+
+
+def _own_site(url: str) -> bool:
+    host = trust.domain(url)
+    own = trust.domain(os.getenv("SITE_URL", "") or "")
+    return bool(host) and (host == own or host.endswith((".onrender.com", "catchna.com")))
+
+
+def shop_link(text: str) -> str:
+    """The first link in the shopper's message to a store page in their market (not our own site, a search engine,
+    an article...), else ""."""
+    for m in _LINK.finditer(text or ""):
+        url = m.group(0).rstrip(_LINK_TAIL)
+        if not _own_site(url) and trust.is_shop_candidate(url) and urlparse(url).path.strip("/"):
+            return url
+    return ""
+
+
+LINK_PAGE_TIMEOUT = 20.0  # the shopper waits for this one page only
+
+
+async def check_link(url: str, options: str = "") -> tuple[Product | None, str]:
+    """Opens the page the shopper sent and reads its own product's price the way a search checks an offer: from the
+    page's product data, the store's learned reader or buy box, or an LLM read of the page just opened. Returns (the
+    offer, verified, with that price) or (None, why: "refused" / "open" / "sold_out" / "option" / "no_price")."""
+    try:
+        async with httpx.AsyncClient() as client:
+            products, html = await _open_page(client, asyncio.Semaphore(1), url, timeout=LINK_PAGE_TIMEOUT,
+                                              even_slow=True)
+    except (RobotsDisallowed, RobotCheck):
+        return None, "refused"
+    except Exception as e:  # (timeout, 4xx/5xx, a bad address)
+        log.info("agent: the shopper's link didn't open: %s", type(e).__name__)
+        return None, "open"
+    pid = _page_id(url)
+    same = [q for q in products if pid and _page_id(q.url) == pid] or (products if len(products) == 1 else [])
+    title = (same[0].title if same else "") or extract_mod.page_title(html) or url
+    if same and (seed := min(same, key=_paid)).price > 0:
+        if seed.in_stock is False:
+            return None, "sold_out"
+        seed = _replace(seed, url=url, store=trust.store_name(url), trusted=trust.is_known(url))
+        shown, _, gone = await checked_only([seed], options, patient=True)
+        if shown and shown[0].verified:
+            return shown[0], ""
+        if gone:
+            return None, "option" if options else "sold_out"
+    try:
+        got = await _read_main_price(url, html, title, wanted=options)
+    except Exception as e:  # (every model busy)
+        log.info("agent: reading the shopper's link failed: %s", type(e).__name__)
+        got = None
+    if got is not None and got.in_stock is False:
+        return None, "sold_out"
+    if got is not None and options and got.option_ok is False:
+        return None, "option"
+    if got is None or not got.price:
+        return None, "no_price"
+    got = _replace(got, title=got.title if got.title and got.title != url else title, url=url, verified=True,
+                   in_stock=True if got.in_stock is None else got.in_stock, checked_at=time.time(),
+                   image=got.image or (same[0].image if same else None) or extract_mod.page_image(html, url))
+    return got, ""
 
 
 _CHECK_WORDS = re.compile(r"تأكد|اتأكد|متأكد|تاكد|اتاكد|متاكد|check|confirm", re.I)
