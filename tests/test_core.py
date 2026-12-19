@@ -1651,6 +1651,8 @@ def test_search_box_ideas_from_the_old_recipe_are_not_shown_and_failures_wait(mo
     from app import trending
     monkeypatch.setattr(trending, "_memory", {"EG": {"ar": ["فيب نكهات مبيعًا في مصر", "a1", "a2"], "at": 9e12}})
     monkeypatch.setattr(trending, "_tried", {})
+    monkeypatch.setattr(trending, "_running", {})  # no task left over from another test's event loop
+    monkeypatch.setattr(trending.db, "recent_requests", lambda mk: [])  # no database wait on a busy CI machine
     calls = []
 
     async def failing(prompt, **kw):
@@ -1660,8 +1662,8 @@ def test_search_box_ideas_from_the_old_recipe_are_not_shown_and_failures_wait(mo
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "ask_json", failing)
     monkeypatch.setattr(trending.websearch, "available", lambda: False)
-    assert asyncio.run(trending.suggestions(wait=2)) == {}  # the page keeps its built-in examples
-    assert asyncio.run(trending.suggestions(wait=2)) == {} and len(calls) == 1  # not asked again on every visit
+    assert asyncio.run(trending.suggestions(wait=30)) == {}  # the page keeps its built-in examples
+    assert asyncio.run(trending.suggestions(wait=30)) == {} and len(calls) == 1  # not asked again on every visit
 
 
 def test_search_box_ideas_drop_english_when_it_does_not_line_up():
