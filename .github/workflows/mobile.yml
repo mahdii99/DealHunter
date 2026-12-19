@@ -30,6 +30,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+          # Gradle's downloads kept between runs: Maven Central answered 429 (too many requests) on a main build
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android/*.gradle*
+            mobile/android/gradle/wrapper/gradle-wrapper.properties
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -62,8 +67,21 @@ jobs:
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
             "$PWD/android/upload.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > android/key.properties
       # the test APK knows its commit, so it can say when a newer one is on the app-latest release
-      - run: flutter build apk --release --dart-define=API_BASE=$API_BASE --dart-define=BUILD_SHA=$GITHUB_SHA --dart-define=UPDATES=github
-      - run: flutter build appbundle --release --dart-define=API_BASE=$API_BASE
+      # a 429 / network error from Maven Central passes in a minute or two: try again after a pause
+      - name: Build APK
+        run: |
+          for i in 1 2 3; do
+            flutter build apk --release --dart-define=API_BASE=$API_BASE --dart-define=BUILD_SHA=$GITHUB_SHA --dart-define=UPDATES=github && exit 0
+            echo "build failed (try $i), waiting before trying again"; sleep $((60 * i))
+          done
+          exit 1
+      - name: Build app bundle
+        run: |
+          for i in 1 2 3; do
+            flutter build appbundle --release --dart-define=API_BASE=$API_BASE && exit 0
+            echo "build failed (try $i), waiting before trying again"; sleep $((60 * i))
+          done
+          exit 1
       - run: |
           mkdir -p out
           cp build/app/outputs/flutter-apk/app-release.apk out/Catchna.apk

@@ -915,7 +915,11 @@ async def make_looks(limit: int = 60_000, minutes: float = LOOKS_MINUTES, client
             await asyncio.to_thread(db.brand_looks_save, rows)
             done += sum(1 for v in vecs if v is not None)
             failed += sum(1 for v in vecs if v is None)
-        cleaned = await asyncio.to_thread(db.brand_looks_clean)
+        try:
+            cleaned = await asyncio.to_thread(db.brand_looks_clean)
+        except Exception as e:  # the fingerprints are saved already; stale ones are only skipped (joined on products)
+            log.warning("brand looks clean failed: %s", e)
+            cleaned = -1
     finally:
         if own:
             await client.aclose()

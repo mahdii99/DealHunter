@@ -85,6 +85,20 @@ def test_fingerprints_are_made_once_per_picture_and_packed_small():
     assert _fingerprint_all()["todo"] == 0
 
 
+def test_fingerprints_of_gone_products_removed_and_a_failed_cleanup_keeps_the_run(monkeypatch):
+    _products()
+    _fingerprint_all()
+    url = db.brand_looks_current(brands.shown_since())[0][0]
+    db._db.run("DELETE FROM brand_products WHERE url = ?", (url,))
+    assert db.brand_looks_clean() == 1
+    assert url not in {r[0] for r in db.brand_looks_current(0)}
+
+    def slow():
+        raise RuntimeError("canceling statement due to statement timeout")
+    monkeypatch.setattr(db, "brand_looks_clean", slow)
+    assert _fingerprint_all()["removed"] == -1  # the fingerprints made are kept, the job doesn't fail
+
+
 def test_closest_products_first_with_kind_and_gender_nudges(monkeypatch):
     _products()
     _fingerprint_all()

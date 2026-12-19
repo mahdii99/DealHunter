@@ -54,7 +54,7 @@ jobs:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
         run: python -m scripts.brands run
       - name: Keep the picture model
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: data/look_model.onnx
           key: look-model-mobileclip-s0-757d59c
