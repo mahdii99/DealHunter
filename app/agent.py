@@ -1302,7 +1302,8 @@ class Shown:
         have = {_vid(p) for p in picks}
         out = []
         for vid, r in self.offers.items():
-            if vid in have or vid in self.gone or vid in self.refused or self.unfit(r.get("title") or ""):
+            if vid in have or vid in self.gone or vid in self.refused or self.unfit(r.get("title") or "") \
+                    or r.get("alternative") and r.get("variant") in SUBTYPE_LABELS:  # (_label_other_models drops those)
                 continue
             p = Product(**{f.name: r[f.name] for f in fields(Product) if f.name in r})
             if (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp):
@@ -3827,11 +3828,10 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
                           else OTHER_SIZE_ANY_NOTE.format(want=want)))
     _label_doubtful(picks, request)
     # an alternative is the same kind of product in another model or size, never a narrower kind as well (live
-    # 2026-12-19: kids' and half-automatic washers as the alternatives for "غسالة أوتوماتيك 8 كيلو"): those go, unless
-    # already on the shopper's screen or nothing else would be left
-    seen = SHOWN.get()
-    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS
-           and not (seen is not None and seen.was_shown(p))]
+    # 2026-12-19: kids' and half-automatic washers as the alternatives for "غسالة أوتوماتيك 8 كيلو"): those go, even
+    # from the screen (a wrong kind is worse than a card going away: live, two shown in the first turn stayed in the
+    # follow-up), unless nothing else would be left
+    off = [p for p in picks if p.alternative and p.variant in SUBTYPE_LABELS]
     if off and len(off) < len(picks):
         log.info("agent: %d alternatives of a narrower kind dropped", len(off))
         picks[:] = [p for p in picks if not any(p is q for q in off)]

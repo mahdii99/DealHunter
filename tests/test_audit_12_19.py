@@ -31,3 +31,11 @@ def test_old_device_model_marked_maybe_used():
     agent._judge_flags(new, {})
     assert new.condition is None
     assert [q.title for q in agent._ordered([p, new])] == [new.title, p.title]
+
+
+def test_narrower_alternative_not_added_back_from_the_screen():
+    seen = agent.Shown()
+    half = _p("غسالة هاف ميديا 12 كيلو", 7450)
+    half.alternative, half.variant = True, "نص أوتوماتيك"
+    seen.note({"results": [half.to_dict()]})
+    assert seen.keep([]) == []
