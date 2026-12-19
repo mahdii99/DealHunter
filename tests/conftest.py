@@ -41,6 +41,9 @@ def _no_real_dns(monkeypatch):
     async def public(host):
         return [(0, 0, 0, "", ("93.184.216.34", 443))]
     monkeypatch.setattr(main, "_resolve", public)
+    from app import netguard
+    monkeypatch.setattr(netguard, "resolve", public)
+    netguard._CHECKED.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import catalog, db, fetchers, market, query
+from . import catalog, db, fetchers, market, netguard, query
 from .utils import join_url
 
 log = logging.getLogger("uvicorn.error")
@@ -830,7 +830,7 @@ async def run(domains: list[str] | None = None, client: httpx.AsyncClient | None
         rows = [b for b in rows if b["domain"] in domains]
     report: dict[str, str] = {}
     own = client is None
-    client = client or httpx.AsyncClient()
+    client = client or netguard.guarded_client()
     sem = asyncio.Semaphore(3)
 
     async def one(b: dict):
@@ -891,7 +891,7 @@ async def make_looks(limit: int = 60_000, minutes: float = LOOKS_MINUTES, client
     since, stop = shown_since(), time.time() + minutes * 60
     todo = await asyncio.to_thread(db.brand_looks_missing, since, limit)
     own = client is None
-    client = client or httpx.AsyncClient(timeout=20, follow_redirects=True, headers=catalog.BOT_HEADERS)
+    client = client or netguard.guarded_client(timeout=20, follow_redirects=True, headers=catalog.BOT_HEADERS)
     sem = asyncio.Semaphore(12)
     done = failed = 0
 
@@ -961,7 +961,7 @@ async def discover(client: httpx.AsyncClient | None = None, queries: list[str] |
     clothes, readable). Returns the new ones."""
     from . import websearch  # (not needed by the reading)
     own = client is None
-    client = client or httpx.AsyncClient()
+    client = client or netguard.guarded_client()
     known = {b["domain"] for b in await asyncio.to_thread(db.brand_list)}
     new: list[str] = []
     try:

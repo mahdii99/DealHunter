@@ -42,7 +42,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, answer_lang, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, answer_lang, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -1702,8 +1702,10 @@ async def _job_heartbeat(request: Request, call_next):
 # counts each page a person opens (every page of the site, not only the chat page), for /admin: keeps the visitor
 # number (VISITOR_COOKIE: one random number, nothing about the person), the site they came from, the page, phone or
 # computer and the browser's time zone. ?notrack=1 marks a browser as ours (checkers): it's never counted again.
+# The cookie lasts 180 days from the last visit (renewed on each page), the same as the visit log's own 180 days
+# (outside review 2026-12-19: it was ~400 days); /privacy says both.
 TRACK_JS = """<script>(function(){try{var d=document,q=new URLSearchParams(location.search),
-y=';path=/;max-age=34560000;samesite=lax'+(location.protocol==='https:'?';secure':'');
+y=';path=/;max-age=15552000;samesite=lax'+(location.protocol==='https:'?';secure':'');
 if(q.get('notrack')==='1')d.cookie='dh_nt=1'+y;if(q.get('notrack')==='0')d.cookie='dh_nt=;path=/;max-age=0';
 var m=d.cookie.match(/(?:^|; )dh_v=([0-9a-f]{16,32})/),v=m&&m[1];
 if(!v){var b=new Uint8Array(8);crypto.getRandomValues(b);v='';for(var i=0;i<8;i++)v+=(b[i]+256).toString(16).slice(1);}
@@ -2840,7 +2842,7 @@ async def _check_watches(limit: int, every: bool) -> dict:
     # every=1 (a run started by hand): all followed pages now, not only those not checked for a while
     urls = await asyncio.to_thread(accounts.urls_to_check, 0 if every else CHECK_HOURS * 3600 * 0.8, limit)
     sem = asyncio.Semaphore(4)
-    async with httpx.AsyncClient() as client:
+    async with netguard.guarded_client() as client:
         async def read(url: str, html: str, title: str, wanted: str, last: set[float]):
             """The LLM reads the page's own product (and the option its followers want): (product, problem)."""
             try:
