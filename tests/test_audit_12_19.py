@@ -99,6 +99,12 @@ def test_kind_carries_over_from_the_same_product_in_another_store():
     assert kind_from_twin("Fresh Washing Machine STAR 7 KG", pool, want) == "نص أوتوماتيك"
     for t in pool[1:2] + pool[4:5] + pool[6:]:  # same brand or size alone isn't the same product
         assert kind_from_twin(t, pool, want) is None, t
+    # the brand is most of the search's offers (live: Fresh): its line name still tells the product
+    fresh = pool + [f"Fresh Top Load Automatic Washing Machine 7 kg Silver - F{n}" for n in range(30)]
+    assert kind_from_twin("Fresh Washing Machine STAR 7 KG", fresh, want) == "نص أوتوماتيك"
+    # one colour and the brand aren't one product, nor are two model codes
+    black = ["Tornado Half Automatic Washing Machine 7 kg Black TWH-07", "Tornado Full Automatic 7 kg Black TWF-700"]
+    assert kind_from_twin(black[1], black + pool, want) is None
 
 
 def test_twin_kind_drops_the_offer_for_an_automatic_request():
