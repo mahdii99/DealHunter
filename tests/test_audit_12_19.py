@@ -44,3 +44,11 @@ def test_narrower_alternative_not_added_back_from_the_screen():
 def test_narrower_alternatives_go_even_when_nothing_else_is_left():
     picks = [_p("غسالة اطفال فريش 4 كيلو بحلة عصر", 2310), _p("غسالة هاف فريش 7 كيلو ستار", 5580)]
     assert agent._label_other_models(picks, "غسالة أوتوماتيك 8 كيلو") == []
+
+
+def test_empty_answer_keeps_no_card_lines():
+    text = ("مالقيناش عرض مناسب لطلبك في ميزانيتك (لحد 8,998 ج.م) واتأكدنا من سعره وتوفره من صفحة المتجر دلوقتي. "
+            "مفيش تطابق مؤكد للي طلبته بالظبط. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، أرخصها 2,310 في "
+            "El Boghdady. ضفتلك 6 من صفحات الأسعار بتاعتنا في ميزانيتك.")
+    out = agent._without_card_lines(text)
+    assert out.startswith("مالقيناش عرض مناسب") and "بدائل" not in out and "ضفتلك" not in out
