@@ -98,3 +98,18 @@ def test_bad_reply_says_why_when_the_provider_does():
     assert llm._why_bad("gemini", cut) == " (max_tokens)"
     ok = httpx.Response(200, json={"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}]})
     assert llm._why_bad("groq", ok) == ""
+
+
+def test_preview_never_shows_other_models_of_a_named_model(monkeypatch):
+    """Live 2026-12-20: "Infinix NOTE 60 Pro" first showed only Smart 20 / Hot 70 / Hot 60i from one shop."""
+    sent = []
+    monkeypatch.setattr(agent, "_partial", lambda data, grow=True: sent.append(data) or True)
+    others = [Product("Kimo Store", "Infinix Hot 70 Dual SIM (128GB / 4GB Ram / 6.7 Inch / 4G LTE)", 10200,
+                      "https://kimostore.net/products/hot-70"),
+              Product("Kimo Store", "Infinix Smart 20 Dual SIM (64GB / 4GB Ram)", 7949, "https://kimostore.net/products/smart-20")]
+    plan = {"request": "Infinix NOTE 60 Pro"}
+    assert agent._preview(others, plan, "Infinix NOTE 60 Pro", "", "x") is False and not sent
+    right = Product("Jumia", "Infinix Note 60 Pro Dual SIM, 256GB, 12GB, 5G - Torino Black", 23999,
+                    "https://www.jumia.com.eg/infinix-note-60-pro-1.html")
+    assert agent._preview(others + [right], plan, "Infinix NOTE 60 Pro", "", "x")
+    assert [r["title"] for r in sent[-1]["results"]] == [right.title]

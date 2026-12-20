@@ -1273,7 +1273,11 @@ def _preview(offers: list[Product], plan: dict, raw: str, options: str, note: st
     # each offer streams in as its page confirms it, before the answer's own budget check: the budget holds here
     # too (live 2026-12-19: cheap offers far under "من الف لالفين" flashed on screen before the answer)
     offers = _keep_budget(list(offers), _amount(plan.get("min_price")), _amount(plan.get("max_price")))[0]
-    firsts = _shown_varied(_ordered(_label_other_models(offers, raw), options), plan)
+    # another model than the one named ("Infinix Hot 70" for "Infinix NOTE 60 Pro") waits for the answer: only it
+    # knows whether the model itself was found (live 2026-12-20: a shopper's first screen was four cheaper Infinix
+    # models from one shop, the Note 60 Pro offers still being checked, and they wrote "you are getting results for
+    # different models")
+    firsts = _shown_varied(_ordered([p for p in _label_other_models(offers, raw) if not p.other_model], options), plan)
     if not firsts:
         return False
     return _partial({"results": [p.to_dict() for p in firsts], "count": len(firsts),
