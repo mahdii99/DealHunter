@@ -324,7 +324,7 @@ class Api {
     var store = Uri.tryParse(url)?.host.toLowerCase() ?? '';
     if (store.startsWith('www.')) store = store.substring(4);
     try {
-      await post('/api/event', {'kind': 'click', 'url': url, 'store': store, 'request': q, if (rank != null) 'rank': rank});
+      await post('/api/event', {'kind': 'click', 'url': url, 'store': store, 'request': q, 'rank': ?rank});
     } catch (_) {}
   }
   Future<Map<String, dynamic>> me() => get('/api/me');
