@@ -66,7 +66,7 @@ def collect(days: float) -> dict:
     run = db._db.run
     hidden = {c for (c,) in run("SELECT client FROM hidden_visitors")}
     events = run("SELECT at, kind, client, member, detail, request, store, title, action, results, cached FROM events "
-                 "WHERE at > ? AND kind IN ('turn', 'chat_error', 'problem', 'llm', 'click') ORDER BY at", (since,))
+                 "WHERE at > ? AND kind IN ('visit', 'turn', 'chat_error', 'problem', 'llm', 'click') ORDER BY at", (since,))
     visitors: dict[str, list] = {}
     errors, problems = [], []
     for at, kind, client, member, detail, request, store, title, action, results, cached in events:
@@ -85,9 +85,12 @@ def collect(days: float) -> dict:
             if action != "turn":
                 continue
             row.update(type="llm", calls=results, request=request)
+        elif kind == "visit":  # where the visitor came from (a site's host name, "self" = another page of ours)
+            row.update(type="visit", came_from=detail, page=request, device=action)
         elif kind == "click":
             row.update(type="click", store=store, product=title, request=request, place=results)
         visitors.setdefault(client, []).append(_scrub(row))
+    real = set(db.real_clients(since, time.time()))  # browsers that ran the page (not our checks), owner hidden
     chats = []
     for user, cid, title, data, updated in run("SELECT user_id, id, title, data, updated_at FROM chats "
                                                  "WHERE updated_at > ? ORDER BY updated_at", (since,)):
@@ -103,8 +106,8 @@ def collect(days: float) -> dict:
     feedback = [_scrub(dict(zip(("at", "kind", "message", "lang", "client"), (_when(r[0]),) + r[1:-1] + (visitor(r[-1]),))))
                 for r in run("SELECT at, kind, message, lang, client FROM feedback WHERE at > ? ORDER BY at", (since,))]
     return {"since": _when(since), "days": days,
-            "visitors": [{"client": visitor(c), "hidden": c in hidden, "rows": rows} for c, rows in visitors.items()
-                         if any(r["type"] in ("turn", "error") for r in rows)],
+            "visitors": [{"client": visitor(c), "hidden": c in hidden, "real": c in real, "rows": rows}
+                         for c, rows in visitors.items() if any(r["type"] in ("turn", "error", "visit") for r in rows)],
             "errors": errors, "problems": problems, "chats": chats, "reports": reports, "feedback": feedback}
 
 
