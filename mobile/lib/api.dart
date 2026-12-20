@@ -67,9 +67,43 @@ String newId() {
 
 /// Links and pictures go through our own server, like on the site: /go counts the click and adds the affiliate
 /// code, /img serves a copy of the store's picture.
+/// Stores whose program forbids a redirect of ours (Amazon Associates) are linked straight with our code and the
+/// click is counted with /api/event instead, like the site's directUrl() (app/affiliate.py direct_link).
 String goUrl(String url, {int? rank, String q = ''}) {
+  final direct = directUrl(url);
+  if (direct != null) {
+    Api.instance.countClick(url, rank: rank, q: q.isEmpty ? 'app' : q); // (not awaited: never slows the tap)
+    return direct;
+  }
   final params = {'u': url, 'src': 'app', if (rank != null) 'rank': '$rank', if (q.isNotEmpty) 'q': q};
   return Uri.parse('$apiBase/go').replace(queryParameters: params).toString();
+}
+
+/// The affiliate rules from /api/config ("affiliate" and "affiliate_direct"), set once the app starts.
+Map<String, dynamic> affiliateRules = {};
+List<String> affiliateDirect = [];
+
+void setAffiliate(Map<String, dynamic> cfg) {
+  final rules = cfg['affiliate'];
+  final direct = cfg['affiliate_direct'];
+  affiliateRules = rules is Map<String, dynamic> ? rules : {};
+  affiliateDirect = direct is List ? direct.map((d) => d.toString()).toList() : [];
+}
+
+/// The store link with our code when its store must be opened straight (no /go), else null.
+String? directUrl(String url) {
+  final u = Uri.tryParse(url);
+  if (u == null || !(u.scheme == 'https' || u.scheme == 'http') || u.host.isEmpty) return null;
+  var host = u.host.toLowerCase();
+  if (host.startsWith('www.')) host = host.substring(4);
+  final match = affiliateRules.keys.where((d) => host == d || host.endsWith('.$d')).toList();
+  if (match.isEmpty) return null;
+  final d = match.reduce((a, b) => b.length > a.length ? b : a); // the most specific domain wins, as on the server
+  final rule = affiliateRules[d];
+  if (!affiliateDirect.contains(d) || rule is! Map || rule['params'] is! Map) return null;
+  final params = Map<String, String>.from(u.queryParameters);
+  (rule['params'] as Map).forEach((k, v) => params[k.toString()] = v.toString());
+  return u.replace(queryParameters: params).toString();
 }
 
 String imgUrl(String url) => Uri.parse('$apiBase/img').replace(queryParameters: {'u': url}).toString();
@@ -284,6 +318,15 @@ class Api {
 
   // --- accounts (Google sign-in makes the same session cookie as on the site) ---
   Future<Map<String, dynamic>> config() => get('/api/config');
+
+  /// A store link opened straight (directUrl), counted for /admin as /go would have counted it.
+  Future<void> countClick(String url, {int? rank, String q = ''}) async {
+    var store = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (store.startsWith('www.')) store = store.substring(4);
+    try {
+      await post('/api/event', {'kind': 'click', 'url': url, 'store': store, 'request': q, 'rank': ?rank});
+    } catch (_) {}
+  }
   Future<Map<String, dynamic>> me() => get('/api/me');
   /// Google's account sheet on Android: its ID token makes the same session as the site's Google button.
   Future<Map<String, dynamic>> googleSignIn(String idToken) async =>

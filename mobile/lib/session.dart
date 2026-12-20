@@ -27,6 +27,7 @@ class Session extends ChangeNotifier {
     try {
       final cfg = await Api.instance.config();
       _webClientId = cfg['google_client_id'] as String?;
+      setAffiliate(cfg);
       signInOn = (_webClientId ?? '').isNotEmpty;
     } catch (_) {}
     await refresh();

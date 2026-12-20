@@ -75,6 +75,7 @@ class _AccountScreenState extends State<AccountScreen> {
           TextButton(onPressed: _s.cancelSignIn, child: const Text('إلغاء')),
         ],
         const SizedBox(height: 16),
+        TextButton(onPressed: () => openLink(context, '$apiBase/guides'), child: const Text('أدلة الشراء')),
         TextButton(onPressed: () => openLink(context, '$apiBase/privacy'), child: const Text('سياسة الخصوصية')),
       ]),
     );
@@ -93,12 +94,14 @@ class _AccountScreenState extends State<AccountScreen> {
               onSelected: (v) async {
                 if (v == 'out') await _s.signOut();
                 if (v == 'privacy' && mounted) openLink(context, '$apiBase/privacy');
+                if (v == 'guides' && mounted) openLink(context, '$apiBase/guides');
                 if (v == 'delete') await _deleteAccount();
                 if (v == 'theme' && mounted) await pickTheme(context);
               },
               itemBuilder: (_) => const [
                 PopupMenuItem(value: 'theme', child: Text('المظهر: فاتح أو غامق')),
                 PopupMenuItem(value: 'out', child: Text('تسجيل الخروج')),
+                PopupMenuItem(value: 'guides', child: Text('أدلة الشراء')),
                 PopupMenuItem(value: 'privacy', child: Text('سياسة الخصوصية')),
                 PopupMenuItem(value: 'delete', child: Text('امسح حسابي')),
               ],
