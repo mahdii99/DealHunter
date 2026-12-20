@@ -291,3 +291,19 @@ def test_unsaid_amount_leaves_no_dangling_words_in_the_understood_line():
                        ("تمام، هدوّر على حامل معدني قوي يقدر يتحمل وزن أكبر من 20 كجم، مع زاوية تعديل.",
                         "تمام، هدوّر على حامل معدني قوي، مع زاوية تعديل.")]:
         assert agent._without_amounts(line, {20.0}) == want, line
+
+
+def test_unsaid_amounts_in_searches_only_and_whole_sentences():
+    # live 2026-12-20 after #365: "20 كيلو" only in the web query, and "(15.6 إلى 17 بوصة)" left "(15.6 إلى )"
+    said = "عايز حامل للاب بس اللاب بتاعي حجمه كبير وتقيل فا الحامل المعدن الصغير ده مش بيشيله عايز حامل معدن قوي"
+    plan = {"requirements": ["heavy-duty metal laptop stand"], "request": "حامل لاب توب معدني قوي",
+            "web_queries": ["سعر حامل لاب توب معدني قوي يتحمل 20 كيلو مصر"],
+            "understood": "فهمت، اللاب بتاعك كبير وتقيل، فالحاجات الخفيفة مش بتتحمله. هدوّرلك على حاملات معدن "
+                          "بتتحمل 20 كيلو، ومتصممة للأجهزة الكبيرة (15.6 إلى 17 بوصة). لو عارف مقاس اللاب بالظبط "
+                          "(15.6 ولا 17) قولي وأنا أضيق البحث."}
+    agent._soften_guesses(plan, said)
+    assert plan["web_queries"] == ["سعر حامل لاب توب معدني قوي مصر"]
+    u = plan["understood"]
+    assert "20" not in u and "17 بوصة" not in u and "إلى )" not in u and "بتتحمل،" not in u, u
+    assert "(15.6 ولا 17) قولي" in u  # (a question with sizes to pick from is no claim)
+    assert "هدوّرلك على حاملات معدن، ومتصممة للأجهزة الكبيرة." in u and u.startswith("فهمت، اللاب بتاعك كبير وتقيل")
