@@ -29,14 +29,17 @@ _PHONE = re.compile(r"(?<!\d)(?:\+|00)?\d(?:[\s-]?\d){9,13}(?!\d)")  # 10+ digit
 _URL_OR_PRIVATE = re.compile(rf"(https?://\S+)|{_EMAIL.pattern}|{_PHONE.pattern}")
 
 
+_OUR_TIMES = {"at", "updated", "since"}
+
+
 def _scrub(v):
     """Strings with emails and phone-like numbers blanked, in nested data too."""
     if isinstance(v, str):  # (links kept whole: product ids in store addresses are long numbers too)
         return _URL_OR_PRIVATE.sub(lambda m: m.group(0) if m.group(1) else "[إيميل]" if "@" in m.group(0) else "[رقم]", v)
     if isinstance(v, list):
         return [_scrub(x) for x in v]
-    if isinstance(v, dict):
-        return {k: _scrub(x) for k, x in v.items()}
+    if isinstance(v, dict):  # (our own times "2026-12-19 10:20" are 12 digits: never blanked)
+        return {k: x if k in _OUR_TIMES else _scrub(x) for k, x in v.items()}
     return v
 
 
