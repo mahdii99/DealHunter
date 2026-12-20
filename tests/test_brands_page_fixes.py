@@ -110,7 +110,10 @@ def test_the_brand_name_is_under_the_picture_and_pictures_are_card_sized():
     assert 'id="totop"' in page and "width=480" in page
     assert brands.small_image("https://shop.com/cdn/shop/files/a.jpg?v=1&width=3000") == \
         "https://shop.com/cdn/shop/files/a.jpg?v=1&width=480"
-    assert brands.small_image("https://shop.com/wp-content/a.jpg") == "https://shop.com/wp-content/a.jpg"
+    small = brands.small_image("https://shop.com/wp-content/a b.jpg?x=1&y=2")
+    assert small == "https://wsrv.nl/?url=https%3A%2F%2Fshop.com%2Fwp-content%2Fa%20b.jpg%3Fx%3D1%26y%3D2&w=480&we"
+    assert brands.original_image(small) == "https://shop.com/wp-content/a b.jpg?x=1&y=2"
+    assert brands.original_image("https://shop.com/a.jpg") == "https://shop.com/a.jpg"
     assert brands.small_image("") == ""
 
 

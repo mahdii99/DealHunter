@@ -2323,6 +2323,7 @@ def _remember(u: str, got: tuple[bytes, str]) -> None:
 async def _thumb(u: str) -> tuple[bytes, str]:
     """The picture at `u` as a small thumbnail: from memory, else our saved copy (db.pictures, kept across restarts:
     Render's free server sleeps and forgets its memory), else from the store now. HTTPException when it can't be had."""
+    u = brands.original_image(u)  # (a resized copy that failed: ours is made from the shop's own picture)
     if u in _thumbs:
         _thumbs.move_to_end(u)
         return _thumbs[u]
@@ -2434,17 +2435,53 @@ async def go(request: Request, u: str = Query(..., max_length=2000), rank: int |
     page that names where it leads, so nobody can use our address to send people to a site of their choosing."""
     if not u.startswith(("https://", "http://")):
         raise HTTPException(422, "not a web address")
-    known = await _db(db.known_product, u) or await _db(noon_index.known, u) or await _db(db.brand_product_known, u)
+    known = _SHOWN_LINKS.get(u)
+    if not known:
+        async def look_up():
+            return (await _db(db.known_product, u) or await _db(noon_index.known, u)
+                    or await _db(db.brand_product_known, u))
+        try:  # the one database connection busy with a job: a tap on a store link never hangs on it
+            known = await asyncio.wait_for(look_up(), GO_DB_WAIT)
+        except asyncio.TimeoutError:
+            log.warning("go: database busy, %s not looked up", urlparse(u).hostname)
+            known = None
     if not known:
         from html import escape as e
         host = e(urlparse(u).hostname or "")
         return Response(GO_PAGE.replace("{HOST}", host).replace("{URL}", e(u)), media_type="text/html; charset=utf-8",
                         headers=NO_INDEX)
-    if not _too_many("event", client_id(request)):
-        await _track(request, "click", detail=u, store=known["store"] or urlparse(u).hostname or "",
-                     title=known["title"], price=known["price"], request=q or src, results=rank)
+    if not _too_many("event", client_id(request)):  # counted after the shopper is on their way
+        _later(_track(request, "click", detail=u, store=known["store"] or urlparse(u).hostname or "",
+                      title=known["title"], price=known["price"], request=q or src, results=rank))
     return RedirectResponse(affiliate.link(u), status_code=302,
                             headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow"})
+
+
+GO_DB_WAIT = 6  # seconds a store link waits for the database before it says it can't vouch for the address
+_SHOWN_LINKS: "OrderedDict[str, dict]" = OrderedDict()  # product links our pages listed lately: /go opens them at once
+SHOWN_LINKS_KEPT = 20000
+
+
+def _remember_links(rows, store_of=lambda r: r.get("store") or "") -> None:
+    """Product pages a page of ours just listed: a tap on one opens it without asking the database (a job holding
+    the one connection made brand links hang, mahdy 2026-12-20: "الموقع مفتحش")."""
+    for r in rows or ():
+        if r.get("url"):
+            _SHOWN_LINKS[r["url"]] = {"store": store_of(r), "title": r.get("title") or "", "price": r.get("price")}
+            _SHOWN_LINKS.move_to_end(r["url"])
+    while len(_SHOWN_LINKS) > SHOWN_LINKS_KEPT:
+        _SHOWN_LINKS.popitem(last=False)
+
+
+def _remember_deals(got: dict) -> None:
+    """Today's deals as links /go opens at once (once per list)."""
+    key = (got.get("checked_at"), len(got.get("deals") or []))
+    if _SHOWN_LINKS_DEALS.get("key") != key:
+        _SHOWN_LINKS_DEALS["key"] = key
+        _remember_links(got.get("deals"))
+
+
+_SHOWN_LINKS_DEALS: dict = {}
 
 
 GO_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><meta charset="utf-8"><meta name="google" content="notranslate">
@@ -3305,6 +3342,8 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
         return rows, facets[1], facets[2]
     rows, facets, listed = await _db(load, default=([], {"shops": {}, "kinds": {}, "sizes": {}}, [])) or \
         ([], {"shops": {}, "kinds": {}, "sizes": {}}, [])
+    names = {b["domain"]: b["name"] for b in listed}
+    _remember_links(rows, lambda r: names.get(r.get("domain")) or r.get("domain") or "")
     f = dict(q=q, kind=said.get("kind", kind), g=said.get("gender", g), season=said.get("season", season),
              size=said.get("size", size),
              max=max if top else "", brand=said.get("domain", brand), sort=sort,
@@ -3390,15 +3429,18 @@ def _brands_choices(facets: dict, listed: list[dict], lang: str = "ar") -> tuple
     return shops, insta, kinds, sizes, shop_opts
 
 
+FACE_WIDTH = 160  # pixels: a brand's round picture is ~64 wide
+
+
 def _brand_faces(rows: list[dict], shops: dict, facets: dict) -> list[dict]:
     """The brands as round avatars (like stories), most products first: each one's picture is its first product in
     this list, else any of its products; a brand with none shows its initial."""
-    pic: dict[str, str] = {d: brands.small_image(u) for d, u in (facets.get("faces") or {}).items() if u}
+    pic: dict[str, str] = {d: brands.small_image(u, FACE_WIDTH) for d, u in (facets.get("faces") or {}).items() if u}
     seen: set[str] = set()
     for r in rows:
         if r["domain"] not in seen and r.get("image"):
             seen.add(r["domain"])
-            pic[r["domain"]] = brands.small_image(r["image"])
+            pic[r["domain"]] = brands.small_image(r["image"], FACE_WIDTH)
     counts = facets.get("shops", {})
     return [{"v": d, "name": shops[d]["name"], "n": n, "image": pic.get(d, "")}
             for d, n in sorted(counts.items(), key=lambda x: -x[1]) if d in shops and n][:40]
@@ -3793,6 +3835,7 @@ async def deals_api():
     if got is None:
         raise HTTPException(503, DEALS_NOT_READY, headers={"Retry-After": "15"})
     _deals_later(got)
+    _remember_deals(got)
     # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
     # (deals.proven) and the section's Arabic name come with each deal. Same order and numbers as the page: the real
     # deals (💯) first, with the price we saw ourselves as "before" (never the store's crossed-out number)
@@ -3835,6 +3878,7 @@ async def deals_page(request: Request):
     key = (got.get("checked_at"), len(got.get("deals") or []), site)
     if _DEALS_PAGE.get("key") != key:  # the list changes twice a day: the page is made once per list, off the loop
         _DEALS_PAGE.update(key=key, html=await asyncio.to_thread(_deals_html, got, site))
+    _remember_deals(got)
     # an empty list is never kept by the browser or Render's edge: the next visit gets the list once it's there
     cache = "public, max-age=600" if got.get("deals") else "no-store"
     return Response(_DEALS_PAGE["html"], media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
@@ -4370,11 +4414,16 @@ var t;qi.addEventListener('input',function(){clearTimeout(t);t=setTimeout(render
 </script>"""
 
 
+DEALS_FIRST_PAGE = 40  # cards shown before the page's script runs: the same as its PAGE
 WA_ICON = ('<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 '
            '10 0 1 0 12 2Zm0 18.2a8.2 8.2 0 0 1-4.2-1.2l-.3-.2-3 .8.8-2.9-.2-.3A8.2 8.2 0 1 1 12 20.2Zm4.5-6.1c-.2-.1-1.5-.7-1.7-.8'
            '-.2-.1-.4-.1-.6.1l-.8 1c-.1.2-.3.2-.5.1a6.7 6.7 0 0 1-3.3-2.9c-.3-.4.3-.4.7-1.3.1-.2 0-.3 0-.4l-.8-1.8c-.2-.5-.4-.4'
            '-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2c0 1.3.9 2.5 1.1 2.7.1.2 1.8 2.8 4.4 3.9 1.6.7 2.3.8 3.1.6.5-.1 1.5-.6 '
            '1.7-1.2.2-.6.2-1.1.2-1.2-.1-.1-.3-.2-.5-.3Z"/></svg>')
+# the deals page draws the icon once and every card points at it
+WA_SYMBOL = ('<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="wai" viewBox="0 0 24 24">'
+             + WA_ICON.split('aria-hidden="true">', 1)[1].replace("</svg>", "</symbol></svg>"))
+WA_USE = '<svg viewBox="0 0 24 24" aria-hidden="true"><use href="#wai"/></svg>'
 
 
 # "تابع السعر" on a product page: the same follow as on a search result (POST /api/watches); a visitor signs in with
@@ -4487,7 +4536,7 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
         badge = f'<b class="pct">-{d["pct"]}%</b>' if sure else ""
         fresh = _dropped_today(d)
         # every card's price history opens on a tap (a sheet with the chart, /api/history): nothing on the card to decode
-        hist = (f'<button type="button" class="hbtn" data-u="{e(d["url"])}" data-p="{d["price"]:.0f}" '
+        hist = (f'<button type="button" class="hbtn" data-p="{d["price"]:.0f}" '
                 f'data-o="{d["was"]:.0f}" data-s="{e(d["store"])}" data-img="{e(d.get("image") or "")}">'
                 f'📈 {L("تاريخ السعر", "Price history")}</button>')
         # a friend gets a link to this deal on our page (they find the rest of today's deals there), not the store
@@ -4496,19 +4545,18 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
             was_said = (f'كان {_money(d["was"])} أو أكتر في نفس المتجر {days} يوم قبل ما ينزل (-{d["pct"]}%) ' if held else
                         f'أقل سعر ليه في 30 يوم ({_money(d["was"])}) (-{d["pct"]}%) ' if ours else
                         f'بدل {_money(d["was"])} (-{d["pct"]}%) ' if sure else "")
-            msg = (f'{d["title"][:90]}\nبـ {_money(d["price"])} {was_said}في {stores[dom]}\n'
-                   f'{site}/deals?q={quote(words)}')
+            msg = f'بـ {_money(d["price"])} {was_said}في {stores[dom]}'
         else:
             was_said = (f'was {money(d["was"])} or more at the same store {days} days before (-{d["pct"]}%) ' if held else
                         f'lowest in 30 days ({money(d["was"])}) (-{d["pct"]}%) ' if ours else
                         f'instead of {money(d["was"])} (-{d["pct"]}%) ' if sure else "")
-            msg = (f'{d["title"][:90]}\n{money(d["price"])} {was_said}at {stores[dom]}\n'
-                   f'{site}/en/deals?q={quote(words)}')
-        hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/?text={quote(msg)}" target="_blank" '
-                f'rel="noopener" aria-label="{L("ابعته لحد على واتساب", "Send it on WhatsApp")}" '
-                f'title="{L("ابعته على واتساب", "Send on WhatsApp")}">{WA_ICON}</a></div>')
+            msg = f'{money(d["price"])} {was_said}at {stores[dom]}'
+        # only the price line rides on the card, as plain text: the tap adds the title and the link to this deal on our
+        # page (WA_JS). 700 cards of inline icons and percent-encoded messages made the page 2 MB (mahdy 2026-12-20)
+        hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/" data-m="{e(msg)}" target="_blank" '
+                f'rel="noopener" aria-label="{L("ابعته لحد على واتساب", "Send it on WhatsApp")}">{WA_USE}</a></div>')
         cards.append(
-            f'<div class="deal" data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
+            f'<div class="deal"{{HIDE}} data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
             f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" '
             f'data-u="{e(d["url"])}" data-k="{"ok" if sure else "store"}"{" data-sure=1" if held else ""}'
@@ -4525,7 +4573,15 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
     when = got.get("checked_at")
-    body = (f'<div class="grid" id="grid">{"".join(cards)}</div>'
+    # the first page of the default tab is shown before the script runs; the rest wait hidden (a phone laid out all
+    # 700 cards, then the script hid most of them)
+    kd = "ok" if n_store and (len(cards) - n_store >= MIN_PROVEN_SHOWN or n_sure >= MIN_SURE_SHOWN) else "all"
+    shown_first = 0
+    for n, c in enumerate(cards):
+        fits = kd == "all" or 'data-k="ok"' in c
+        shown_first += fits
+        cards[n] = c.replace("{HIDE}", "" if fits and shown_first <= DEALS_FIRST_PAGE else " hidden", 1)
+    body = (f'{WA_SYMBOL if cards else ""}<div class="grid" id="grid">{"".join(cards)}</div>'
             '<button type="button" class="moredeals" id="moredeals" hidden></button>'
             + L('<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
                 'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>',
@@ -4714,6 +4770,7 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 .count{margin-inline-start:auto;font-size:13px;color:var(--muted)}
 .reset{border:0;background:none;color:var(--accent);font:inherit;font-weight:600;cursor:pointer;padding:0}
 .deal .dl{display:flex;flex-direction:column;gap:2px;color:inherit;text-decoration:none;flex:1}
+.grid>.deal{content-visibility:auto;contain-intrinsic-size:auto 360px}
 .why{align-self:flex-start;font-size:12px;color:var(--muted);background:var(--bg);border-radius:6px;padding:1px 6px;margin:2px 0}
 .why.real{color:var(--ok-text);background:var(--soft);font-weight:600}
 
@@ -4765,7 +4822,7 @@ countEl=document.getElementById('count'),resets=document.querySelectorAll('.rese
 var kdef=ui.dataset.kdef||'all',kr=ui.querySelector('.kinds');
 var st={q:'',cat:'',brand:'',store:'',sort:'',fresh:'',kind:kdef},nb=document.getElementById('newbtn');
 // the first PAGE cards, then more on a tap: a phone doesn't lay out every deal at once
-var PAGE=40,limit=PAGE,more=document.getElementById('moredeals');
+var PAGE=40,limit=PAGE,laid='',more=document.getElementById('moredeals');
 more.addEventListener('click',function(){limit+=PAGE;render(true);});
 // new since this visitor's last visit (this browser only), besides the deals whose price went down today
 try{var seen=JSON.parse(localStorage.getItem('dealsSeen')||'null');
@@ -4777,7 +4834,7 @@ if(fresh){nb.hidden=false;nb.querySelector('span').textContent='('+fresh.toLocal
 nb.addEventListener('click',function(){st.fresh=st.fresh?'':'1';render();});
 function fold(t){return (t||'').toLowerCase().replace(/[ً-ٰٟـ]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي')
 .replace(/[٠-٩]/g,function(d){return '٠١٢٣٤٥٦٧٨٩'.indexOf(d);}).replace(/[’`]/g,"'");}
-function words(){return fold(st.q).split(/[\\s،,]+/).filter(Boolean);}
+var wq=null,wl=[];function words(){if(wq!==st.q){wq=st.q;wl=fold(st.q).split(/[\\s،,]+/).filter(Boolean);}return wl;}
 function hasWord(c,w){var q=c.dataset.q;if(q.indexOf(w)>=0)return true;
 var bare=w.replace(/^(وال|بال|لل|ال|و)/,'');return bare.length>1&&bare!==w&&q.indexOf(bare)>=0;}
 function ok(c,skip){var d=c.dataset;
@@ -4797,7 +4854,9 @@ var shown=0;cards.forEach(function(c){var y=ok(c);c.hidden=!y;if(y)shown++;});
 var by={pct:function(a,b){return b.dataset.pct-a.dataset.pct;},
 low:function(a,b){return a.dataset.price-b.dataset.price;},high:function(a,b){return b.dataset.price-a.dataset.price;}}[st.sort]
 ||function(a,b){return a.dataset.i-b.dataset.i;};
-var k=0;cards.slice().sort(by).forEach(function(c){grid.appendChild(c);if(!c.hidden&&++k>limit)c.hidden=true;});
+var k=0,order=cards;if(st.sort!==laid){order=cards.slice().sort(by);var fr=document.createDocumentFragment();
+order.forEach(function(c){fr.appendChild(c);});grid.appendChild(fr);laid=st.sort;}else order=[].slice.call(grid.children);
+order.forEach(function(c){if(!c.hidden&&++k>limit)c.hidden=true;});
 more.hidden=shown<=limit;more.textContent='اعرض '+Math.min(PAGE,shown-limit).toLocaleString('ar-EG')+' كمان (باقي '+(shown-limit).toLocaleString('ar-EG')+')';
 sub.innerHTML=st.cat?brands():'';
 var any=Object.keys(st).some(function(k){return k==='kind'?st.kind!==kdef:st[k];});
@@ -4822,14 +4881,16 @@ function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م';}
 function day(t){var d=new Date(t*1000);return d.getDate()+'/'+(d.getMonth()+1);}
 dlg.querySelector('.x').addEventListener('click',function(){dlg.close();});
 dlg.addEventListener('click',function(e){if(e.target===dlg)dlg.close();});
-grid.addEventListener('click',function(e){var b=e.target.closest('.hbtn');if(!b)return;e.preventDefault();
-var card=b.closest('.deal'),name=card.querySelector('.t').textContent,price=+b.dataset.p,fb=document.getElementById('hfollow');
+grid.addEventListener('click',function(e){var w=e.target.closest('.wa');if(w&&w.dataset.m){var tt=w.closest('.deal').querySelector('.t').textContent;
+w.href='https://wa.me/?text='+encodeURIComponent(tt.slice(0,90)+'\n'+w.dataset.m+'\n'+location.origin+location.pathname+'?q='+encodeURIComponent(tt.split(/\s+/).slice(0,5).join(' ')));return;}
+var b=e.target.closest('.hbtn');if(!b)return;e.preventDefault();
+var card=b.closest('.deal'),url=card.dataset.u,name=card.querySelector('.t').textContent,price=+b.dataset.p,fb=document.getElementById('hfollow');
 fb.hidden=false;fb.classList.remove('on');fb.querySelector('span').textContent='نبّهني لما السعر ينزل';
-fb.dataset.url=b.dataset.u;fb.dataset.title=name;fb.dataset.store=b.dataset.s;fb.dataset.image=b.dataset.img;fb.dataset.price=price;
+fb.dataset.url=url;fb.dataset.title=name;fb.dataset.store=b.dataset.s;fb.dataset.image=b.dataset.img;fb.dataset.price=price;
 var fm=document.getElementById('fmsg');if(fm){fm.hidden=true;}
 hb.innerHTML='<p class="hname" dir="auto"></p><p class="hnote">لحظة…</p>';hb.querySelector('.hname').textContent=name;
 if(dlg.showModal)dlg.showModal();else dlg.setAttribute('open','');
-fetch('/api/history?url='+encodeURIComponent(b.dataset.u)+'&price='+price+'&old='+b.dataset.o).then(function(r){return r.json();}).then(function(h){
+fetch('/api/history?url='+encodeURIComponent(url)+'&price='+price+'&old='+b.dataset.o).then(function(r){return r.json();}).then(function(h){
 var now=Date.now()/1000,pts=(h.points||[]).filter(function(p){return p.price&&now-p.seen_at<=90*86400;});
 var ps=pts.map(function(p){return p.price;}).concat([price]),lo=Math.min.apply(null,ps),hi=Math.max.apply(null,ps);
 var loAt=pts.filter(function(p){return p.price===lo;}).pop(),since=pts.length?Math.max(1,Math.round((now-pts[0].seen_at)/86400)):0;

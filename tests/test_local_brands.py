@@ -469,4 +469,5 @@ def test_every_brand_avatar_has_a_picture_even_when_its_products_are_further_dow
     facets = {"shops": {"a.com": 1, "b.com": 9, "c.com": 2}, "faces": {"b.com": "https://b.com/x.jpg", "a.com": "https://a.com/z.jpg"}}
     faces = main._brand_faces(rows, shops, facets)
     assert [f["v"] for f in faces] == ["b.com", "c.com", "a.com"]  # most products first
-    assert faces[0]["image"] == "https://b.com/x.jpg" and faces[2]["image"] == "https://a.com/1.jpg" and faces[1]["image"] == ""
+    assert [brands.original_image(f["image"]) for f in faces] == ["https://b.com/x.jpg", "", "https://a.com/1.jpg"]
+    assert faces[0]["image"].endswith("&w=160&we")  # a small copy for the small round picture

@@ -72,8 +72,9 @@ def test_each_deal_can_be_followed_and_shared_on_whatsapp():
     html = main._deals_html({"checked_at": time.time(), "deals": [_deal("Samsung Galaxy A56 5G", price=9000, was=12000)]},
                             "https://x.test")
     assert 'id="hfollow"' in html and "/api/watches" in html and 'data-s="Jumia"' in html
-    assert 'class="wa" href="https://wa.me/?text=' in html
-    assert "https%3A//x.test/deals%3Fq%3DSamsung%2520Galaxy" in html  # the friend lands on our deals page
+    assert 'class="wa" href="https://wa.me/" data-m="' in html and "+w.dataset.m+" in html
+    assert 'data-m="بـ 9,000 ج.م' in html and "location.origin+location.pathname+'?q='" in html  # lands on our page
+    assert html.count('<symbol id="wai"') == 1 and '<use href="#wai"/>' in html  # one icon for every card
 
 
 def test_a_price_that_went_down_today_is_marked_new():
@@ -90,6 +91,13 @@ def test_a_price_that_went_down_today_is_marked_new():
 def test_the_page_shows_deals_a_page_at_a_time():
     html = main._deals_html({"checked_at": time.time(), "deals": [_deal(f"Phone {i}") for i in range(3)]}, "x")
     assert 'id="moredeals"' in html and "PAGE=40" in html
+
+
+def test_only_the_first_page_is_laid_out_before_the_script_runs():
+    html = main._deals_html({"checked_at": time.time(), "deals": [_deal(f"Phone {i}") for i in range(50)]}, "x")
+    assert html.count('<div class="deal" data-i=') == main.DEALS_FIRST_PAGE == 40
+    assert html.count('<div class="deal" hidden data-i=') == 10 and "{HIDE}" not in html
+    assert html.index('<symbol id="wai"') < html.index('id="grid"')  # never one of the grid's cards
 
 
 def test_no_merge_leftovers_in_the_code():
