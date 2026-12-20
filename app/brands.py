@@ -20,7 +20,7 @@ import json
 import logging
 import re
 import time
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import httpx
 
@@ -366,7 +366,20 @@ def small_image(url: str, width: int = CARD_IMAGE_WIDTH) -> str:
     if u.hostname == "cdn.shopify.com" or u.path.startswith("/cdn/shop/"):
         q = [x for x in u.query.split("&") if x and not x.startswith(("width=", "height=", "crop="))]
         return u._replace(query="&".join([*q, f"width={width}"])).geturl()
-    return url
+    # any other shop (WooCommerce, its own site): a free resizing service makes the card-size copy (live 2026-12-20:
+    # 1100 px brand photos of 180-260 KB each made /brands 1.7 MB on a first visit; 52 KB at 480 px). If it can't,
+    # the page falls back to our /img copy of the original (original_image).
+    return f"{RESIZER}{quote(url, safe='')}&w={width}&we"
+
+
+RESIZER = "https://wsrv.nl/?url="
+
+
+def original_image(url: str) -> str:
+    """The shop's own picture behind a small_image address (our /img copy is made from the original)."""
+    if not url.startswith(RESIZER):
+        return url
+    return unquote(url[len(RESIZER):].split("&", 1)[0])
 
 
 def sizes_text(sizes) -> str:

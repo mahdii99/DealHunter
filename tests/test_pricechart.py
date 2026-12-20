@@ -124,3 +124,21 @@ def test_deals_page_links_through_go_and_shows_when_each_price_was_checked():
         "real": True, "hist": [[now - 20 * DAY, 26000], [now - 9 * DAY, 25800], [now, 23000]]}]}, "https://x.test")
     assert 'href="/go?src=deals&amp;u=https%3A%2F%2Fwww.jumia.com.eg%2Fa.html"' in html
     assert f'data-ago="{now - 7200:.0f}"' in html and 'class="hbtn"' in html and html.count("<style>") == 2
+
+
+def test_go_opens_a_link_a_page_just_listed_even_when_the_database_is_busy(monkeypatch):
+    main._SHOWN_LINKS.clear()
+    main._remember_links([{"url": "https://brand.test/p/merlot", "title": "Merlot", "price": 750, "domain": "brand.test"}])
+
+    def stuck(*a, **k):
+        time.sleep(3)
+    monkeypatch.setattr(main, "GO_DB_WAIT", 0.2)
+    for name in ("known_product", "brand_product_known"):
+        monkeypatch.setattr(db, name, stuck)
+    c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Linux; Android 14) Chrome/131"})
+    t = time.time()
+    r = c.get("/go", params={"u": "https://brand.test/p/merlot", "src": "brands"}, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://brand.test/p/merlot" and time.time() - t < 1
+    r = c.get("/go", params={"u": "https://brand.test/p/other"}, follow_redirects=False)  # never listed: not opened
+    assert r.status_code == 200 and "location" not in r.headers
+    main._SHOWN_LINKS.clear()

@@ -33,6 +33,17 @@ def _debug_files_in_tmp(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_links_from_other_tests():
+    """Links one test's pages listed (main._SHOWN_LINKS) never answer another test's /go."""
+    from app import main
+    main._SHOWN_LINKS.clear()
+    main._SHOWN_LINKS_DEALS.clear()
+    yield
+    main._SHOWN_LINKS.clear()
+    main._SHOWN_LINKS_DEALS.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_dns(monkeypatch):
     """Store addresses in tests are made up: treat every host as a public internet address (a test that checks
     private addresses sets its own)."""
