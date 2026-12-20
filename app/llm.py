@@ -901,6 +901,18 @@ def _overloaded(r: httpx.Response | None) -> bool:
     return r.status_code == 503 or "overloaded" in body or '"1305"' in body
 
 
+BAD_REQUEST_LIMIT = 3  # 400 answers in a day before a model is skipped until tomorrow
+_BAD_REQUESTS: dict[tuple[str, str], int] = {}
+
+
+def _bad_requests(model: str) -> int:
+    """One more 400 from this model today: how many it gave today. (One odd prompt can get a 400; a model that
+    refuses every request we send costs each step its time.)"""
+    key = (quota_day(model), model)
+    _BAD_REQUESTS[key] = _BAD_REQUESTS.get(key, 0) + 1
+    return _BAD_REQUESTS[key]
+
+
 def _rest(model: str, r: httpx.Response | None = None, slow: bool = False) -> None:
     """Skip a model for a while: until tomorrow if its daily quota is gone, else a few minutes (or as long as the
     provider says, when it says). slow=True: it timed out with its full time; each time in a row it rests twice
@@ -1599,6 +1611,13 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         _rest(model, r)
                         if r.status_code in (429, 503):
                             busy.add(model)
+                    elif r.status_code == 400 and _bad_requests(model) >= BAD_REQUEST_LIMIT:
+                        # the model refuses our requests themselves (live 2026-12-20: nemotron-3-ultra answered 400 to
+                        # every step all day, and every step waited on it first): rested until tomorrow
+                        log.warning("LLM %s refused %d requests today (400): skipping it until tomorrow", model,
+                                    BAD_REQUEST_LIMIT)
+                        _COOLDOWN[model] = _daily_quota_reset(utc_midnight=model.startswith("@cf/"))
+                        _save_state()
                     exhausted, last_launch = False, -1e9
         finally:
             for task, (model, since) in running.items():
