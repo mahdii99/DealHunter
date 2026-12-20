@@ -282,3 +282,12 @@ def test_planner_numbers_the_shopper_never_said_stay_out_of_words_and_searches()
     assert note == "معدني"
     assert agent._without_unsaid_amounts("غسالة 8 كيلو، سعرها كويس", "Fresh 8 KG", "غسالة") == "غسالة 8 كيلو، سعرها كويس"
     assert agent._without_unsaid_amounts("وزن 20 كجم", "x", "") == "وزن 20 كجم"
+
+
+def test_unsaid_amount_leaves_no_dangling_words_in_the_understood_line():
+    # live after #364: "هبحث عن حامل لاب توب قوي يقدر يتحمل 20 كيلو أو أكثر" became "... قوي يقدر أو أكثر"
+    for line, want in [("هبحث عن حامل لاب توب قوي يقدر يتحمل 20 كيلو أو أكثر", "هبحث عن حامل لاب توب قوي"),
+                       ("هبحث عن حامل لاب توب قوي يقدر 20 كجم أو أكثر.", "هبحث عن حامل لاب توب قوي."),
+                       ("تمام، هدوّر على حامل معدني قوي يقدر يتحمل وزن أكبر من 20 كجم، مع زاوية تعديل.",
+                        "تمام، هدوّر على حامل معدني قوي، مع زاوية تعديل.")]:
+        assert agent._without_amounts(line, {20.0}) == want, line
