@@ -256,3 +256,29 @@ def test_follow_up_of_uses_keeps_the_earlier_product():
     from app.query import another_product
     assert not another_product("تجارة، وورد وإكسل وتصفح", "لابتوب للمذاكرة تحت 20 ألف")
     assert another_product("حلة ضغط 6 لتر", "دمبل 10 كيلو")
+
+
+def test_planner_numbers_the_shopper_never_said_stay_out_of_words_and_searches():
+    # live 2026-12-20: "حامل للاب ... اللاب بتاعي كبير وتقيل" was told "يتحمل وزن أكبر من 20 كجم" and searched
+    # "20 كجم": when no model could judge, the fallback needed "20" in titles and showed nothing
+    said = "عايز حامل للاب بس اللاب بتاعي حجمه كبير وتقيل فا الحامل المعدن الصغير ده مش بيشيله عايز حامل معدن قوي"
+    plan = {"requirements": ["metal laptop stand", "weight capacity 20 kg or more"],
+            "request": "حامل لاب معدني قوي يتحمل وزن أكبر من 20 كجم",
+            "web_queries": ["حامل لاب معدني قوي يتحمل 20 كجم مصر", "metal laptop stand 20kg capacity Egypt"],
+            "queries": ["metal laptop stand 20 kg"],
+            "understood": "تمام، هدوّر على حامل معدني قوي يقدر يتحمل وزن أكبر من 20 كجم، مع زاوية تعديل ومحمول."}
+    agent._soften_guesses(plan, said)
+    assert "20" not in plan["understood"] and "أكبر من" not in plan["understood"]
+    assert plan["understood"].startswith("تمام، هدوّر على حامل معدني قوي")
+    assert not any("20" in q for q in plan["web_queries"] + plan["queries"] + [plan["request"]])
+    assert "أكبر من" not in plan["request"]
+    assert "weight capacity 20 kg or more" in plan["requirements"]  # (a floor stays for the judge)
+    # the shopper's own numbers stay everywhere
+    p = {"understood": "تمام، بدوّرلك على تلاجة 14 قدم نو فروست", "requirements": ["14 cubic feet"]}
+    agent._soften_guesses(p, "تلاجة ١٤ قدم نو فروست")
+    assert p["understood"] == "تمام، بدوّرلك على تلاجة 14 قدم نو فروست" and p["requirements"] == ["14 cubic feet"]
+    # and the judge's notes too
+    note = agent._without_unsaid_amounts("معدني بس لازم تتأكد من وزن التحمل إنو 20 كيلو أو أكتر", "Stand Laptop Metal", said)
+    assert note == "معدني"
+    assert agent._without_unsaid_amounts("غسالة 8 كيلو، سعرها كويس", "Fresh 8 KG", "غسالة") == "غسالة 8 كيلو، سعرها كويس"
+    assert agent._without_unsaid_amounts("وزن 20 كجم", "x", "") == "وزن 20 كجم"
