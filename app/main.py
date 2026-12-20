@@ -4882,7 +4882,7 @@ function day(t){var d=new Date(t*1000);return d.getDate()+'/'+(d.getMonth()+1);}
 dlg.querySelector('.x').addEventListener('click',function(){dlg.close();});
 dlg.addEventListener('click',function(e){if(e.target===dlg)dlg.close();});
 grid.addEventListener('click',function(e){var w=e.target.closest('.wa');if(w&&w.dataset.m){var tt=w.closest('.deal').querySelector('.t').textContent;
-w.href='https://wa.me/?text='+encodeURIComponent(tt.slice(0,90)+'\n'+w.dataset.m+'\n'+location.origin+location.pathname+'?q='+encodeURIComponent(tt.split(/\s+/).slice(0,5).join(' ')));return;}
+w.href='https://wa.me/?text='+encodeURIComponent(tt.slice(0,90)+'\\n'+w.dataset.m+'\\n'+location.origin+location.pathname+'?q='+encodeURIComponent(tt.split(/\\s+/).slice(0,5).join(' ')));return;}
 var b=e.target.closest('.hbtn');if(!b)return;e.preventDefault();
 var card=b.closest('.deal'),url=card.dataset.u,name=card.querySelector('.t').textContent,price=+b.dataset.p,fb=document.getElementById('hfollow');
 fb.hidden=false;fb.classList.remove('on');fb.querySelector('span').textContent='نبّهني لما السعر ينزل';
