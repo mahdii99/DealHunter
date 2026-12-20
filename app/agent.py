@@ -4614,15 +4614,23 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             # and always the brand and size the shopper wrote
             eng = _fallback_words(raw, plan)
             guess =[p for p in _fitting(fresh, eng) if _matches_request(p, eng)] if eng else []
+            counts = {"raw": raw[:80], "eng": eng, "fresh": len(fresh), "fitting": len(guess)}
             # (a set's kinds and the products the planner picked for a need name what fits, often in the titles'
             # own English: live 2026-12-02 suit accessories searched in Arabic, judged by no model, showed nothing)
             named = set_kinds(plan) + [re.sub(r"\([^)]*\)", "", x) for x in plan.get("suggested_products") or []]
+            # the kind the planner understood and its own English searches name the product in the titles' words
+            # (live 2026-12-20: "حامل لاب توب معدن قوي" in Arabic vs English titles, and the suggested products'
+            # brand words, rare in the pool, outweighed "laptop stand": 0 of 50 kept, though most were stands)
+            want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+            named += [str(want.get("kind") or "")] + _strs(plan.get("queries"), 6, 120)
             guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries + named)
                                if _matches_request(p, eng)])
             if len(guess) < JUDGE_DOWN_RESULTS:  # (style words like "مودرن" outweighed the product's own name)
                 guess += [p for p in _head_noun_pick(fresh, [raw, plan.get("request") or ""])
                           if p not in guess and _matches_request(p, eng)]
             guess = _heard_first(guess, raw)[0][:JUDGE_DOWN_RESULTS]
+            if info is not None:  # (the live check prints how the guess went)
+                info["fallback"] = {**counts, "kept": len(guess)}
             for p in guess:
                 p.unconfirmed = True
             picks += guess
@@ -5255,7 +5263,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         "queries": searched if source == "web" else queries,
         "from_catalog": len(stocked),
         # what the index and our price pages were asked for, and gave (the live check shows it)
-        "index": {"product": plan.get("product"), "need_based": plan.get("need_based"), "indexed": len(indexed),
+        "index": {**({"fallback": review["fallback"]} if review.get("fallback") else {}),
+                  "product": plan.get("product"), "need_based": plan.get("need_based"), "indexed": len(indexed),
                   "price_pages": len(shelf_all or [])},
         "requirements": plan.get("requirements", []),
         "options": options,

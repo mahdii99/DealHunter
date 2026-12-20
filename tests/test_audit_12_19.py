@@ -307,3 +307,36 @@ def test_unsaid_amounts_in_searches_only_and_whole_sentences():
     assert "20" not in u and "17 بوصة" not in u and "إلى )" not in u and "بتتحمل،" not in u, u
     assert "(15.6 ولا 17) قولي" in u  # (a question with sizes to pick from is no claim)
     assert "هدوّرلك على حاملات معدن، ومتصممة للأجهزة الكبيرة." in u and u.startswith("فهمت، اللاب بتاعك كبير وتقيل")
+
+
+def test_busy_judge_fallback_finds_the_kind_in_english_titles():
+    # live 2026-12-20: every model busy, Arabic request, English titles, suggested brands rare in the pool: 0 kept
+    import asyncio
+    from app import llm
+    from app.models import Product
+    titles = ["Adjustable Laptop Stand, Portable Aluminium Laptop Riser for Desk", "AOEVI Adjustable Laptop Stand with 360 Rotating Base",
+              "Metal Laptop Stand, 7 Height Levels, Foldable", "UGREEN Foldable Laptop Stand", "Asymmetric Long-Sleeve Top",
+              "Aura Long Chemise", "Confidence Oversized Tee", "Olive & Off-White Striped Polo", "Basic Sawa Tee",
+              "Boxy Heavyweight T-shirt", "Foldable Ironing Board with Adjustable Height and Sturdy Metal Legs",
+              "HAVIT F2076 Gaming Laptop Cooling Pad with 5 Quiet Fans", "VOVO V-06 Laptop Cooling Pad with 4 Fans",
+              "Uniq Cyprus Neoprene Laptop Sleeve Up to 14", "Incase Go Sleeve for Up to 14 Laptop",
+              "16-inch MacBook Pro Apple M5 Pro chip", "ST-Standard ICE-08 RGB Gaming Laptop Cooling Pad",
+              "STM Blazer Laptop Sleeve 14 Black", "HAVIT PC series Laptop cooling pad Black F2069"]
+    ps = [Product("Amazon.eg", t, 150 + i, f"https://www.amazon.eg/dp/B0{i:02d}XXXXXX") for i, t in enumerate(titles)]
+
+    async def busy(*a, **k):
+        raise llm.LLMError("busy", details="every model is resting")
+    req = "حامل لاب توب معدن قوي"
+    plan = {"product": {"kind": "laptop stand"}, "request": req, "queries": ["metal laptop stand"],
+            "suggested_products": ["V VOLT Ergonomic Aluminum Laptop Stand", "Wec-Tech Portable Laptop Stand",
+                                   "Generic 7-Angle Aluminum Laptop Stand"],
+            "web_queries": [req + " مصر"]}
+    real = llm.ask_json
+    llm.ask_json = busy
+    try:
+        info = {}
+        _, picks, _, _, _ = asyncio.run(agent._judge(ps, plan, req, None, None, [], plan["web_queries"], "", info=info))
+    finally:
+        llm.ask_json = real
+    assert info["failed"] and len(picks) >= 4, [p.title for p in picks]
+    assert all("Stand" in p.title for p in picks)
