@@ -217,3 +217,17 @@ def test_the_page_price_moved_is_taken_for_product_pages_only():
     assert agent._take_moved(p, 25999) and p.price == 25999 and p.old_price is None
     q = Product(store="Amazon.eg", title="Galaxy A56", price=24399, url="https://www.amazon.eg/dp/B2")
     assert not agent._take_moved(q, 2400) and q.price == 24399  # a tenth: another item on the page, not taken
+
+
+def test_page_needs_a_real_model_name():
+    """No product page for a no-name brand, an Arabic-only brand or a line of only sizes / plain kind words: its address
+    would be numbers ('fresh-329-329') and it would gather different products at different prices."""
+    assert pages.product_key({"brand": "Fresh", "line": "ثلاجة 329 لتر مقبض دفن", "size": "329 لتر"}) is None
+    assert pages.product_key({"brand": "لافينير", "line": "فريزر افقي 270 لتر", "size": "270 L"}) is None
+    assert pages.product_key({"brand": "GENERIC", "line": "Blue Spectrum"}) is None
+    assert pages.product_key({"brand": "LG", "line": "65 inch Smart TV", "size": "65 inch"}) is None
+    assert pages.product_key({"brand": "Tornado", "line": "Air Conditioner", "size": "3HP"}) is None
+    assert pages.product_key({"brand": "Carrier", "line": "X-Cool", "size": "2.25HP"})[0] == "carrier-x-cool-2-25hp"
+    assert pages.product_key({"brand": "Samsung", "line": "F6000", "size": "43 inch"})[0] == "samsung-f6000-43-inch"
+    assert pages.named_page({"brand": "Fresh", "name": "Fresh ثلاجة 329 لتر مقبض دفن 329 لتر"}) is False
+    assert pages.named_page({"brand": "Samsung", "name": "Samsung Galaxy A56 256GB"}) is True

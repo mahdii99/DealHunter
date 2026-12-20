@@ -42,7 +42,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, answer_lang, brands, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -282,6 +282,11 @@ async def sitemap(request: Request):
     index = await _price_index(listed)
     if index:
         urls += f"<url><loc>{site}/prices</loc></url><url><loc>{site}/en/prices</loc></url>"
+    if guides.available(index):
+        urls += f"<url><loc>{site}/guides</loc></url>"
+    for g, items in guides.available(index):
+        when = max((i.get("checked_at") or 0) for i in items) or time.time()
+        urls += f"<url><loc>{site}/guides/{g['slug']}</loc><lastmod>{strftime('%Y-%m-%d', gmtime(when))}</lastmod></url>"
     for g in index.values():
         when = max((i.get("checked_at") or 0) for i in g["items"]) or time.time()
         for lang in ("", "/en"):
@@ -3888,6 +3893,89 @@ async def price_index_page(request: Request, section: str = UrlPart(..., max_len
     return await _index_response(request, index, path)
 
 
+@app.get("/guides")
+async def guides_home(request: Request):
+    """Every buying guide that has enough checked products now (app/guides.py)."""
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    return Response(await asyncio.to_thread(_guides_html, index, None, _site(request)),
+                    media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+
+
+@app.get("/guides/{slug}")
+async def guide_page(request: Request, slug: str = UrlPart(..., max_length=80, pattern="^[a-z0-9-]+$")):
+    """"أحسن موبايل تحت 10 آلاف جنيه": written advice + the checked products in that band (app/guides.py)."""
+    guide = guides.get(slug)
+    if not guide:
+        raise HTTPException(404, "مفيش دليل بالاسم ده")
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    return Response(await asyncio.to_thread(_guides_html, index, guide, _site(request)),
+                    media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+
+
+def _guides_html(index: dict, guide: dict | None, site: str) -> str:
+    from html import escape as e
+    from time import gmtime, strftime
+    shown = guides.available(index)
+    if guide is None:
+        body = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <span>أدلة الشراء</span></nav>'
+                + ('<ul class="plist">' + "".join(
+                    f'<li><a href="/guides/{e(g["slug"])}"><span>{e(g["title"])}<small>{count_ar(len(items), "منتج")} '
+                    f'بأسعار اتأكدنا منها</small></span><b>من {_money(min(i["price"] for i in items))}</b></a></li>'
+                    for g, items in shown) + "</ul>" if shown else
+                   '<p class="empty">لسه بنجمع الأسعار. <a href="/prices">شوف مؤشر الأسعار</a>.</p>'))
+        ld = {"@context": "https://schema.org", "@type": "ItemList", "name": "أدلة الشراء",
+              "itemListElement": [{"@type": "ListItem", "position": n + 1, "url": f"{site}/guides/{g['slug']}",
+                                   "name": g["title"]} for n, (g, _) in enumerate(shown)]}
+        head = INDEX_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+        return (_shell("guides", site, head)
+                .replace("{TITLE}", "أدلة الشراء: تختار إيه وبكام في مصر | Catchna")
+                .replace("{DESC}", "نصايح قبل ما تشتري موبايل أو لابتوب أو شاشة أو تكييف، مع أسعار اتأكدنا منها في "
+                                   "صفحات المتاجر المصرية.")
+                .replace("{H1}", "أدلة الشراء")
+                .replace("{LEAD}", "إيه اللي يفرق فعلًا قبل ما تدفع، والأسعار اللي اتأكدنا منها النهارده.")
+                .replace("{BODY}", body))
+    items = guides.items_for(guide, index)
+    when = max((i.get("checked_at") or 0 for i in items), default=0) or time.time()
+    day = strftime("%Y-%m-%d", gmtime(when))
+    points = "".join(f"<li><b>{e(h)}:</b> {e(t)}</li>" for h, t in guide["points"])
+    if len(items) >= guides.MIN_ITEMS:
+        rows = "".join(
+            f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money(i["price"])}</td>'
+            f'<td>{e(i["store"])}{_stores_note(i)}</td></tr>' for i in items)
+        table = ('<h2>أسعار اتأكدنا منها النهارده</h2><table class="itable"><thead><tr><th>المنتج</th><th>أرخص سعر</th>'
+                 f'<th>فين</th></tr></thead><tbody>{rows}</tbody></table>'
+                 '<p class="when">الترتيب: اللي بيتباع في متاجر أكتر الأول (أسهل تقارن سعره)، وبعدين الأرخص. كل سعر ظهر '
+                 'في صفحة المتجر في آخر ساعات، والأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>')
+    else:
+        table = ('<p class="empty">مفيش منتجات كفاية بأسعار متأكدين منها في الفئة دي دلوقتي. '
+                 f'<a href="/prices/{e(guide["section"])}">شوف كل الأسعار</a>.</p>')
+    others = "".join(f'<li><a href="/guides/{e(g["slug"])}"><span>{e(g["title"])}</span></a></li>'
+                     for g, _ in shown if g["slug"] != guide["slug"])
+    body = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <a href="/guides">أدلة الشراء</a> › '
+            f'<span>{e(guide["title"])}</span></nav>'
+            f'<p>{e(guide["intro"])}</p><h2>تبص على إيه قبل ما تشتري</h2><ul class="tips">{points}</ul>'
+            + table
+            + f'<a class="cta" href="/?q={e(quote_plus(guide["title"]))}">قول لنا محتاج إيه بالظبط ونجيبلك الأنسب ←</a>'
+            + (f'<h2>أدلة تانية</h2><ul class="plist">{others}</ul>' if others else ""))
+    ld = [{"@context": "https://schema.org", "@type": "Article", "headline": guide["title"], "dateModified": day,
+           "inLanguage": "ar-EG", "author": {"@type": "Organization", "name": "Catchna", "url": site},
+           "publisher": {"@type": "Organization", "name": "Catchna", "url": site},
+           "mainEntityOfPage": f"{site}/guides/{guide['slug']}"}]
+    if len(items) >= guides.MIN_ITEMS:
+        ld.append({"@context": "https://schema.org", "@type": "ItemList", "name": guide["title"],
+                   "itemListElement": [{"@type": "ListItem", "position": n + 1, "url": f"{site}/p/{i['slug']}",
+                                        "name": i["name"]} for n, i in enumerate(items)]})
+    head = (INDEX_STYLE + "<style>.tips{padding-inline-start:20px}.tips li{margin:6px 0}</style>"
+            + ("" if len(items) >= guides.MIN_ITEMS else '<meta name="robots" content="noindex">')  # thin: not for search
+            + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>")
+    low = f" من {_money(min(i['price'] for i in items))}" if items else ""
+    return (_shell(f"guides/{guide['slug']}", site, head)
+            .replace("{TITLE}", e(f"{guide['title']} | Catchna"))
+            .replace("{DESC}", e(f"{guide['title']}: تبص على إيه قبل ما تشتري، وأسعار اتأكدنا منها في المتاجر{low}."))
+            .replace("{H1}", e(guide["title"])).replace("{LEAD}", f"اتحدّث {day}")
+            .replace("{BODY}", body))
+
+
 async def _index_response(request: Request, index: dict, path: str | None) -> Response:
     site = _site(request)
     cache = _PRICE_INDEX.setdefault("html", {})
@@ -4030,6 +4118,8 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     page = await _db(pages.get, slug)
     if not page:
         raise HTTPException(404, "مفيش صفحة للمنتج ده")
+    if not pages.named_page(page):  # an old page that gathered different products under one address
+        raise HTTPException(410, "الصفحة دي اتشالت")
     page = await pages.refresh(page, wait=not is_bot(request))  # checked over an hour ago: its store pages are opened again
     urls = [o["url"] for o in pages.fresh_offers(page)]
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
@@ -4543,7 +4633,7 @@ def _shell(page: str, site: str, head: str = "") -> str:
     # the price index is a tab too: every page of the site links it, so search engines find and index it
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{theme.tab_icon(k)}{t}</a>'
                    for k, t in (("deals", "العروض"), ("brands", "براندات مصرية"), ("p", "الأسعار"),
-                                ("prices", "مؤشر الأسعار"), ("coupons", "أكواد الخصم")))
+                                ("prices", "مؤشر الأسعار"), ("guides", "أدلة الشراء"), ("coupons", "أكواد الخصم")))
     en = english.twin(page)
     if en:  # the page's English twin: Google shows each to searches in its language (hreflang), visitors switch here
         head = english.alternates(site, page, en) + head
@@ -4969,6 +5059,8 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
     page = await _db(pages.get, slug)
     if not page:
         raise HTTPException(404, "No page for this product")
+    if not pages.named_page(page):  # an old page that gathered different products under one address
+        raise HTTPException(410, "This page was removed")
     page = await pages.refresh(page, wait=not is_bot(request))
     offers = pages.fresh_offers(page)
     hist = (await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}) or {}

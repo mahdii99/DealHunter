@@ -103,7 +103,7 @@ def product_key(attrs: dict, title: str = "", category: str = "") -> tuple[str, 
         return None
     if _norm(line).startswith(_norm(brand) + " "):  # "Samsung Galaxy A56" given as the line too
         line = line[len(brand):].strip()
-    if not specific(line):
+    if not specific(line) or not named_model(brand, line):
         return None
     extra = [v for v in _variant(title, attrs, category)
              if not re.search(r"\b" + re.escape(v) + r"\b", _norm(line) + " " + _size(size))]
@@ -115,6 +115,31 @@ def product_key(attrs: dict, title: str = "", category: str = "") -> tuple[str, 
              else v.title().replace("Gb Ram", "GB RAM") for v in extra]
     name = " ".join(x for x in [brand, line] + shown + [size] if x)
     return slug[:90], name[:120]
+
+
+# brands that name no maker: their page would gather unrelated products under one address
+_NO_BRAND = {"generic", "unbranded", "no brand", "nobrand", "oem", "other", "others", "unknown", "none", "n/a"}
+# words that say what a product is or what it looks like, not which model it is ("Smart TV 65 inch", "Air Conditioner")
+_PLAIN = set("""air conditioner conditioners ac split tv television smart inch inches led hd fhd full 4k 8k
+frameless android google webos refrigerator fridge freezer deep chest no frost nofrost washer washing machine automatic
+fully half semi top front load loading digital inverter cooling heating cold hot laptop notebook tablet phone mobile
+smartphone headphones headphone earbuds earphones wireless bluetooth black white silver gray grey gold blue steel
+stainless new original version edition model series kg liter litre liters litres l hp gb tb cm horse power door doors
+handle""".split())
+
+
+def named_model(brand: str, line: str) -> bool:
+    """Do the brand and line name a real model, in letters a web address can carry? A page needs a maker ('Fresh',
+    not 'Generic' or an Arabic-only name: its address would be just numbers, 'fresh-329-329', '270-270l') and a
+    model word beyond sizes and plain kind words ('Galaxy A56', 'X-Cool', 'F6000', not 'Smart TV 65 inch' or an
+    Arabic description 'ثلاجة 329 لتر'): without one, products at very different prices would share a page."""
+    b = _norm(brand)
+    if b in _NO_BRAND or not re.search(r"[a-z]", b):
+        return False
+    words = re.split(r"[^a-z0-9.]+", _size(line))
+    model = [w for w in words if re.search(r"[a-z]", w) and w not in _PLAIN and w not in b.split()
+             and not re.fullmatch(r"[\d.]+(gb|tb|mb|kg|l|w|hp|inch|ml|cm)", w)]
+    return bool(model)
 
 
 def specific(line: str) -> bool:
@@ -343,7 +368,14 @@ def listed() -> list[dict]:
     """Every product page with an offer checked recently enough to show (the sitemap and the /p list)."""
     since = time.time() - SHOW_HOURS * 3600
     return [p for p in db.product_pages(market.current().code, since)
-            if fresh_offers(p) and specific(_named_line(p)) and p["category"] in _sections_ok(p)]
+            if fresh_offers(p) and specific(_named_line(p)) and named_page(p) and p["category"] in _sections_ok(p)]
+
+
+def named_page(page: dict) -> bool:
+    """A saved page names a real model (named_model): pages made before that rule ('fresh-329-329') leave the lists
+    and the sitemap, and their address answers 410 so search engines drop it."""
+    brand = page.get("brand") or (page.get("name") or "").split(" ")[0]
+    return named_model(brand, _named_line(page))
 
 
 def _sections_ok(page: dict) -> set[str]:
