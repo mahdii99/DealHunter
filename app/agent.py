@@ -201,7 +201,8 @@ What the shopper said vs what you guess: a vague word about size or use ("لبي
 or the searches (a 180 L fridge guessed for "a small house" hid every 14-18 ft fridge the shopper would buy): put
 your reading of it in "preferences" (e.g. 'smaller capacity preferred, about 10-16 ft') and search the kind of
 product with the conditions the shopper really stated. Requirements are what they said, or a minimum the need truly
-demands ("battery 5000 mAh or more" for "battery lasts two days").
+demands ("battery 5000 mAh or more" for "battery lasts two days"). "understood" never states a number the shopper
+didn't write: "لابي كبير وتقيل" is a sturdy stand for a big laptop, not "holds over 20 kg".
 Every word the shopper wrote matters: never drop one from the request. A word that looks out of place often names
 the variant in Egyptian shop slang (control type, size, material, edition...): keep it in the request and, when you
 know what it means for this product, add that as a requirement in English.
@@ -3908,6 +3909,21 @@ def _without_guessed_feet(note, title: str):
     return re.sub(r"\s{2,}", " ", out).strip() or None
 
 
+def _without_unsaid_amounts(note, title: str, said: str):
+    """A judge's note naming an amount neither the shopper nor the title gave ("اتأكد إن وزن التحمل 20 كيلو أو أكتر",
+    live 2026-12-20, from the planner's own guess for "لابي تقيل") loses that clause: a number the shopper never said
+    reads as theirs. Nothing is cut when we don't know what the shopper said."""
+    if not note or not isinstance(note, str) or not said:
+        return note
+    have = _said_numbers(f"{said} {title or ''}")
+    parts = re.split(r"(?<=[،,.؛])\s*|\s+(?=بس\s|لكن\s)", note)
+    keep = [x for x in parts if not any(_num(m.group(1)) not in have for m in _AMOUNT.finditer(_fold(x)))]
+    if len(keep) == len(parts):
+        return note
+    out = re.sub(r"\s*[،,؛]\s*$", "", " ".join(keep).strip())
+    return out or None
+
+
 _SAYS_USED_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<![\u0600-\u06ff])(?:مستعمل|مجدد|متجدد|ريفربش)|\brefurbished\b|"
                              r"\bused\b|\brenewed\b|\bpre-?owned\b", re.I)
 _SAYS_NEW_NOTE = re.compile(r"(?<!مش )(?<!غير )(?<!مش هو )(?<![\u0600-\u06ff])جديد(?!\s*(?:لنج|زي))|\bbrand[\s-]?new\b", re.I)
@@ -4554,7 +4570,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                             # among 8 for "بتحب الميكب والبرفانات")
                             log.info("agent: %s is a %r, none of the set's kinds: not a match", p.title[:60], p.kind)
                             continue
-                    p.note = _without_guessed_feet(m.get("note"), p.title)
+                    p.note = _without_unsaid_amounts(_without_guessed_feet(m.get("note"), p.title), p.title,
+                                                    SHOPPER_SAID.get())
                     p.unconfirmed = m.get("sure") is False
                     if _CHECK_WORDS.search(p.note or ""):  # (an offer its own note says to check is no best deal)
                         p.best_deal = False
@@ -6826,9 +6843,9 @@ _OPTION_WORDS = {"لون", "مقاس", "موديل", "سعه", "مساحه", "ر
 
 
 # a size or amount: a number with a unit of measure ("180 L", "14 قدم", "55 inch"), not a model number ("RTX 4060")
-_UNITS = (r"l|lt|ltr|liters?|litres?|لتر|ft|feet|foot|cu|cubic|قدم|cm|mm|m|meters?|سم|مم|متر|inch|inches|in|بوصه|"
-          r"kg|kgs|kilos?|كيلو|g|gm|grams?|جرام|ml|مل|ملي|w|watts?|وات|mah|gb|جيجا|tb|تيرا|hp|حصان|persons?|people|"
-          r"seats?|افراد|فرد|اشخاص|places?|كرسي|كراسي|pieces?|pcs|قطعه|قطع")
+_UNITS = (r"l|lt|ltr|liters?|litres?|لتر|ft|feet|foot|cu|cubic|قدم|cm|mm|m|meters?|سم|مم|متر|inch|inches|in|بوصه|بوصة|"
+          r"kg|kgs|kilos?|كيلو|كجم|كغ|g|gm|grams?|جرام|جم|ml|مل|ملي|w|watts?|وات|mah|gb|جيجا|tb|تيرا|hp|حصان|persons?|people|"
+          r"seats?|افراد|فرد|اشخاص|places?|كرسي|كراسي|pieces?|pcs|قطعه|قطعة|قطع")
 _AMOUNT = re.compile(rf"(?<![\w.])(\d+(?:[.,]\d+)?)\s*({_UNITS})(?![^\W\d_])", re.I)
 # a requirement that is a floor or a ceiling ("5000 mAh or more", "8GB+") is what the need demands, not a guess
 _BOUND = re.compile(r"\bor (?:more|less|above|below|higher|lower|bigger|larger|smaller|better|newer)\b|"
@@ -6860,6 +6877,23 @@ def _said_numbers(said: str) -> set[float]:
     return out
 
 
+_AMOUNT_LEAD = (r"(?:(?:وزن|بوزن|سعة|سعه|بسعة|بسعه|حمولة|حموله|قدرة|قدره|بقدرة|بقدره|طول|عرض|مقاس)\s+)?"
+                r"(?:(?:أكبر|اكبر|أكتر|اكتر|أكثر|اكثر|أقل|اقل|فوق|تحت|حوالي|حوالى|لحد|حتى|على الأقل|علي الاقل)\s+)?"
+                r"(?:(?:من|لـ?)\s*)?")
+
+
+def _without_amounts(text: str, drop: set[float]) -> str:
+    """The understood line without the amounts in `drop` and the words that lead to them ("يتحمل وزن أكبر من 20 كجم"
+    -> "يتحمل"). A line left with nothing but its opening word is not worth showing: '' (the caller writes one)."""
+    def cut(m: re.Match) -> str:
+        return " " if _num(m.group(1)) in drop else m.group(0)
+    out = re.sub(rf"(?:(?<=\s)|^){_AMOUNT_LEAD}(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])", cut,
+                 text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), flags=re.I)
+    out = re.sub(r"\s+([،,.؟?!])", r"\1", re.sub(r"\s+", " ", out)).strip()
+    out = re.sub(r"([،,])\s*(?=[،,.])", "", out)
+    return out
+
+
 def _soften_guesses(plan: dict, said: str) -> None:
     """A size or amount the shopper never wrote, in a requirement that is no floor or ceiling, is the planner's guess
     from a vague word: a preference (results ordered by it), not a requirement every match must meet, and not a search
@@ -6874,7 +6908,7 @@ def _soften_guesses(plan: dict, said: str) -> None:
         return {t for t in re.findall(r"(?<![\w.])[a-z]*\d+(?:[.,]\d+)?[a-z]*(?![\w.])", _fold(text).lower())
                 if any(_num(n) not in have for n in re.findall(r"\d+(?:[.,]\d+)?", t))}
     budget = isinstance(plan.get("max_price"), (int, float)) and plan["max_price"] > 0
-    keep, drop, cut = [], set(), set()
+    keep, drop, cut, floors = [], set(), set(), set()
     soft = [x.strip()[:160] for x in plan.get("preferences") or [] if isinstance(x, str) and x.strip()]
     for r in _strs(plan.get("requirements"), 12, 160):
         if (g := guessed(r)) and not _BOUND.search(r):
@@ -6886,6 +6920,12 @@ def _soften_guesses(plan: dict, said: str) -> None:
             # every new Celeron laptop unfit for a Core i5 nobody asked for, and searched "Core i5": 0 results)
             soft.append(r)
             cut |= t
+        elif g:  # a floor the need demands ("battery 5000 mAh or more") stays for the judge, but it is the planner's
+            # number, not the shopper's: never a search word nor a claim to the shopper (live 2026-12-20: "حامل لاب
+            # قوي يتحمل لابي التقيل" was told "يتحمل وزن أكبر من 20 كجم" and searched "20 كجم", which no stand
+            # title says, so the no-model fallback kept no offer at all)
+            keep.append(r)
+            floors |= g
         else:
             keep.append(r)
     plan["requirements"], plan["preferences"] = keep, soft[:6]
@@ -6902,6 +6942,12 @@ def _soften_guesses(plan: dict, said: str) -> None:
             if isinstance(plan.get(k), list):
                 plan[k] = [q for q in (uncut(q) for q in plan[k] if isinstance(q, str)) if q]
         log.info("agent: %s never said by the shopper who gave a budget: preferences, not requirements", sorted(cut))
+    if isinstance(plan.get("understood"), str):  # what we tell the shopper we understood says only their numbers
+        hide = drop | floors | guessed(plan["understood"])
+        if hide and (u := _without_amounts(plan["understood"], hide)) != plan["understood"]:
+            log.info("agent: %s never said by the shopper: out of the understood line", sorted(hide))
+            plan["understood"] = u
+    drop |= floors
     if not drop:
         return
     log.info("agent: %s never said by the shopper: a preference, not a requirement or a search word", sorted(drop))
@@ -6909,8 +6955,8 @@ def _soften_guesses(plan: dict, said: str) -> None:
     def without(text: str) -> str:  # "ثلاجة نو فروست سعة 180 لتر سعر مصر" -> "ثلاجة نو فروست سعر مصر"
         def cut(m: re.Match) -> str:
             return " " if _num(m.group(2)) in drop else m.group(0)
-        text = re.sub(rf"(?:(?<=\s)|^)((?:سعة|سعه|capacity|size|مقاس)\s*)?(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])",
-                      cut, text, flags=re.I)
+        text = re.sub(rf"(?:(?<=\s)|^)((?:capacity|size)\s*|{_AMOUNT_LEAD})(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})"
+                      r"(?![^\W\d_])", cut, text, flags=re.I)
         return re.sub(r"\s+", " ", text).strip()
     for k in ("web_queries", "queries"):
         if isinstance(plan.get(k), list):
