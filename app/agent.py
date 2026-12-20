@@ -6877,9 +6877,14 @@ def _said_numbers(said: str) -> set[float]:
     return out
 
 
-_AMOUNT_LEAD = (r"(?:(?:وزن|بوزن|سعة|سعه|بسعة|بسعه|حمولة|حموله|قدرة|قدره|بقدرة|بقدره|طول|عرض|مقاس)\s+)?"
+_AMOUNT_LEAD = (r"(?:(?:يقدر|تقدر|بيقدر|بتقدر|يكون|تكون)\s+)?(?:(?:يتحمل|يستحمل|يشيل|تتحمل|تستحمل|تشيل)\s+)?"
+                r"(?:(?:وزن|بوزن|سعة|سعه|بسعة|بسعه|حمولة|حموله|قدرة|قدره|بقدرة|بقدره|طول|عرض|مقاس)\s+)?"
                 r"(?:(?:أكبر|اكبر|أكتر|اكتر|أكثر|اكثر|أقل|اقل|فوق|تحت|حوالي|حوالى|لحد|حتى|على الأقل|علي الاقل)\s+)?"
                 r"(?:(?:من|لـ?)\s*)?")
+
+
+_AMOUNT_TAIL = (r"\s+(?:(?:أو|او|و)\s*(?:أكثر|اكثر|أكتر|اكتر|أكبر|اكبر|أقل|اقل|أعلى|اعلى)|فما فوق|فأكثر|فاكثر|على الأقل|"
+                r"علي الاقل)(?![^\W\d_])")
 
 
 def _without_amounts(text: str, drop: set[float]) -> str:
@@ -6887,7 +6892,7 @@ def _without_amounts(text: str, drop: set[float]) -> str:
     -> "يتحمل"). A line left with nothing but its opening word is not worth showing: '' (the caller writes one)."""
     def cut(m: re.Match) -> str:
         return " " if _num(m.group(1)) in drop else m.group(0)
-    out = re.sub(rf"(?:(?<=\s)|^){_AMOUNT_LEAD}(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])", cut,
+    out = re.sub(rf"(?:(?<=\s)|^){_AMOUNT_LEAD}(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])(?:{_AMOUNT_TAIL})?", cut,
                  text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), flags=re.I)
     out = re.sub(r"\s+([،,.؟?!])", r"\1", re.sub(r"\s+", " ", out)).strip()
     out = re.sub(r"([،,])\s*(?=[،,.])", "", out)
