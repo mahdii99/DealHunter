@@ -262,3 +262,9 @@ def test_scheduled_jobs_leave_a_heartbeat_shown_next_to_the_data(monkeypatch):
     beats = db.job_beats()
     assert beats["coupons"]["start"] and (beats["coupons"]["ok"] or beats["coupons"]["failed"])
     assert len(db._db.run("SELECT 1 FROM events WHERE kind = 'job' AND action = 'coupons' AND detail = 'start'")) == 1
+
+
+def test_a_browser_driven_by_a_program_is_never_counted():
+    """Playwright/Selenium pretending to be a phone (our own page checks showed up as Android visitors)."""
+    js = main.TRACK_JS
+    assert js.index("if(navigator.webdriver){d.cookie='dh_nt=1'+y;return;}") < js.index("d.cookie='dh_v='")
