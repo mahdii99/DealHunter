@@ -6877,26 +6877,43 @@ def _said_numbers(said: str) -> set[float]:
     return out
 
 
-_AMOUNT_LEAD = (r"(?:(?:يقدر|تقدر|بيقدر|بتقدر|يكون|تكون)\s+)?(?:(?:يتحمل|يستحمل|يشيل|تتحمل|تستحمل|تشيل)\s+)?"
+_AMOUNT_LEAD = (r"(?:(?:يقدر|تقدر|بيقدر|بتقدر|يكون|تكون)\s+)?(?:(?:يتحمل|يستحمل|يشيل|تتحمل|تستحمل|تشيل|بيتحمل|بتتحمل|بيشيل|بتشيل)\s+)?"
                 r"(?:(?:وزن|بوزن|سعة|سعه|بسعة|بسعه|حمولة|حموله|قدرة|قدره|بقدرة|بقدره|طول|عرض|مقاس)\s+)?"
                 r"(?:(?:أكبر|اكبر|أكتر|اكتر|أكثر|اكثر|أقل|اقل|فوق|تحت|حوالي|حوالى|لحد|حتى|على الأقل|علي الاقل)\s+)?"
                 r"(?:(?:من|لـ?)\s*)?")
 
 
+_LOOK_FOR = re.compile(r"(?:ه|ب|هن|بن)(?:دو[ّ]?ر|بحث|جيب)|(?:دو[ّ]?رت|بحثت|لقيت)")
 _AMOUNT_TAIL = (r"\s+(?:(?:أو|او|و)\s*(?:أكثر|اكثر|أكتر|اكتر|أكبر|اكبر|أقل|اقل|أعلى|اعلى)|فما فوق|فأكثر|فاكثر|على الأقل|"
                 r"علي الاقل)(?![^\W\d_])")
 
 
 def _without_amounts(text: str, drop: set[float]) -> str:
-    """The understood line without the amounts in `drop` and the words that lead to them ("يتحمل وزن أكبر من 20 كجم"
-    -> "يتحمل"). A line left with nothing but its opening word is not worth showing: '' (the caller writes one)."""
+    """The understood line without the amounts in `drop`. A sentence holding one goes whole: cutting the number out
+    left half sentences ("بتتحمل، ومتصممة للماكينات الكبيرة (15.6 إلى )", live 2026-12-20). When the sentence that
+    says what we look for goes, its words are kept without the amount and the words leading to it ("يقدر يتحمل وزن
+    أكبر من 20 كجم أو أكثر"). '' when nothing is left (the caller writes a line)."""
+    text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+
+    def has(x: str) -> bool:
+        return any(_num(m.group(1)) in drop for m in _AMOUNT.finditer(_fold(x)))
+
     def cut(m: re.Match) -> str:
         return " " if _num(m.group(1)) in drop else m.group(0)
-    out = re.sub(rf"(?:(?<=\s)|^){_AMOUNT_LEAD}(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])(?:{_AMOUNT_TAIL})?", cut,
-                 text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")), flags=re.I)
-    out = re.sub(r"\s+([،,.؟?!])", r"\1", re.sub(r"\s+", " ", out)).strip()
-    out = re.sub(r"([،,])\s*(?=[،,.])", "", out)
-    return out
+    sentences = [x for x in re.split(r"(?<=[.؟?!])\s+", text.strip()) if x]
+    out = []
+    for x in sentences:
+        if not has(x):
+            out.append(x)
+        elif _LOOK_FOR.search(x):  # "هدوّر على ..." is the line's point: kept, without the amount
+            x = re.sub(r"\s*\([^()]*\)", lambda m: "" if has(m.group(0)) else m.group(0), x)
+            x = re.sub(rf"(?:(?<=\s)|^){_AMOUNT_LEAD}(\d+(?:[.,]\d+)?)\s*(?:{_UNITS})(?![^\W\d_])(?:{_AMOUNT_TAIL})?",
+                       cut, x, flags=re.I)
+            x = re.sub(r"\s+([،,.؟?!])", r"\1", re.sub(r"\s+", " ", x)).strip()
+            x = re.sub(r"([،,])\s*(?=[،,.])", "", x)
+            if not has(x):
+                out.append(x)
+    return " ".join(out).strip()
 
 
 def _soften_guesses(plan: dict, said: str) -> None:
@@ -6947,12 +6964,15 @@ def _soften_guesses(plan: dict, said: str) -> None:
             if isinstance(plan.get(k), list):
                 plan[k] = [q for q in (uncut(q) for q in plan[k] if isinstance(q, str)) if q]
         log.info("agent: %s never said by the shopper who gave a budget: preferences, not requirements", sorted(cut))
+    # an amount the planner wrote only into the searches is its guess too (live 2026-12-20: "يتحمل 20 كيلو" was in
+    # the web query alone, and the no-model fallback then needed "20" in every title)
+    searched = [q for k in ("web_queries", "queries") for q in plan.get(k) or [] if isinstance(q, str)]
+    drop |= floors | guessed(" ".join(searched + [str(plan.get("request") or "")]))
     if isinstance(plan.get("understood"), str):  # what we tell the shopper we understood says only their numbers
-        hide = drop | floors | guessed(plan["understood"])
+        hide = drop | guessed(plan["understood"])
         if hide and (u := _without_amounts(plan["understood"], hide)) != plan["understood"]:
             log.info("agent: %s never said by the shopper: out of the understood line", sorted(hide))
-            plan["understood"] = u
-    drop |= floors
+            plan["understood"] = u or shopper_text(f"تمام، بدوّرلك على {plan.get('request') or ''}".strip(), [])
     if not drop:
         return
     log.info("agent: %s never said by the shopper: a preference, not a requirement or a search word", sorted(drop))
