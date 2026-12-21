@@ -1136,7 +1136,22 @@ def real_clients(since: float, until: float, egypt: bool = False) -> list[str]:
         rows = _db.run(f"SELECT DISTINCT client FROM events WHERE kind IN {ACTS} AND at > ? AND at <= ? "
                        "AND (kind = 'visit' OR SUBSTR(client, 1, 1) = 'v')", (since - 86400, until))
     hidden = {r[0] for r in _db.run("SELECT client FROM hidden_visitors")}
+    hidden |= set(automated_clients(since, until))
     return [r[0] for r in rows if r[0] not in hidden]
+
+
+# a visit whose browser looks like a program, not a person: an unknown time zone (Etc/Unknown: cloud machines and
+# crawlers that run pages, Edge on Windows twice in 5 minutes at 6 AM, live 2026-12-21), or a browser that says it's a
+# phone while the page found a mouse, not a touch screen (an iPhone on Los Angeles time at 2 AM). The phone app
+# says 'app' and is always a person. mahdy 2026-12-21: /admin shows only real people.
+def automated_clients(since: float, until: float) -> list[str]:
+    """Visitors all of whose page visits in the period look like a program (shown again with "ضم الفحوصات الآلية")."""
+    rows = _db.run("SELECT client FROM events WHERE kind = 'visit' AND at > ? AND at <= ? GROUP BY client "
+                   "HAVING SUM(CASE WHEN COALESCE(request, '') = 'app' OR (COALESCE(title, '') <> 'Etc/Unknown' AND NOT "
+                   "(COALESCE(action, '') = 'desktop' AND (COALESCE(store, '') LIKE ? OR COALESCE(store, '') LIKE ?))) "
+                   "THEN 1 ELSE 0 END) = 0",
+                   (since - 86400, until, "%iPhone%", "%Android%"))
+    return [r[0] for r in rows]
 
 
 def _who(since: float, until: float, auto: bool, egypt: bool = False) -> tuple[str, tuple]:
