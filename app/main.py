@@ -1709,6 +1709,8 @@ async def _job_heartbeat(request: Request, call_next):
 # computer and the browser's time zone. ?notrack=1 marks a browser as ours (checkers): it's never counted again.
 # The cookie lasts 180 days from the last visit (renewed on each page), the same as the visit log's own 180 days
 # (outside review 2026-12-19: it was ~400 days); /privacy says both.
+# a link's own utm_source (or ref) wins over the referrer, so posts on one site (a Facebook group vs our page vs a
+# comment) are told apart in /admin: Facebook, TikTok and WhatsApp all send the same referrer or none.
 # a browser driven by a program (Playwright, Selenium, Puppeteer: navigator.webdriver) is never a visitor, whatever
 # phone it pretends to be: our own page checks showed up as Android visitors (mahdy 2026-12-20). It gets the owner's
 # "not counted" cookie, so its chats and clicks aren't counted either.
@@ -1720,7 +1722,7 @@ var m=d.cookie.match(/(?:^|; )dh_v=([0-9a-f]{16,32})/),v=m&&m[1];
 if(!v){var b=new Uint8Array(8);crypto.getRandomValues(b);v='';for(var i=0;i<8;i++)v+=(b[i]+256).toString(16).slice(1);}
 d.cookie='dh_v='+v+y;var s='',inner=false;
 try{var r=new URL(d.referrer);if(r.hostname===location.hostname)inner=true;else s=r.hostname;}catch(e){}
-if(!s&&!inner)s=q.get('utm_source')||q.get('ref')||(q.get('fbclid')?'facebook.com':'')||(q.get('gclid')?'google.com':'');
+if(!inner)s=q.get('utm_source')||q.get('ref')||s||(q.get('fbclid')?'facebook.com':'')||(q.get('gclid')?'google.com':'');
 var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
 var j=JSON.stringify({kind:'visit',source:s,inner:inner,mobile:matchMedia('(pointer: coarse)').matches,page:location.pathname,tz:tz});
 if(!navigator.sendBeacon||!navigator.sendBeacon('/api/event',new Blob([j],{type:'application/json'})))

@@ -290,3 +290,13 @@ def test_visits_that_look_like_a_program_are_not_people():
     real = {c[-4:] for c in db.real_clients(now - 3600, now + 60)}
     assert real == {"1111", "2222", "5555"}
     assert {c[-4:] for c in db.automated_clients(now - 3600, now + 60)} == {"3333", "4444"}
+
+
+def test_a_links_utm_source_wins_over_the_referrer():
+    """Marketing posts: catchna.com/?utm_source=fb_group opened from Facebook is saved as fb_group, not facebook.com,
+    so /admin tells each post apart. A move inside the site stays 'self'."""
+    js = main.TRACK_JS
+    assert "if(!inner)s=q.get('utm_source')||q.get('ref')||s||" in js
+    c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0"})
+    c.post("/api/event", json={"kind": "visit", "page": "/deals", "source": "fb_group", "tz": "Africa/Cairo"})
+    assert db._db.run("SELECT detail FROM events WHERE kind = 'visit'")[-1][0] == "fb_group"
