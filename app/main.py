@@ -4189,9 +4189,10 @@ def _deals_in(got: dict | None, category: str | None) -> int:
 
 # "السعر متأكد من صفحة المتجر" in the page's title and description, not only in its text: it's what sets our pages
 # apart in the search result itself (other price sites show prices days old that change at the store, reviewer
-# 2026-12-21). The title keeps it only while Google shows the whole title (~65 characters).
+# 2026-12-21). The title keeps it only while Google shows the whole title (Arabic letters are narrow: ~75 of them;
+# live: "سعر Samsung Galaxy A07s 64GB في مصر النهارده" plus the claim is 67), dropping "النهارده" first when it's long.
 VERIFIED_AR, VERIFIED_EN = "متأكد من صفحة المتجر", "checked on the store page"
-TITLE_MAX = 65
+TITLE_MAX = 75
 
 
 def _kept_deals_in(category: str | None) -> int:
@@ -4203,8 +4204,10 @@ def _kept_deals_in(category: str | None) -> int:
 def _price_title(name: str, verified: bool, en: bool = False, base: str | None = None) -> str:
     base = base or (f"{name} price in Egypt today" if en else f"سعر {name} في مصر النهارده")
     if verified:
-        title = f"{base} ({VERIFIED_EN if en else VERIFIED_AR})"
-        if len(title) <= TITLE_MAX:
+        claim = f" ({VERIFIED_EN if en else VERIFIED_AR})"
+        short = base.removesuffix(" today" if en else " النهارده")
+        title = next((t + claim for t in (base, short) if len(t + claim) <= (65 if en else TITLE_MAX)), None)
+        if title:
             return title
     return f"{base} | Catchna"
 
@@ -4216,11 +4219,10 @@ def _deals_link(category: str | None, n: int, en: bool = False) -> str:
     if en:
         href = f"/en/deals?cat={e(category)}" if n else "/en/deals"
         what = f"{n} deals on {english.category(category).lower()} today" if n else "Today's deals"
-        return (f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: every discount checked on the store page, '
-                'not copied from it →</a>')
+        return f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: every price checked on the store page →</a>'
     href = f"/deals?cat={e(category)}" if n else "/deals"
     what = f"{count_ar(n, 'عرض')} على {pages.category_name(category)} النهارده" if n else "عروض النهارده"
-    return (f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: كل خصم فيها شفناه بعينا في صفحة المتجر ←</a>')
+    return (f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: كل سعر فيها شفناه بعينا في صفحة المتجر ←</a>')
 
 
 def _product_html(page: dict, site: str, hist: dict | None = None, index_links: list[dict] | None = None,
