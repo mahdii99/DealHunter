@@ -717,6 +717,11 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     _soften_guesses(plan, said)
     if plan["action"] == "search" and not plan["understood"]:  # (live 2026-12-10: a follow-up planned with no line)
         plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", shown)
+    if live and plan["action"] in ("search", "recommend") and (line := plan.get("understood") or reply):
+        # the line typed while the model wrote it ends with the whole line: the last piece streamed can be cut
+        # ("I'll pull the latest offers for the Infinix Note", live 2026-12-21: a number at the end of a piece waits
+        # in case it's a price being written, and a faster model's answer can win over the one that was streaming)
+        live(line)
     log.info("agent: plan %s -> %r", plan["action"], reply if plan["action"] != "search" else plan["request"])
     return plan
 

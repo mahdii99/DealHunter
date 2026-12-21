@@ -113,3 +113,20 @@ def test_preview_never_shows_other_models_of_a_named_model(monkeypatch):
                     "https://www.jumia.com.eg/infinix-note-60-pro-1.html")
     assert agent._preview(others + [right], plan, "Infinix NOTE 60 Pro", "", "x")
     assert [r["title"] for r in sent[-1]["results"]] == [right.title]
+
+
+def test_streamed_reply_line_ends_whole(monkeypatch):
+    """Live 2026-12-21: "Got it, I'll pull the latest offers for the Infinix Note" stayed on screen, cut."""
+    async def fake_ask(prompt, step="", on_text=None, **kw):
+        if on_text:
+            on_text('{"need_specs": [], "market_query": null, "reply": "Got it, I\'ll pull the latest offers for the Infinix Note 60')
+        return {"reply": "Got it, I'll pull the latest offers for the Infinix Note 60 Pro.", "action": "search",
+                "request": "Infinix NOTE 60 Pro", "web_queries": ["Infinix Note 60 Pro"], "market_query": None}
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    live = []
+    token = agent.REPLY.set(live.append)
+    try:
+        asyncio.run(agent.plan_turn([{"role": "user", "text": "Infinix NOTE 60 Pro"}]))
+    finally:
+        agent.REPLY.reset(token)
+    assert live[-1] == "Got it, I'll pull the latest offers for the Infinix Note 60 Pro."
