@@ -1,10 +1,10 @@
 # Once a week: noon's public product sitemaps (names and addresses, no prices) into the index searches use for their
 # "see it on noon" links (app/noon_index.py). 80 files, 20 per call (short requests suit the free server).
 # Same two repository secrets as scrape-prices.yml: SITE_URL and CRON_SECRET.
+# No schedule since 2026-12-21: noon's terms forbid reading its sitemaps (app/noon_index.py), and the server skips
+# the job unless NOON_LINKS=1.
 name: noon index
 on:
-  schedule:
-    - cron: "41 1 * * 5"   # Friday 03:41 Cairo
   workflow_dispatch:
 jobs:
   index:

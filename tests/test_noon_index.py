@@ -14,6 +14,7 @@ def _own_database(tmp_path, monkeypatch):
     monkeypatch.setattr(llm, "STATE_FILE", tmp_path / "llm_state.json")
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("NOON_LINKS", "1")  # switched off on the site (noon's terms), on for these tests
     yield
     db.close()
 
@@ -155,3 +156,18 @@ def test_a_storage_number_is_not_read_as_a_model_number():
     eng = english_words("Apple iPhone 16 Pro 256GB smartphone ايفون 16 برو 256")
     assert why_not("apple iphone 16 pro 256gb desert titanium", eng) is None
     assert why_not("apple iphone 16 pro max 256gb", eng) == "model"
+
+
+def test_noon_links_are_off_unless_switched_on(monkeypatch):
+    """noon's support said reading its sitemaps breaks its terms (2026-12-21): off by default, nothing fetched."""
+    _build()
+    product = {"brand": "Samsung", "kind": "smartphone", "model": "Galaxy A56"}
+    assert noon_index.links(product, mk="eg")
+    monkeypatch.delenv("NOON_LINKS")
+
+    def handler(request):
+        raise AssertionError("noon must not be read while switched off")
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    assert noon_index.links(product, mk="eg") == []
+    assert "skipped" in asyncio.run(noon_index.build(mk="EG", client=client))
+    assert "skipped" in asyncio.run(noon_index.probe())

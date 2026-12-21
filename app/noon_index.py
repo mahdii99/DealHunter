@@ -12,6 +12,11 @@ and when a shopper searches, show the few noon products that fit as a plain "see
 any price. Clicks on those links are counted (/go), which is the traffic noon's affiliate program asks for.
 
 probe() is kept to check again later whether noon answers our crawler.
+
+Switched off (2026-12-21): noon's affiliate support answered in writing that reading its public sitemap, even without
+prices, breaks clause 8.4 of its program terms (no automated tool or other method to collect data from its site).
+So nothing here runs unless NOON_LINKS=1 is set: no sitemap reading, no probe, no "see it on noon" links. Turn it
+back on only with noon's written approval (an official product feed would replace this module).
 """
 import asyncio
 import json
@@ -34,6 +39,14 @@ SITEMAP_INDEX = "https://noon-sitemap.storage.googleapis.com/sitemap-index.xml"
 SITEMAP_HOST = "https://noon-sitemap.storage.googleapis.com/"  # the files the index lists on www.noon.com/sitemap/
 EG_PDP = re.compile(r"sitemap-eg-pdp-\d+\.xml")
 EN_PRODUCT = re.compile(r"<loc>(https://www\.noon\.com/egypt-en/([^/<]*)/([A-Z0-9]+)/p/)</loc>")
+
+
+def enabled() -> bool:
+    """noon's links and sitemap reading are off unless NOON_LINKS=1 (see the note at the top)."""
+    return os.getenv("NOON_LINKS", "") == "1"
+
+
+OFF = {"skipped": "noon links are switched off (NOON_LINKS): noon's terms forbid reading its sitemaps"}
 
 
 def _file_url(loc: str) -> str:
@@ -86,6 +99,8 @@ def _page_summary(got: dict, url: str) -> dict:
 async def probe(pages: int = 20, pause: float = 3.0) -> dict:
     """Opens the sitemap index, one Egypt product sitemap and a sample of its product pages with our crawler name,
     one page at a time, and says what each answered. Nothing is saved."""
+    if not enabled():
+        return dict(OFF)
     out: dict = {"user_agent": BOT_HEADERS["User-Agent"]}
     async with httpx.AsyncClient() as client:
         idx = await _timed(client, SITEMAP_INDEX, 60)
@@ -179,6 +194,8 @@ async def _read_file(client: httpx.AsyncClient, address: str, country: str) -> l
 
 async def build(first: int = 0, last: int = PDP_FILES - 1, mk: str = "eg", client: httpx.AsyncClient | None = None) -> dict:
     """Reads sitemap files first..last (one at a time) into the index, each in place of what it had before."""
+    if not enabled():
+        return dict(OFF)
     mk = mk.lower()  # our market codes are "EG", "SA", ...
     country = MARKETS.get(mk)
     if not country:
@@ -283,7 +300,9 @@ def links(product: dict | None, codes: list[str] | None = None, mk: str | None =
     no model to judge it (query.why_not): the kind ("after shave balm" is not a perfume), every model number or chip
     the shopper wrote ("i5" never shows an i3 laptop), the variant (12 Pro, not 12 Pro+), accessories, copies,
     editions, the size. Used products are left out. [] when the request names no brand (too vague to point
-    anywhere)."""
+    anywhere), and always while noon links are switched off."""
+    if not enabled():
+        return []
     mk = (mk or market.current().code).lower()
     country = MARKETS.get(mk)
     p = product if isinstance(product, dict) else {}
