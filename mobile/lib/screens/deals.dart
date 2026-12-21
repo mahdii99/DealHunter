@@ -6,6 +6,7 @@ import '../api.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'coupons.dart';
 
 class DealsScreen extends StatefulWidget {
   const DealsScreen({super.key});
@@ -51,14 +52,20 @@ class _DealsScreenState extends State<DealsScreen> {
   @override
   Widget build(BuildContext context) {
     final all = _deals;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('عروض النهارده', style: TextStyle(fontWeight: FontWeight.w800)),
-        actions: const [ThemeButton()],
+    // the site's /deals and /coupons side by side, like its header tabs
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('عروض النهارده', style: TextStyle(fontWeight: FontWeight.w800)),
+          actions: const [ThemeButton()],
+          bottom: const TabBar(tabs: [Tab(text: 'العروض'), Tab(text: 'أكواد الخصم')]),
+        ),
+        body: TabBarView(children: [
+          all == null ? LoadState(error: _error, onRetry: _load) : RefreshIndicator(onRefresh: _load, child: _list(all)),
+          const CouponsScreen(embedded: true),
+        ]),
       ),
-      body: all == null
-          ? LoadState(error: _error, onRetry: _load)
-          : RefreshIndicator(onRefresh: _load, child: _list(all)),
     );
   }
 
@@ -104,8 +111,8 @@ class _DealsScreenState extends State<DealsScreen> {
             if (ok > 0 && ok < all.length)
               SegmentedButton<String>(
                 segments: [
-                  ButtonSegment(value: 'ok', label: Text('💯 خصم مؤكد (${arNum(ok)})')),
-                  ButtonSegment(value: 'store', label: Text('🏷️ خصومات المتاجر (${arNum(all.length - ok)})')),
+                  ButtonSegment(value: 'ok', label: Text('خصم مؤكد (${arNum(ok)})')),
+                  ButtonSegment(value: 'store', label: Text('المتاجر (${arNum(all.length - ok)})')),
                   const ButtonSegment(value: 'all', label: Text('الكل')),
                 ],
                 selected: {_kind},

@@ -1,11 +1,14 @@
 // One checked offer, with the same labels the site's result card shows (static/index.html card()).
 import 'package:material_ui/material_ui.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../api.dart';
 import '../theme.dart';
 import '../format.dart';
+import '../saved.dart';
 import '../session.dart';
 import 'common.dart';
+import 'price_chart.dart';
 
 const _cond = {'used': 'مستعمل', 'refurbished': 'مجدد', 'open box': 'أوبن بوكس', 'maybe used': 'اتأكد إنه جديد'};
 
@@ -140,8 +143,9 @@ class OfferCard extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 8),
-              _FollowButton(offer: p),
+              FollowButton(offer: p),
             ]),
+            if (url.startsWith('http')) OfferActions(offer: p, request: query),
           ]),
         ),
       ),
@@ -149,15 +153,15 @@ class OfferCard extends StatelessWidget {
   }
 }
 
-class _FollowButton extends StatefulWidget {
-  const _FollowButton({required this.offer});
+class FollowButton extends StatefulWidget {
+  const FollowButton({super.key, required this.offer});
   final Map<String, dynamic> offer;
 
   @override
-  State<_FollowButton> createState() => _FollowButtonState();
+  State<FollowButton> createState() => _FollowButtonState();
 }
 
-class _FollowButtonState extends State<_FollowButton> {
+class _FollowButtonState extends State<FollowButton> {
   bool _busy = false;
 
   @override
@@ -187,5 +191,94 @@ class _FollowButtonState extends State<_FollowButton> {
         );
       },
     );
+  }
+}
+
+const _reasons = {
+  'wrong_product': 'منتج تاني مش اللي طلبته',
+  'wrong_price': 'السعر غلط',
+  'bad_store': 'المتجر مش موثوق',
+  'sold_out': 'خلصان',
+  'other': 'حاجة تانية',
+};
+
+/// Under every result, like the site's card: its price history, save it, share it, or say it's wrong.
+class OfferActions extends StatelessWidget {
+  const OfferActions({super.key, required this.offer, this.request = ''});
+  final Map<String, dynamic> offer;
+  final String request;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final style = TextButton.styleFrom(
+      foregroundColor: cs.onSurfaceVariant,
+      minimumSize: const Size(48, 44),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      textStyle: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: ValueListenableBuilder<List<Map<String, dynamic>>>(
+        valueListenable: Saved.instance,
+        builder: (context, _, _) {
+          final saved = Saved.instance.has(offer['url']?.toString());
+          return Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            TextButton.icon(
+              style: style,
+              onPressed: () => showPriceHistory(context, offer),
+              icon: const Icon(Icons.show_chart_rounded, size: 18),
+              label: const Text('تاريخ السعر'),
+            ),
+            TextButton.icon(
+              style: style,
+              onPressed: () async {
+                final on = await Saved.instance.toggle(offer);
+                if (context.mounted) toast(context, on ? 'اتحفظ، هتلاقيه في «حسابي».' : 'شيلناه من المحفوظات.');
+              },
+              icon: Icon(saved ? Icons.bookmark_rounded : Icons.bookmark_border_rounded, size: 18),
+              label: Text(saved ? 'محفوظ' : 'احفظ'),
+            ),
+            IconButton(
+              tooltip: 'شارك',
+              color: cs.onSurfaceVariant,
+              onPressed: () => SharePlus.instance.share(ShareParams(
+                  text: '${offer['title']} - ${money(asNum(offer['price']))} (${offer['store']})\n${offer['url']}')),
+              icon: const Icon(Icons.share_outlined, size: 20),
+            ),
+            IconButton(
+              tooltip: 'النتيجة دي غلط',
+              color: cs.onSurfaceVariant,
+              onPressed: () => _report(context),
+              icon: const Icon(Icons.flag_outlined, size: 20),
+            ),
+          ]);
+        },
+      ),
+    );
+  }
+
+  Future<void> _report(BuildContext context) async {
+    final why = await showModalBottomSheet<String>(
+      context: context,
+      builder: (c) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text('إيه الغلط في النتيجة دي؟', style: Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700)),
+          ),
+          for (final e in _reasons.entries)
+            ListTile(title: Text(e.value), onTap: () => Navigator.pop(c, e.key)),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+    if (why == null) return;
+    try {
+      await Api.instance.report(why, offer, request);
+      if (context.mounted) toast(context, 'شكرًا، هنراجعها ونصلحها.');
+    } on ApiError catch (e) {
+      if (context.mounted) toast(context, e.friendly);
+    }
   }
 }

@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:image_picker/image_picker.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -12,6 +13,7 @@ import '../format.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'brands.dart';
+import 'prices.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 
@@ -34,6 +36,8 @@ class Turn {
   bool running = true;
   bool moreBusy = false;
   String moreStatus = '';
+  bool steering = false; // a message written while a search ran (ChatController.steer)
+  String? steerNote; // ... that the running search took: what we said about it
 }
 
 class ChatController extends ChangeNotifier {
@@ -58,6 +62,7 @@ class ChatController extends ChangeNotifier {
     _runId = null;
     running = null;
     turns.clear();
+    _queued = null;
     history = [];
     currentRequest = '';
     chatId = newId();
@@ -137,6 +142,90 @@ class ChatController extends ChangeNotifier {
     return [d['understood'], d['summary'], if (top.isNotEmpty) 'Shown: $top', d['ask_after']]
         .where((x) => x != null && x.toString().isNotEmpty)
         .join(' ');
+  }
+
+  /// A search is running (its first answer may be on screen with more stores still coming).
+  bool get searching => _runId != null;
+  (Turn, String)? _queued; // written while a search ran, sent once it ends
+
+  static const _steering = 'بضيف كلامك للطلب...';
+  static const _queuedNote = 'هدوّر على ده أول ما البحث اللي شغال يخلص...';
+
+  /// The shopper wrote while their search runs (the site's steer()): the server adds it to that search ("مقاس 44",
+  /// "سامسونج بس"), answers it when it's a question (the search goes on), or it's another request: then the old
+  /// search stops and this one starts.
+  Future<void> steer(String text) async {
+    text = text.trim();
+    final runId = _runId;
+    if (text.length < 2) return;
+    if (runId == null) return send(text);
+    final run = running ?? turns.lastWhere((t) => t.running, orElse: () => turns.last);
+    final note = Turn(text)
+      ..steering = true
+      ..status = _steering;
+    turns.add(note);
+    notifyListeners();
+    final ctx = history.length > 11 ? history.sublist(history.length - 11) : [...history];
+    if (run.d == null && run.reply.isNotEmpty) ctx.add({'role': 'assistant', 'text': run.reply}); // e.g. its question
+    Map<String, dynamic> r;
+    try {
+      r = await Api.instance.steer({
+        'messages': [...ctx, {'role': 'user', 'text': text}],
+        'request': currentRequest,
+        'shown': _shownResults(),
+        ..._lastBudget(),
+        'run_id': runId,
+      });
+    } catch (_) {
+      r = {'live': false};
+    }
+    if (r['applied'] == true && _runId == runId) {
+      history.add({'role': 'user', 'text': text});
+      note
+        ..steerNote = (r['reply'] ?? 'ضفت "$text" لطلبك وبراجع النتايج عليه، والنتيجة هتتحدث هنا لوحدها.').toString()
+        ..running = false;
+      notifyListeners();
+      return;
+    }
+    final answer = r['answer'];
+    if (answer is Map) {  // a question about the offers, or one back to the shopper: answered, the search goes on
+      final d = answer.cast<String, dynamic>();
+      history
+        ..add({'role': 'user', 'text': text})
+        ..add({'role': 'assistant', 'text': _cut(said(d), 1500)});
+      note
+        ..d = d
+        ..running = false;
+      notifyListeners();
+      return;
+    }
+    // another product: no use finishing the old one once it answered with the offers so far
+    final interim = run.d != null;
+    if (_runId == runId && (r['reason'] == 'new' || (interim && r['reason'] != 'ended'))) {
+      _stopRun();
+    } else if (_runId == runId) {
+      note.status = _queuedNote;
+      _queued = (note, text);
+      notifyListeners();
+      return;
+    }
+    note.steering = false;
+    send(text, into: note);
+  }
+
+  /// Drops the running search (the shopper asked for something else).
+  void _stopRun() {
+    _sub?.cancel();
+    if (_runId != null) Api.instance.stopRun(_runId!);
+    _runId = null;
+    final t = running ?? turns.where((x) => x.running && !x.steering).lastOrNull;
+    if (t != null) {
+      t.running = false;
+      if (t.d != null) t.d = {...t.d!, 'pending': false};
+      if (t.d == null && t.error == null) t.error = 'وقفت البحث ده عشان طلبك الجديد.';
+    }
+    running = null;
+    watch.stop();
   }
 
   /// Search with a photo: the server says what product it shows, then the normal search runs on those words in the
@@ -239,6 +328,12 @@ class ChatController extends ChangeNotifier {
       watch.stop();
       if (answered) _save();
       notifyListeners();
+      final q = _queued;
+      if (q != null && _runId == null && running == null) {
+        _queued = null;
+        q.$1.steering = false;
+        send(q.$2, into: q.$1);
+      }
     });
   }
 
@@ -356,11 +451,16 @@ class _SearchScreenState extends State<SearchScreen> {
   List<String> _ideas = _builtInIdeas;
   Timer? _tick;
   int _turnCount = 0;
+  final _speech = SpeechToText();
+  bool? _speechOk; // null: not asked yet
+  bool _listening = false;
+  String _heard = '';
 
   @override
   void initState() {
     super.initState();
     _c.addListener(_changed);
+    openSearchWith.addListener(_fromPrices);
     _tick = Timer.periodic(const Duration(seconds: 1), (_) {
       if (_c.running != null && mounted) setState(() {});
     });
@@ -372,6 +472,8 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   void dispose() {
     _c.removeListener(_changed);
+    openSearchWith.removeListener(_fromPrices);
+    _speech.cancel();
     _tick?.cancel();
     _text.dispose();
     _scroll.dispose();
@@ -424,12 +526,76 @@ class _SearchScreenState extends State<SearchScreen> {
     }
   }
 
+  /// "دوّر عليه في كل المتاجر" on a product's price page: a new chat searching that product.
+  void _fromPrices() {
+    final name = openSearchWith.value;
+    if (name == null || !mounted) return;
+    openSearchWith.value = null;
+    _c.newChat();
+    _c.send(name);
+  }
+
   void _send([String? text]) {
     final t = text ?? _text.text;
-    if (t.trim().isEmpty || _c.running != null) return;
+    if (t.trim().isEmpty) return;
     FocusScope.of(context).unfocus();
     _text.clear();
-    _c.send(t);
+    // written while a search runs: added to it, answered, or the next search (like the site)
+    if (_c.searching) {
+      _c.steer(t);
+    } else if (_c.running == null) {
+      _c.send(t);
+    }
+  }
+
+  /// The microphone: the phone's own speech recognition writes what the shopper says (free, like the site's), and
+  /// it's sent when they stop talking.
+  Future<void> _mic() async {
+    if (_listening) {
+      await _speech.stop();
+      return;
+    }
+    _speechOk ??= await _speech.initialize(
+      onStatus: (st) {
+        if ((st == 'done' || st == 'notListening') && _listening && mounted) _heardAll();
+      },
+      onError: (e) {
+        if (!mounted) return;
+        final failed = e.errorMsg != 'error_no_match' && e.errorMsg != 'error_speech_timeout';
+        if (failed && _heard.isEmpty) toast(context, 'مقدرناش نسمعك. اسمح للأبلكيشن يستخدم المايك وجرّب تاني.');
+        _heardAll();
+      },
+    );
+    if (_speechOk != true) {
+      _speechOk = null; // asked again next time (the shopper may allow the microphone in settings)
+      if (mounted) toast(context, 'مقدرناش نسمعك. اسمح للأبلكيشن يستخدم المايك وجرّب تاني.');
+      return;
+    }
+    _heard = '';
+    setState(() => _listening = true);
+    await _speech.listen(
+      onResult: (r) {
+        _heard = r.recognizedWords;
+        _text.value = TextEditingValue(text: _heard, selection: TextSelection.collapsed(offset: _heard.length));
+        if (r.finalResult) _heardAll();
+      },
+      listenOptions: SpeechListenOptions(
+        localeId: 'ar_EG',
+        partialResults: true,
+        cancelOnError: true,
+        listenMode: ListenMode.search,
+        listenFor: const Duration(seconds: 30),
+        pauseFor: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  void _heardAll() {
+    if (!_listening) return;
+    setState(() => _listening = false);
+    final t = _heard.trim();
+    _heard = '';
+    if (t.length >= 2) _send(t);
   }
 
   @override
@@ -464,56 +630,131 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _empty(ColorScheme cs) => ListView(padding: const EdgeInsets.all(24), children: [
-        const SizedBox(height: 24),
-        Icon(Icons.travel_explore_rounded, size: 56, color: cs.primary),
-        const SizedBox(height: 16),
-        Text('أرخص سعر لأي منتج في متاجر مصر',
-            textAlign: TextAlign.center, style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
-        const SizedBox(height: 8),
-        Text('اكتب عايز إيه بكلامك، وهندوّرلك في المتاجر ونتأكد من السعر من صفحة المنتج نفسها.',
-            textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.5)),
-        const SizedBox(height: 24),
-        Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
-          for (final s in _ideas) ActionChip(label: Text(s), onPressed: () => _send(s)),
-        ]),
-      ]);
+  Widget _empty(ColorScheme cs) {
+    final b = Brand.of(context);
+    Widget trust(IconData icon, String text) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: Row(children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(color: b.soft, borderRadius: BorderRadius.circular(10)),
+              child: Icon(icon, size: 18, color: b.ink),
+            ),
+            const SizedBox(width: 12),
+            Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w500))),
+          ]),
+        );
+    return ListView(padding: const EdgeInsets.fromLTRB(20, 28, 20, 20), children: [
+      Center(
+        child: Container(
+          width: 72,
+          height: 72,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            gradient: LinearGradient(colors: [b.soft, cs.surface], begin: Alignment.topCenter, end: Alignment.bottomCenter),
+          ),
+          child: Icon(Icons.travel_explore_rounded, size: 38, color: cs.primary),
+        ),
+      ),
+      const SizedBox(height: 16),
+      Text('أرخص سعر لأي منتج في متاجر مصر',
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, height: 1.3)),
+      const SizedBox(height: 8),
+      Text('اكتب أو قول عايز إيه بكلامك، أو صوّر المنتج. هندوّرلك في المتاجر ونتأكد من السعر من صفحة المنتج نفسها.',
+          textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.55)),
+      const SizedBox(height: 20),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Column(children: [
+            trust(Icons.verified_outlined, 'كل سعر بنعرضه شفناه في صفحة المتجر نفسه'),
+            trust(Icons.storefront_outlined, 'أمازون ونون وجوميا وبي تك ومتاجر تانية'),
+            trust(Icons.notifications_active_outlined, 'تابع السعر ونبلغك أول ما ينزل'),
+          ]),
+        ),
+      ),
+      const SizedBox(height: 20),
+      Text('جرّب تكتب', style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600, fontSize: 13)),
+      const SizedBox(height: 8),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final s in _ideas)
+          ActionChip(
+            avatar: Icon(Icons.search_rounded, size: 16, color: cs.onSurfaceVariant),
+            label: Text(s),
+            onPressed: () => _send(s),
+          ),
+      ]),
+    ]);
+  }
 
   Widget _composer(ColorScheme cs) {
-    final busy = _c.running != null;
+    // a search running: the shopper can still write (added to it, or the next search), but not send a photo
+    final busy = _c.running != null || _c.searching;
     return SafeArea(
       top: false,
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+        padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
         decoration: BoxDecoration(color: cs.surface, border: Border(top: BorderSide(color: cs.outlineVariant))),
-        child: Row(children: [
+        child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Expanded(
-            child: TextField(
-              controller: _text,
-              enabled: !busy,
-              minLines: 1,
-              maxLines: 4,
-              maxLength: 600,
-              textInputAction: TextInputAction.send,
-              onSubmitted: (_) => _send(),
-              decoration: InputDecoration(
-                counterText: '',
-                hintText: busy ? 'استنى لحد ما أخلص البحث...' : 'عايز تشتري إيه؟',
-                filled: true,
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(24), borderSide: BorderSide.none),
-                contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+            child: Container(
+              decoration: BoxDecoration(
+                color: cs.surfaceContainer,
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(color: _listening ? Brand.of(context).deal : cs.outlineVariant, width: _listening ? 1.6 : 1),
               ),
+              child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                Expanded(
+                  child: TextField(
+                    controller: _text,
+                    minLines: 1,
+                    maxLines: 4,
+                    maxLength: 600,
+                    textInputAction: TextInputAction.send,
+                    onSubmitted: (_) => _send(),
+                    decoration: InputDecoration(
+                      counterText: '',
+                      hintText: _listening
+                          ? 'سامعك... اتكلم'
+                          : busy
+                              ? 'زوّد على طلبك أو اسأل وأنا بدوّر...'
+                              : 'عايز تشتري إيه؟',
+                      filled: false,
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      contentPadding: const EdgeInsetsDirectional.fromSTEB(18, 14, 4, 14),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  onPressed: _mic,
+                  isSelected: _listening,
+                  style: _listening
+                      ? IconButton.styleFrom(backgroundColor: Brand.of(context).deal, foregroundColor: cs.surface)
+                      : null,
+                  icon: Icon(_listening ? Icons.stop_rounded : Icons.mic_none_rounded),
+                  tooltip: _listening ? 'وقّف التسجيل' : 'اتكلم بدل ما تكتب',
+                ),
+                IconButton(
+                  onPressed: busy ? null : _photo,
+                  icon: const Icon(Icons.photo_camera_outlined),
+                  tooltip: 'دوّر بصورة المنتج',
+                ),
+              ]),
             ),
           ),
-          IconButton(
-            onPressed: busy ? null : _photo,
-            icon: const Icon(Icons.photo_camera_outlined),
-            tooltip: 'دوّر بصورة المنتج',
-          ),
-          IconButton.filled(
-            onPressed: busy ? null : _send,
-            icon: const Icon(Icons.search_rounded),
-            tooltip: 'دوّر',
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 52,
+            height: 52,
+            child: IconButton.filled(
+              onPressed: _send,
+              icon: const Icon(Icons.arrow_upward_rounded),
+              tooltip: busy ? 'ابعت' : 'دوّر',
+            ),
           ),
         ]),
       ),
@@ -553,7 +794,9 @@ class _SearchScreenState extends State<SearchScreen> {
           ]),
         ),
       ),
-      if (t.error != null) ...[
+      if (t.steerNote != null)
+        _hint(t.steerNote!)
+      else if (t.error != null) ...[
         // what we understood and the offers already checked stay above the error, like on the site
         if (t.reply.isNotEmpty) _sum(t.reply),
         if (t.early != null) ..._early(t.early!).skip(1),  // (without "still searching": it stopped)

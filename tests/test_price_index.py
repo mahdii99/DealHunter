@@ -94,3 +94,27 @@ def test_no_trend_without_history():
         _tv(f"tv-{n}", f"{b} Smart X{n} 50 Inch", b, 10000 + n * 1000)
     html = TestClient(main.app).get("/prices/tvs").text
     assert "لسه بنجمع" in html and "الأسعار نازلة" not in html and "الأسعار طالعة" not in html
+
+
+def test_the_phone_app_gets_the_same_price_pages_as_json():
+    """mahdy 2026-12-21: every service of the site in the app: /p, /prices and /guides as JSON for its own screens."""
+    _tv("samsung-55", "Samsung Crystal 55 Inch", "Samsung", 18000, then=20000)
+    _tv("lg-55", "LG UHD 55 Inch", "LG", 17000, then=19000)
+    _tv("tcl-55", "TCL P7 55 Inch", "TCL", 15000, then=16500)
+    _tv("old-55", "Sharp 55 Inch", "Sharp", 9000, checked=time.time() - 30 * 3600)
+    c = TestClient(main.app)
+    home = c.get("/api/prices").json()
+    tvs = next(s for s in home["sections"] if s["path"] == "tvs")
+    assert tvs["count"] == 3 and tvs["low"] == 15000 and tvs["label"] == "شاشات"
+    assert [g["path"] for g in tvs["children"]["size"]] == ["tvs/55-inch"]
+    assert isinstance(home["guides"], list)
+    size = c.get("/api/prices/tvs/55-inch").json()
+    assert [i["slug"] for i in size["items"]] == ["tcl-55", "lg-55", "samsung-55"]  # cheapest first, old check gone
+    assert size["items"][0]["store_name"] and size["advice"]["kind"] == "wait"
+    assert c.get("/api/prices/tvs/90-inch").status_code == 404
+    p = c.get("/api/products/lg-55").json()
+    assert p["name"] == "LG UHD 55 Inch" and p["category_name"] == "شاشات"
+    o = p["offers"][0]
+    assert o["price"] == 17000 and o["url"].endswith("/lg-55") and [h["price"] for h in o["history"]] == [19000]
+    assert c.get("/api/products/no-such-thing").status_code == 404
+    assert c.get("/api/guides/no-such-guide").status_code == 404

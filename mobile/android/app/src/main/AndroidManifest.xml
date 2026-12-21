@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- the app talks to our server -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- the chat's microphone: the phone's own speech recognition writes what the shopper says (speech_to_text) -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
         android:label="Catchna"
         android:name="${applicationName}"
@@ -52,6 +54,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW"/>
             <data android:scheme="https"/>
+        </intent>
+        <!-- the phone's speech recognition service (Android 11+ can't see it without this) -->
+        <intent>
+            <action android:name="android.speech.RecognitionService"/>
         </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>

@@ -3,9 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import 'screens/account.dart';
 import 'screens/brands.dart';
-import 'screens/coupons.dart';
 import 'screens/deals.dart';
+import 'screens/prices.dart';
 import 'screens/search.dart';
+import 'saved.dart';
 import 'session.dart';
 import 'theme.dart';
 import 'updates.dart';
@@ -16,6 +17,7 @@ const appName = 'Catchna';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ThemeChoice.instance.load(); // light/dark as the shopper left it, before the first frame
+  Saved.instance.load();
   Session.instance.start();
   runApp(const ScoutApp());
 }
@@ -58,18 +60,24 @@ class _HomeState extends State<Home> {
     super.initState();
     // the chat's "شوف حاجات شبهها من البراندات المصرية" opens the brands tab on that photo's look-alikes
     openBrandsLook.addListener(_toBrands);
+    openSearchWith.addListener(_toSearch); // a product's "دوّر عليه في كل المتاجر"
     newerBuild().then((yes) {
       if (yes && mounted) setState(() => _update = true);
     });
   }
 
   void _toBrands() {
-    if (openBrandsLook.value != null && mounted) setState(() => _tab = 2);
+    if (openBrandsLook.value != null && mounted) setState(() => _tab = 3);
+  }
+
+  void _toSearch() {
+    if (openSearchWith.value != null && mounted) setState(() => _tab = 0);
   }
 
   @override
   void dispose() {
     openBrandsLook.removeListener(_toBrands);
+    openSearchWith.removeListener(_toSearch);
     super.dispose();
   }
 
@@ -101,8 +109,8 @@ class _HomeState extends State<Home> {
                 children: [
                   const SearchScreen(),
                   const DealsScreen(),
+                  const PricesScreen(),
                   const BrandsScreen(),
-                  const CouponsScreen(),
                   AccountScreen(openSearch: () => setState(() => _tab = 0)),
                 ],
               ),
@@ -116,21 +124,21 @@ class _HomeState extends State<Home> {
           selectedIndex: _tab,
           onDestinationSelected: (i) => setState(() => _tab = i),
           destinations: [
-            const NavigationDestination(icon: Icon(Icons.search_rounded), label: 'دوّر'),
+            const NavigationDestination(icon: Icon(Icons.search_rounded), selectedIcon: Icon(Icons.manage_search_rounded), label: 'دوّر'),
             const NavigationDestination(
               icon: Icon(Icons.local_offer_outlined),
               selectedIcon: Icon(Icons.local_offer),
               label: 'العروض',
             ),
             const NavigationDestination(
+              icon: Icon(Icons.insights_outlined),
+              selectedIcon: Icon(Icons.insights_rounded),
+              label: 'الأسعار',
+            ),
+            const NavigationDestination(
               icon: Icon(Icons.checkroom_outlined),
               selectedIcon: Icon(Icons.checkroom),
               label: 'براندات',
-            ),
-            const NavigationDestination(
-              icon: Icon(Icons.confirmation_number_outlined),
-              selectedIcon: Icon(Icons.confirmation_number),
-              label: 'كوبونات',
             ),
             NavigationDestination(
               icon: Badge(

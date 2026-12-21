@@ -396,4 +396,38 @@ class Api {
     }
     return [];
   }
+
+  // ---- the site's price pages (/p, /prices, /guides), as JSON for the app's own screens ----
+  Future<Map<String, dynamic>> prices() => get('/api/prices');
+  Future<Map<String, dynamic>> priceGroup(String path) => get('/api/prices/$path');
+  Future<Map<String, dynamic>> product(String slug) => get('/api/products/$slug');
+  Future<Map<String, dynamic>> guide(String slug) => get('/api/guides/$slug');
+
+  /// One store page's saved prices (the site's "تاريخ السعر" under a result): points, svg, verdict.
+  Future<Map<String, dynamic>> history(String url, {num? price, num? old}) {
+    final q = Uri(queryParameters: {
+      'url': url,
+      if (price != null) 'price': '$price',
+      if (old != null && price != null && old > price) 'old': '$old',
+    }).query;
+    return get('/api/history?$q');
+  }
+
+  /// The shopper wrote while their search runs: the server adds it to that search, answers it, or says it's new.
+  Future<Map<String, dynamic>> steer(Map<String, dynamic> turn) async =>
+      (await post('/api/chat/steer', turn)) as Map<String, dynamic>;
+
+  /// "النتيجة دي غلط": saved for review, like the site's report button.
+  Future<void> report(String reason, Map<String, dynamic> offer, String request) => post('/api/report', {
+        'reason': reason,
+        'request': request,
+        'url': offer['url'] ?? '',
+        'store': offer['store'] ?? '',
+        'title': (offer['title'] ?? '').toString().length > 300 ? (offer['title'] as String).substring(0, 300) : offer['title'] ?? '',
+        'price': offer['price'],
+      });
+
+  /// The complaints & suggestions box (the site's feedback sheet and /contact page).
+  Future<void> feedback(String kind, String message, String contact) =>
+      post('/api/feedback', {'kind': kind, 'message': message, 'contact': contact, 'lang': 'ar'});
 }

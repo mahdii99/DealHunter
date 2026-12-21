@@ -3962,6 +3962,88 @@ async def guide_page(request: Request, slug: str = UrlPart(..., max_length=80, p
                     media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
+# ---------- the same price pages for the phone app (mahdy 2026-12-21: every service of the site in the app) ----------
+# /p, /prices and /guides as JSON: the app draws them natively from the same price index and product pages.
+
+def _index_item(i: dict) -> dict:
+    """One product of the price index as the app shows it (its cheapest checked offer, where its price is going)."""
+    return {k: i.get(k) for k in ("slug", "name", "brand", "category", "price", "high", "store", "checked_at",
+                                  "offers", "stores", "change", "at_low", "days", "image")} | {
+        "store_name": _store_name(i)}
+
+
+def _index_group(g: dict, items: bool = False) -> dict:
+    out = {k: g.get(k) for k in ("path", "section", "facet", "label", "count", "low", "high", "avg", "median",
+                                 "stores", "advice")} | {"section_label": pages.category_name(g["section"])}
+    if items:
+        out["items"] = [_index_item(i) for i in g["items"]]
+    return out
+
+
+def _index_children(index: dict, section: str) -> dict:
+    return {f: [_index_group(c) for c in priceindex.children(index, section, f)] for f in ("brand", "size")}
+
+
+@app.get("/api/prices")
+async def prices_api():
+    """Every section of the price index with its brand and size pages (the app's "الأسعار" tab)."""
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    return {"sections": [_index_group(g) | {"children": _index_children(index, g["section"])}
+                         for g in priceindex.sections(index)],
+            "guides": [{"slug": g["slug"], "title": g["title"], "count": len(items),
+                        "from": min(i["price"] for i in items)} for g, items in guides.available(index)]}
+
+
+@app.get("/api/prices/{section}")
+@app.get("/api/prices/{section}/{facet}")
+async def price_group_api(section: str = UrlPart(..., max_length=40, pattern="^[a-z0-9_-]+$"),
+                          facet: str | None = None):
+    """One section of the price index, or one brand or size in it, with its products cheapest first."""
+    if facet is not None and not re.fullmatch(r"[a-z0-9-]{1,40}", facet):
+        raise HTTPException(404)
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    path = section + (f"/{facet}" if facet else "")
+    if path not in index:
+        raise HTTPException(404, "مفيش صفحة أسعار بالاسم ده دلوقتي")
+    return _index_group(index[path], items=True) | {"children": _index_children(index, index[path]["section"])}
+
+
+@app.get("/api/products/{slug}")
+async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9-]+$")):
+    """One product's checked prices in every store, each with its price history (the site's /p/<slug>)."""
+    page = await _db(pages.get, slug)
+    if not page or not pages.named_page(page):
+        raise HTTPException(404, "مفيش صفحة للمنتج ده")
+    page = await pages.refresh(page)  # checked over an hour ago: its store pages are opened again, like the site
+    offers = pages.fresh_offers(page)
+    hist = await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}
+    index = _PRICE_INDEX.get("index") or {}
+    out = []
+    for o in offers:
+        points = (hist or {}).get(o["url"]) or []
+        out.append({"title": o["title"], "store": o["store"], "store_name": _store_name(o), "url": o["url"],
+                    "price": o["price"], "old_price": o.get("old_price"), "image": o.get("image") or "",
+                    "checked_at": o.get("checked_at"),
+                    "verdict": pricechart.verdict(points, o["price"], o.get("old_price")),
+                    "history": [{"price": p["price"], "seen_at": p["seen_at"]} for p in points]})
+    return {"slug": page["slug"], "name": page["name"], "brand": page.get("brand") or "",
+            "category": page["category"], "category_name": pages.category_name(page["category"]),
+            "offers": out, "index": [_index_group(g) for g in priceindex.for_product(index, page)],
+            "deals": _deals_in(await _deals_now(), page.get("category"))}
+
+
+@app.get("/api/guides/{slug}")
+async def guide_api(slug: str = UrlPart(..., max_length=80, pattern="^[a-z0-9-]+$")):
+    """A buying guide: its written advice and the checked products in its band (the site's /guides/<slug>)."""
+    guide = guides.get(slug)
+    if not guide:
+        raise HTTPException(404, "مفيش دليل بالاسم ده")
+    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    return {"slug": guide["slug"], "title": guide["title"], "intro": guide["intro"],
+            "points": [{"title": h, "text": t} for h, t in guide["points"]],
+            "items": [_index_item(i) for i in guides.items_for(guide, index)]}
+
+
 def _guides_html(index: dict, guide: dict | None, site: str) -> str:
     from html import escape as e
     from time import gmtime, strftime

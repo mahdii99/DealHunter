@@ -1,0 +1,613 @@
+// The site's price pages in the app: the price index (/prices: each section's prices today and where they're going,
+// by brand and size), every product's checked prices in each store with its price history (/p/<slug>), and the
+// buying guides (/guides). Same data as the site (GET /api/prices, /api/products/<slug>, /api/guides/<slug>):
+// only prices read on the store page itself.
+import 'package:material_ui/material_ui.dart';
+
+import '../api.dart';
+import '../format.dart';
+import '../theme.dart';
+import '../widgets/common.dart';
+import '../widgets/offer_card.dart';
+import '../widgets/price_chart.dart';
+
+/// A product name to search in the chat tab ("دوّر عليه في كل المتاجر"): main.dart switches tabs, the chat sends it.
+final ValueNotifier<String?> openSearchWith = ValueNotifier<String?>(null);
+
+const _icons = <String, IconData>{
+  'phones': Icons.smartphone_rounded,
+  'tvs': Icons.tv_rounded,
+  'washers': Icons.local_laundry_service_outlined,
+  'fridges': Icons.kitchen_outlined,
+  'laptops': Icons.laptop_mac_rounded,
+  'acs': Icons.ac_unit_rounded,
+  'tablets': Icons.tablet_mac_rounded,
+  'headphones': Icons.headphones_rounded,
+  'smartwatches': Icons.watch_outlined,
+};
+
+List<Map<String, dynamic>> _maps(dynamic v) =>
+    (v as List? ?? []).whereType<Map>().map((m) => m.cast<String, dynamic>()).toList();
+
+class PricesScreen extends StatefulWidget {
+  const PricesScreen({super.key});
+
+  @override
+  State<PricesScreen> createState() => _PricesScreenState();
+}
+
+class _PricesScreenState extends State<PricesScreen> {
+  Map<String, dynamic>? _d;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final d = await Api.instance.prices();
+      if (mounted) setState(() => _d = d);
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _error = e.friendly);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = _d;
+    return Scaffold(
+      appBar: AppBar(title: const Text('الأسعار', style: TextStyle(fontWeight: FontWeight.w800)), actions: const [ThemeButton()]),
+      body: d == null ? LoadState(error: _error, onRetry: _load) : RefreshIndicator(onRefresh: _load, child: _body(d)),
+    );
+  }
+
+  Widget _body(Map<String, dynamic> d) {
+    final cs = Theme.of(context).colorScheme;
+    final sections = _maps(d['sections']);
+    final guides = _maps(d['guides']);
+    if (sections.isEmpty) {
+      return ListView(children: const [
+        SizedBox(height: 120),
+        LoadState(empty: 'لسه بنجمع الأسعار من صفحات المتاجر. ارجع كمان شوية.'),
+      ]);
+    }
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      Text('أسعار السوق النهارده', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+      const SizedBox(height: 4),
+      Text('كل سعر هنا قريناه من صفحة المنتج في المتجر نفسه، ومتوسط كل قسم واتجاهه من تاريخ الأسعار.',
+          style: TextStyle(color: cs.onSurfaceVariant, height: 1.5, fontSize: 13.5)),
+      const SizedBox(height: 16),
+      for (final s in sections) ...[_SectionCard(s), const SizedBox(height: 10)],
+      if (guides.isNotEmpty) ...[
+        const SizedBox(height: 14),
+        Text('أدلة الشراء', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 2),
+        Text('إيه اللي يفرق فعلًا قبل ما تدفع، مع أسعار اتأكدنا منها.',
+            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
+        const SizedBox(height: 8),
+        for (final g in guides)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Card(
+              child: ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                leading: CircleAvatar(
+                    backgroundColor: Brand.of(context).soft,
+                    child: Icon(Icons.menu_book_rounded, color: Brand.of(context).ink, size: 20)),
+                title: Text(g['title']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('${countAr(asNum(g['count']) ?? 0, 'منتج')}، من ${money(asNum(g['from']))}'),
+                trailing: const Icon(Icons.chevron_left_rounded),
+                onTap: () => Navigator.of(context)
+                    .push(MaterialPageRoute<void>(builder: (_) => GuideScreen(g['slug'].toString(), g['title'].toString()))),
+              ),
+            ),
+          ),
+      ],
+    ]);
+  }
+}
+
+/// Where a group's prices are going ("اشتري ولا استنى"), with its own icon: never colour alone.
+class _Advice extends StatelessWidget {
+  const _Advice(this.a, {this.compact = false});
+  final Map<String, dynamic> a;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final kind = a['kind'];
+    final b = Brand.of(context);
+    final (IconData icon, String label, Color fg, Color bg) = switch (kind) {
+      'buy' => (Icons.shopping_cart_checkout_rounded, 'وقت كويس تشتري', b.ink, b.soft),
+      'wait' => (Icons.trending_down_rounded, 'الأسعار نازلة', b.deal, b.dealSoft),
+      _ => (Icons.trending_flat_rounded, 'الأسعار ثابتة', Theme.of(context).colorScheme.onSurfaceVariant,
+          Theme.of(context).colorScheme.surfaceContainerHighest),
+    };
+    if (compact) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 14, color: fg),
+          const SizedBox(width: 4),
+          Text(label, style: TextStyle(fontSize: 11.5, color: fg, fontWeight: FontWeight.w600)),
+        ]),
+      );
+    }
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(14)),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Icon(icon, color: fg, size: 20),
+        const SizedBox(width: 10),
+        Expanded(child: Text(a['text']?.toString() ?? '', style: TextStyle(color: fg, height: 1.5, fontWeight: FontWeight.w500))),
+      ]),
+    );
+  }
+}
+
+class _SectionCard extends StatelessWidget {
+  const _SectionCard(this.s);
+  final Map<String, dynamic> s;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final advice = s['advice'];
+    return Card(
+      child: InkWell(
+        onTap: () => openGroup(context, s['path'].toString(), s['label'].toString()),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Row(children: [
+            Container(
+              width: 48,
+              height: 48,
+              decoration: BoxDecoration(color: Brand.of(context).soft, borderRadius: BorderRadius.circular(14)),
+              child: Icon(_icons[s['section']] ?? Icons.category_outlined, color: Brand.of(context).ink),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(s['label']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+                const SizedBox(height: 2),
+                Text('${countAr(asNum(s['count']) ?? 0, 'منتج')}، من ${money(asNum(s['low']))}',
+                    style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
+                Text('متوسط السعر ${money(asNum(s['avg']))}', style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13)),
+                if (advice is Map) ...[const SizedBox(height: 6), _Advice(advice.cast<String, dynamic>(), compact: true)],
+              ]),
+            ),
+            const Icon(Icons.chevron_left_rounded),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+void openGroup(BuildContext context, String path, String label) =>
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PriceGroupScreen(path, label)));
+
+void openProduct(BuildContext context, String slug, String name) =>
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ProductScreen(slug, name)));
+
+/// One section of the index, or one brand or size in it: the summary, the advice and the products cheapest first.
+class PriceGroupScreen extends StatefulWidget {
+  const PriceGroupScreen(this.path, this.label, {super.key});
+  final String path, label;
+
+  @override
+  State<PriceGroupScreen> createState() => _PriceGroupScreenState();
+}
+
+class _PriceGroupScreenState extends State<PriceGroupScreen> {
+  Map<String, dynamic>? _d;
+  String? _error;
+  late String _path = widget.path;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final d = await Api.instance.priceGroup(_path);
+      if (mounted) setState(() => _d = d);
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _error = e.friendly);
+    }
+  }
+
+  void _go(String path) {
+    if (path == _path) return;
+    setState(() {
+      _path = path;
+      _d = null;
+    });
+    _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = _d;
+    return Scaffold(
+      appBar: AppBar(title: Text('أسعار ${d?['label'] ?? widget.label}'), actions: const [ThemeButton()]),
+      body: d == null ? LoadState(error: _error, onRetry: _load) : RefreshIndicator(onRefresh: _load, child: _body(d)),
+    );
+  }
+
+  Widget _body(Map<String, dynamic> d) {
+    final cs = Theme.of(context).colorScheme;
+    final items = _maps(d['items']);
+    final ch = (d['children'] as Map?)?.cast<String, dynamic>() ?? {};
+    final section = d['section']?.toString() ?? '';
+    final brands = _maps(ch['brand']), sizes = _maps(ch['size']);
+    Widget chips(String title, List<Map<String, dynamic>> list) => list.isEmpty
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(title, style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 40,
+                child: ListView(scrollDirection: Axis.horizontal, children: [
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 6),
+                    child: ChoiceChip(label: const Text('الكل'), selected: _path == section, onSelected: (_) => _go(section)),
+                  ),
+                  for (final g in list)
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 6),
+                      child: ChoiceChip(
+                        label: Text('${(g['label'] ?? '').toString().replaceFirst('${d['section_label'] ?? ''} ', '')} (${arNum(asNum(g['count']) ?? 0)})'),
+                        selected: _path == g['path'],
+                        onSelected: (_) => _go(g['path'].toString()),
+                      ),
+                    ),
+                ]),
+              ),
+            ]),
+          );
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      Row(children: [
+        _Tile('أقل سعر', money(asNum(d['low']))),
+        const SizedBox(width: 8),
+        _Tile('متوسط السعر', money(asNum(d['avg']))),
+        const SizedBox(width: 8),
+        _Tile('أعلى سعر', money(asNum(d['high']))),
+      ]),
+      const SizedBox(height: 6),
+      Text('${countAr(asNum(d['count']) ?? 0, 'منتج')} في ${countAr(asNum(d['stores']) ?? 0, 'متجر')}، كل الأسعار من صفحة المتجر',
+          style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+      if (d['advice'] is Map) ...[const SizedBox(height: 12), _Advice((d['advice'] as Map).cast<String, dynamic>())],
+      chips('البراند', brands),
+      chips('المقاس', sizes),
+      const SizedBox(height: 14),
+      for (final i in items) ...[ProductRow(i), const SizedBox(height: 8)],
+    ]);
+  }
+}
+
+class _Tile extends StatelessWidget {
+  const _Tile(this.label, this.value);
+  final String label, value;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+        decoration: BoxDecoration(
+            color: cs.surfaceContainer, borderRadius: BorderRadius.circular(14), border: Border.all(color: cs.outlineVariant)),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(label, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          const SizedBox(height: 2),
+          FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: AlignmentDirectional.centerStart,
+              child: Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 16))),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A product of the index: its cheapest checked price, the store, how many stores, and where its price went.
+class ProductRow extends StatelessWidget {
+  const ProductRow(this.i, {super.key});
+  final Map<String, dynamic> i;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final change = asNum(i['change']);
+    final stores = asNum(i['stores'])?.toInt() ?? 1;
+    return Card(
+      child: InkWell(
+        onTap: () => openProduct(context, i['slug'].toString(), i['name'].toString()),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(children: [
+            ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(color: Colors.white, child: StoreImage(i['image']?.toString(), size: 72))),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(i['name']?.toString() ?? '',
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, height: 1.35)),
+                const SizedBox(height: 4),
+                Row(children: [
+                  Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: cs.primary)),
+                  if (change != null && change.abs() >= .01) ...[
+                    const SizedBox(width: 8),
+                    Icon(change < 0 ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
+                        size: 14, color: change < 0 ? Brand.of(context).ok : Brand.of(context).deal),
+                    Text(pct((change * 100).abs()),
+                        style: TextStyle(fontSize: 12, color: change < 0 ? Brand.of(context).ok : Brand.of(context).deal)),
+                  ],
+                ]),
+                Text(
+                    stores > 1
+                        ? 'أرخص سعر في ${i['store_name'] ?? i['store']}، من ${countAr(stores, 'متجر')}'
+                        : 'في ${i['store_name'] ?? i['store']}',
+                    style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+              ]),
+            ),
+            const Icon(Icons.chevron_left_rounded),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// One product's checked price in every store, each with its price history (the site's /p/{slug}).
+class ProductScreen extends StatefulWidget {
+  const ProductScreen(this.slug, this.name, {super.key});
+  final String slug, name;
+
+  @override
+  State<ProductScreen> createState() => _ProductScreenState();
+}
+
+class _ProductScreenState extends State<ProductScreen> {
+  Map<String, dynamic>? _d;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final d = await Api.instance.product(widget.slug);
+      if (mounted) setState(() => _d = d);
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _error = e.friendly);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = _d;
+    return Scaffold(
+      appBar: AppBar(title: const Text('سعره في المتاجر'), actions: const [ThemeButton()]),
+      body: d == null ? LoadState(error: _error, onRetry: _load) : RefreshIndicator(onRefresh: _load, child: _body(d)),
+    );
+  }
+
+  Widget _body(Map<String, dynamic> d) {
+    final cs = Theme.of(context).colorScheme;
+    final offers = _maps(d['offers']);
+    final name = d['name']?.toString() ?? widget.name;
+    final stores = offers.map((o) => o['store_name']).toSet().length;
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      Text('سعر $name في مصر', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, height: 1.35)),
+      const SizedBox(height: 6),
+      Text(
+          offers.isEmpty
+              ? 'مفيش سعر اتأكدنا منه دلوقتي للمنتج ده. بنراجع الأسعار من صفحات المتاجر كل ساعتين.'
+              : 'أرخص سعر اتأكدنا منه: ${money(asNum(offers.first['price']))} في ${offers.first['store_name']}'
+                  '${offers.length > 1 ? '، من ${countAr(offers.length, 'عرض')} في ${countAr(stores, 'متجر')}.' : '.'}',
+          style: TextStyle(color: cs.onSurfaceVariant, height: 1.5)),
+      const SizedBox(height: 14),
+      for (var n = 0; n < offers.length; n++) ...[_OfferBox(offers[n], best: n == 0 && offers.length > 1), const SizedBox(height: 10)],
+      if (offers.isNotEmpty)
+        Text('فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.',
+            style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant, height: 1.5)),
+      for (final g in _maps(d['index'])) ...[
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.insights_rounded),
+            title: Text('قارن بأسعار ${g['label']}'),
+            subtitle: Text('${countAr(asNum(g['count']) ?? 0, 'منتج')}، المتوسط ${money(asNum(g['avg']))}'),
+            trailing: const Icon(Icons.chevron_left_rounded),
+            onTap: () => openGroup(context, g['path'].toString(), g['label'].toString()),
+          ),
+        ),
+      ],
+      const SizedBox(height: 16),
+      FilledButton.icon(
+        onPressed: () {
+          openSearchWith.value = name;
+          Navigator.of(context).popUntil((r) => r.isFirst);
+        },
+        icon: const Icon(Icons.travel_explore_rounded),
+        label: const Text('دوّر عليه في كل المتاجر دلوقتي'),
+        style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
+      ),
+    ]);
+  }
+}
+
+class _OfferBox extends StatefulWidget {
+  const _OfferBox(this.o, {this.best = false});
+  final Map<String, dynamic> o;
+  final bool best;
+
+  @override
+  State<_OfferBox> createState() => _OfferBoxState();
+}
+
+class _OfferBoxState extends State<_OfferBox> {
+  bool _chart = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final o = widget.o;
+    final cs = Theme.of(context).colorScheme;
+    final price = asNum(o['price']), old = asNum(o['old_price']);
+    final url = o['url']?.toString() ?? '';
+    final hist = _maps(o['history']);
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: widget.best ? cs.primary : cs.outlineVariant, width: widget.best ? 1.6 : 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Container(color: Colors.white, child: StoreImage(o['image']?.toString(), size: 76))),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Flexible(child: Text(o['store_name']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w700))),
+                  if (widget.best) ...[const SizedBox(width: 6), const Badge2('أرخص سعر', kind: BadgeKind.ok)],
+                ]),
+                Text(o['title']?.toString() ?? '',
+                    maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+                const SizedBox(height: 4),
+                Wrap(crossAxisAlignment: WrapCrossAlignment.end, spacing: 8, children: [
+                  Text(money(price), style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: cs.primary)),
+                  if (old != null && price != null && old > price)
+                    Text(money(old),
+                        style: TextStyle(decoration: TextDecoration.lineThrough, color: cs.onSurfaceVariant, fontSize: 13)),
+                ]),
+                Row(children: [
+                  Icon(Icons.check_circle_outline_rounded, size: 14, color: Brand.of(context).ok),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text('السعر ده ظهر في صفحة المتجر ${ago(asNum(o['checked_at']))}',
+                        style: TextStyle(fontSize: 12, color: Brand.of(context).ok)),
+                  ),
+                ]),
+              ]),
+            ),
+          ]),
+          if (o['verdict'] is Map) ...[const SizedBox(height: 8), VerdictLine((o['verdict'] as Map).cast<String, dynamic>())],
+          const SizedBox(height: 10),
+          Row(children: [
+            Expanded(
+              child: FilledButton.icon(
+                onPressed: url.startsWith('http') ? () => openLink(context, goUrl(url, q: 'p')) : null,
+                icon: const Icon(Icons.open_in_new_rounded, size: 18),
+                label: Text('افتح في ${o['store_name']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FollowButton(offer: o),
+          ]),
+          TextButton.icon(
+            onPressed: () => setState(() => _chart = !_chart),
+            icon: Icon(_chart ? Icons.expand_less_rounded : Icons.show_chart_rounded, size: 18),
+            label: Text(_chart ? 'اخفي تاريخ السعر' : 'تاريخ السعر'),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+            child: _chart ? PriceChart(points: hist, now: price) : const SizedBox(width: double.infinity),
+          ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A buying guide: the advice, then the checked products in its band.
+class GuideScreen extends StatefulWidget {
+  const GuideScreen(this.slug, this.title, {super.key});
+  final String slug, title;
+
+  @override
+  State<GuideScreen> createState() => _GuideScreenState();
+}
+
+class _GuideScreenState extends State<GuideScreen> {
+  Map<String, dynamic>? _d;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final d = await Api.instance.guide(widget.slug);
+      if (mounted) setState(() => _d = d);
+    } on ApiError catch (e) {
+      if (mounted) setState(() => _error = e.friendly);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final d = _d;
+    final cs = Theme.of(context).colorScheme;
+    return Scaffold(
+      appBar: AppBar(title: const Text('دليل الشراء'), actions: const [ThemeButton()]),
+      body: d == null
+          ? LoadState(error: _error, onRetry: _load)
+          : ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+              Text(d['title']?.toString() ?? widget.title,
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, height: 1.35)),
+              const SizedBox(height: 8),
+              Text(d['intro']?.toString() ?? '', style: TextStyle(height: 1.6, color: cs.onSurfaceVariant)),
+              const SizedBox(height: 14),
+              for (final p in _maps(d['points']))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Icon(Icons.check_circle_rounded, size: 18, color: Brand.of(context).ok),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text.rich(TextSpan(children: [
+                        TextSpan(text: '${p['title']}: ', style: const TextStyle(fontWeight: FontWeight.w700)),
+                        TextSpan(text: p['text']?.toString() ?? ''),
+                      ]), style: const TextStyle(height: 1.6)),
+                    ),
+                  ]),
+                ),
+              const SizedBox(height: 8),
+              Text('أسعار اتأكدنا منها النهارده', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+              const SizedBox(height: 8),
+              if (_maps(d['items']).isEmpty)
+                Text('مفيش منتجات كفاية في الفئة دي دلوقتي.', style: TextStyle(color: cs.onSurfaceVariant)),
+              for (final i in _maps(d['items'])) ...[ProductRow(i), const SizedBox(height: 8)],
+            ]),
+    );
+  }
+}

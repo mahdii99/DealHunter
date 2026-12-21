@@ -5,10 +5,13 @@ to the same server as the site (`app/main.py`), so there is no second backend:
 
 | Screen | Server API |
 | --- | --- |
-| Search chat: ask, recommend, compare, checked offers as they arrive, "search more stores" | `POST /api/chat/stream`, `POST /api/more/stream`, `GET /api/suggestions` |
+| Search chat: ask, recommend, compare, checked offers as they arrive, "search more stores", voice input (the phone's own speech recognition), adding to a running search | `POST /api/chat/stream`, `POST /api/more/stream`, `POST /api/chat/steer`, `GET /api/suggestions` |
+| Under each result: price history chart, save (on the phone), share, "this result is wrong" | `GET /api/history`, `POST /api/report` |
+| Prices tab: the price index by section, brand and size, each product's checked price per store with its history, buying guides | `GET /api/prices`, `/api/prices/{section}[/{facet}]`, `/api/products/{slug}`, `/api/guides/{slug}` |
 | Search with a photo (camera or gallery, made small on the phone), look-alikes from the local brands | `POST /api/image`, `/brands?look=` |
 | Today's deals (our measured discounts vs the stores' claims, sections, search) | `GET /api/deals` |
-| Promo codes | `GET /api/coupons` |
+| Promo codes (a tab inside the deals screen) | `GET /api/coupons` |
+| Complaints & suggestions box, about | `POST /api/feedback` |
 | Account: Google sign-in (in the browser), price alerts, followed products, saved chats (shared with the site), delete account | `/app/login`, `/api/auth/app-token`, `/api/me`, `/api/notifications`, `/api/watches`, `/api/chats` |
 
 Store links go through `/go` (click counting + affiliate code) and pictures through `/img`, like on the site.
