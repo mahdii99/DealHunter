@@ -200,13 +200,13 @@ def test_the_owner_and_our_checkers_are_not_counted_and_a_visitor_can_be_hidden(
     old visits leave the numbers too), ?notrack=1 sets the same cookie, any visitor can be hidden by hand."""
     laptop = TestClient(main.app, headers=BROWSER)
     laptop.cookies.set(main.VISITOR_COOKIE, "1111222233334444")
-    laptop.post("/api/event", json={"kind": "visit", "page": "/"})  # before signing in: counted...
+    laptop.post("/api/event", json={"kind": "visit", "page": "/", "mobile": True})  # before signing in: counted...
     friend = TestClient(main.app, headers=BROWSER)
     friend.cookies.set(main.VISITOR_COOKIE, "5555666677778888")
-    friend.post("/api/event", json={"kind": "visit", "page": "/"})
+    friend.post("/api/event", json={"kind": "visit", "page": "/", "mobile": True})
     checker = TestClient(main.app, headers=BROWSER)
     checker.cookies.set(main.NOT_COUNTED_COOKIE, "1")
-    checker.post("/api/event", json={"kind": "visit", "page": "/"})  # a checker's browser: never saved
+    checker.post("/api/event", json={"kind": "visit", "page": "/", "mobile": True})  # a checker's browser: never saved
     monkeypatch.setenv("ADMIN_PASSWORD", "right-one")
     assert laptop.post("/api/admin/login", json={"password": "right-one"}).status_code == 200
     assert laptop.cookies.get(main.NOT_COUNTED_COOKIE) == "1"
@@ -214,7 +214,7 @@ def test_the_owner_and_our_checkers_are_not_counted_and_a_visitor_can_be_hidden(
     assert s["people"] == 1 and s["this_device_hidden"]  # ...until the owner signed in on it: only the friend is left
     assert [h["client"] for h in s["hidden"]] == ["v1111222233334444"]
     laptop.post("/api/admin/logout")
-    laptop.post("/api/event", json={"kind": "visit", "page": "/"})  # signed out: still not counted
+    laptop.post("/api/event", json={"kind": "visit", "page": "/", "mobile": True})  # signed out: still not counted
     assert db._db.run("SELECT COUNT(*) FROM events WHERE kind = 'visit'")[0][0] == 2
     assert laptop.post("/api/admin/login", json={"password": "right-one"}).status_code == 200
     assert laptop.post("/api/admin/hide", json={"client": "v5555666677778888", "label": "صاحبي"}).json()["ok"]
@@ -268,3 +268,25 @@ def test_a_browser_driven_by_a_program_is_never_counted():
     """Playwright/Selenium pretending to be a phone (our own page checks showed up as Android visitors)."""
     js = main.TRACK_JS
     assert js.index("if(navigator.webdriver){d.cookie='dh_nt=1'+y;return;}") < js.index("d.cookie='dh_v='")
+
+
+def test_visits_that_look_like_a_program_are_not_people():
+    """mahdy 2026-12-21: only real people on /admin. Edge with no time zone (a machine that runs pages) and an
+    "iPhone" with a mouse on Los Angeles time were listed as visitors."""
+    iphone = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile Safari/604.1"
+    edge = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0"
+
+    def visit(vid, ua, **body):
+        c = TestClient(main.app, headers={"user-agent": ua})
+        c.cookies.set(main.VISITOR_COOKIE, vid)
+        c.post("/api/event", json={"kind": "visit", "page": "/", **body})
+    visit("1111111111111111", iphone, mobile=True, tz="Africa/Cairo")       # a person on a phone
+    visit("2222222222222222", edge, tz="Africa/Cairo")                      # a person on a laptop
+    visit("3333333333333333", edge, tz="Etc/Unknown")                       # no time zone: a program
+    visit("4444444444444444", iphone, mobile=False, tz="America/Los_Angeles")  # a "phone" with a mouse
+    visit("5555555555555555", edge, tz="Etc/Unknown")                       # a program, then a person on it
+    visit("5555555555555555", edge, tz="Africa/Cairo")
+    now = time.time()
+    real = {c[-4:] for c in db.real_clients(now - 3600, now + 60)}
+    assert real == {"1111", "2222", "5555"}
+    assert {c[-4:] for c in db.automated_clients(now - 3600, now + 60)} == {"3333", "4444"}
