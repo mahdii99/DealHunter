@@ -4133,7 +4133,7 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
               + (f'<a href="/prices/{e(sec["path"])}">{e(sec["label"])}</a> › ' if g["facet"] and sec else "")
               + f'<span>{e(label)}</span></nav>')
     search = f'/?q={e(quote_plus(label))}'
-    body = (crumbs + tiles + advice + table + more + note
+    body = (crumbs + tiles + advice + table + _deals_link(g["section"], _kept_deals_in(g["section"])) + more + note
             + f'<a class="cta" href="{search}">دوّر على {e(label)} في كل المتاجر دلوقتي ←</a>')
     crumb_ld = [("مؤشر الأسعار", "/prices")] + ([(sec["label"], f"/prices/{sec['path']}")] if g["facet"] and sec else []) \
         + [(label, f"/prices/{path}")]
@@ -4153,12 +4153,13 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
             + "</script>")
     trend = (f"، والأسعار {'طالعة' if adv['change'] >= priceindex.FLAT else 'نازلة' if adv['change'] <= -priceindex.FLAT else 'ثابتة'}"
              f" في آخر {adv['days']} يوم" if adv else "")
-    desc = (f"أسعار {label} في مصر النهارده: {count_ar(g['count'], 'منتج')} من {_money(g['low'])} لحد {_money(g['high'])}، متوسط "
-            f"{_money(g['avg'])}{trend}. أسعار اتأكدنا منها في صفحات المتاجر.")
+    desc = (f"✓ الأسعار متأكدة من صفحة المتجر. أسعار {label} في مصر النهارده: {count_ar(g['count'], 'منتج')} من {_money(g['low'])} لحد {_money(g['high'])}، متوسط "
+            f"{_money(g['avg'])}{trend}.")
     lead = (f"{count_ar(g['count'], 'منتج')} اتأكدنا من سعرهم في صفحة المتجر. أرخصهم {e(cheap['name'])} بـ {_money(cheap['price'])} "
             f"في {e(cheap['store'])}.")
     return (_shell(f"prices/{path}", site, head)
-            .replace("{TITLE}", e(f"أسعار {label} في مصر النهارده | Catchna")).replace("{DESC}", e(desc))
+            .replace("{TITLE}", e(_price_title(label, True, base=f"أسعار {label} في مصر النهارده")))
+            .replace("{DESC}", e(desc))
             .replace("{H1}", e(f"أسعار {label} في مصر")).replace("{LEAD}", lead).replace("{BODY}", body))
 
 
@@ -4175,12 +4176,55 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
     index = _PRICE_INDEX.get("index") or {}  # (the last one made: linking needs no fresh one)
     links = priceindex.for_product(index, page)
-    return Response(await asyncio.to_thread(_product_html, page, _site(request), hist or {}, links),
+    deals_n = _deals_in(await _deals_now(), page.get("category"))
+    return Response(await asyncio.to_thread(_product_html, page, _site(request), hist or {}, links, deals_n),
                     media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
-def _product_html(page: dict, site: str, hist: dict | None = None, index_links: list[dict] | None = None) -> str:
+def _deals_in(got: dict | None, category: str | None) -> int:
+    """How many deals of this kind today's deals list shows (0: no list yet, or none of this kind)."""
+    return sum(d.get("category") == category for d in (got or {}).get("deals") or []) if category else 0
+
+
+# "السعر متأكد من صفحة المتجر" in the page's title and description, not only in its text: it's what sets our pages
+# apart in the search result itself (other price sites show prices days old that change at the store, reviewer
+# 2026-12-21). The title keeps it only while Google shows the whole title (~65 characters).
+VERIFIED_AR, VERIFIED_EN = "متأكد من صفحة المتجر", "checked on the store page"
+TITLE_MAX = 65
+
+
+def _kept_deals_in(category: str | None) -> int:
+    """_deals_in from the deals list kept in memory (never waits on the database: for pages made off the loop)."""
+    kept = deals.kept()
+    return _deals_in(deals.still_shown(kept["got"]) if kept else None, category)
+
+
+def _price_title(name: str, verified: bool, en: bool = False, base: str | None = None) -> str:
+    base = base or (f"{name} price in Egypt today" if en else f"سعر {name} في مصر النهارده")
+    if verified:
+        title = f"{base} ({VERIFIED_EN if en else VERIFIED_AR})"
+        if len(title) <= TITLE_MAX:
+            return title
+    return f"{base} | Catchna"
+
+
+def _deals_link(category: str | None, n: int, en: bool = False) -> str:
+    """A link from every price page to today's deals (the deals of this product's kind when the list has some): the
+    shopper comparing one product's prices is the one most likely to want a real discount on its kind."""
+    from html import escape as e
+    if en:
+        href = f"/en/deals?cat={e(category)}" if n else "/en/deals"
+        what = f"{n} deals on {english.category(category).lower()} today" if n else "Today's deals"
+        return (f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: every discount checked on the store page, '
+                'not copied from it →</a>')
+    href = f"/deals?cat={e(category)}" if n else "/deals"
+    what = f"{count_ar(n, 'عرض')} على {pages.category_name(category)} النهارده" if n else "عروض النهارده"
+    return (f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: كل خصم فيها شفناه بعينا في صفحة المتجر ←</a>')
+
+
+def _product_html(page: dict, site: str, hist: dict | None = None, index_links: list[dict] | None = None,
+                  deals_n: int = 0) -> str:
     from html import escape as e
     from urllib.parse import quote
     name, offers = page["name"], pages.fresh_offers(page)
@@ -4238,20 +4282,20 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
                                     for o in offers]}}
         head = ('<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
                 + "</script>")
-        desc = (f"سعر {name} في مصر النهارده: من {_money(lo)}"
-                + (f" لحد {_money(hi)} في {len(stores)} متاجر" if len(offers) > 1 else f" في {shop(offers[0])}")
-                + ". أسعار اتأكدنا منها من صفحة كل متجر.")
+        desc = (f"✓ السعر {VERIFIED_AR}. سعر {name} في مصر النهارده: أرخص سعر {_money(lo)} في {shop(offers[0])}"
+                + (f"، من {len(offers)} عروض في {len(stores)} متاجر" if len(offers) > 1 else "")
+                + ". فتحنا صفحة كل عرض وقرينا السعر منها.")
     else:
         lead = "مفيش سعر اتأكدنا منه دلوقتي للمنتج ده."
         body = (f'<p class="empty">بنراجع الأسعار من صفحات المتاجر كل ساعتين، ومش بنكتب سعر غير لما نشوفه في صفحة '
                 f'المتجر. ارجع كمان شوية أو <a href="{e(search)}">دوّر عليه دلوقتي في كل المتاجر</a>.</p>')
         head = '<meta name="robots" content="noindex">'  # listed again once a check confirms an offer
         desc = f"سعر {name} في مصر في أمازون وجوميا ونون وغيرهم."
-    body = (crumbs + body
+    body = (crumbs + body + _deals_link(page.get("category"), deals_n)
             + (f'<h2>قارن بأسعار السوق</h2><ul class="plist">{more}</ul>' if more else "")
             + f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
     return (_shell(f"p/{page['slug']}", site, head)
-            .replace("{TITLE}", e(f"سعر {name} في مصر النهارده | Catchna"))
+            .replace("{TITLE}", e(_price_title(name, bool(offers))))
             .replace("{DESC}", e(desc)).replace("{H1}", e(f"سعر {name} في مصر")).replace("{LEAD}", lead)
             .replace("{BODY}", body))
 
@@ -4753,6 +4797,7 @@ h1{font:700 clamp(22px,4.2vw,30px)/1.3 Rubik,"IBM Plex Sans Arabic",sans-serif;l
 .go{text-align:center;background:var(--accent);color:var(--on);padding:10px;border-radius:12px;text-decoration:none;font-weight:600;transition:background .2s}.go:hover{background:var(--accent-hover)}.src{font-size:12px;color:var(--muted)}
 .empty{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:20px}a{color:var(--accent)}[hidden]{display:none!important}
 .cta{display:inline-block;margin:16px 0 0;color:var(--accent);font-weight:600}
+.dlink{display:block;margin:14px 0 0;padding:12px 14px;background:var(--card);border:1px dashed var(--accent);border-radius:14px;color:var(--ink);text-decoration:none;font-size:14.5px}.dlink b{color:var(--accent)}
 .sf .aff{flex-basis:100%;margin:0;color:var(--muted)}.sf{display:flex;flex-wrap:wrap;gap:6px 18px;border-top:1px solid var(--border);margin-top:36px;padding-top:16px;font-size:13px}.sf a{color:var(--muted)}
 .crumbs{font-size:13px;color:var(--muted);margin:0 0 10px}.crumbs a{color:var(--muted)}
 .offers{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
@@ -5133,6 +5178,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
     hist = (await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}) or {}
     site, name = _site(request), page["name"]
     links = priceindex.for_product(_PRICE_INDEX.get("index") or {}, page)
+    deals_n = _deals_in(await _deals_now(), page.get("category"))
 
     def shop(o: dict) -> str:
         return english.store(o["url"], o["store"])
@@ -5184,19 +5230,20 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
                                      "itemCondition": "https://schema.org/NewCondition",
                                      "seller": {"@type": "Organization", "name": o["store"]}} for o in offers]}}
         head = '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
-        desc = (f"{name} price in Egypt today: from {_money_en(lo)}"
-                + (f" to {_money_en(hi)} in {len(stores)} stores" if len(offers) > 1 else f" at {shop(offers[0])}")
-                + ". Prices checked on each store's page.")
+        desc = (f"✓ Price {VERIFIED_EN}. {name} price in Egypt today: cheapest {_money_en(lo)} at {shop(offers[0])}"
+                + (f", from {len(offers)} offers in {len(stores)} stores" if len(offers) > 1 else "")
+                + ". We opened each offer's page and read the price there.")
     else:
         lead = "No checked price for this product right now."
         body = (f'<p class="empty">We check prices on the store pages every two hours and only show a price we saw '
                 f'there. Come back soon or <a href="{e(search)}">search for it in every store now</a>.</p>')
         head = '<meta name="robots" content="noindex">'
         desc = f"{name} price in Egypt on Amazon, Jumia, noon and more."
-    body = (crumbs + body + (f'<h2>Compare with market prices</h2><ul class="plist">{more}</ul>' if more else "")
+    body = (crumbs + body + _deals_link(page.get("category"), deals_n, en=True)
+            + (f'<h2>Compare with market prices</h2><ul class="plist">{more}</ul>' if more else "")
             + f'<a class="cta" href="{e(search)}">Search {e(name)} in every store now →</a>'
             + english.translate(FOLLOW_JS, english.FOLLOW))
-    html = _fill(_shell_en(f"en/p/{slug}", site, head, f"p/{slug}"), f"{name} price in Egypt today | Catchna", desc,
+    html = _fill(_shell_en(f"en/p/{slug}", site, head, f"p/{slug}"), _price_title(name, bool(offers), en=True), desc,
                  f"{name} price in Egypt", lead, body)
     return _html(html)
 
@@ -5297,7 +5344,7 @@ def _index_html_en(index: dict, path: str | None, site: str) -> str:
     crumbs = ('<nav class="crumbs" aria-label="You are here"><a href="/en">Catchna</a> › <a href="/en/prices">Price index</a> › '
               + (f'<a href="/en/prices/{e(sec["path"])}">{e(english.label(sec))}</a> › ' if g["facet"] and sec else "")
               + f'<span>{e(label)}</span></nav>')
-    body = (crumbs + tiles + advice + table + more + note
+    body = (crumbs + tiles + advice + table + _deals_link(g["section"], _kept_deals_in(g["section"]), en=True) + more + note
             + f'<a class="cta" href="/?q={e(quote_plus(label))}">Search {e(label)} in every store now →</a>')
     crumb_ld = [("Price index", "/en/prices")] + ([(english.label(sec), f"/en/prices/{sec['path']}")]
                                                   if g["facet"] and sec else []) + [(label, f"/en/prices/{path}")]
@@ -5316,9 +5363,10 @@ def _index_html_en(index: dict, path: str | None, site: str) -> str:
     head = INDEX_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
     trend = (f", prices {'going up' if adv['change'] >= priceindex.FLAT else 'going down' if adv['change'] <= -priceindex.FLAT else 'steady'}"
              f" over the last {adv['days']} days" if adv else "")
-    desc = (f"{label} prices in Egypt today: {g['count']} products from {_money_en(g['low'])} to {_money_en(g['high'])}, "
-            f"average {_money_en(g['avg'])}{trend}. Prices checked on the store pages.")
+    desc = (f"✓ Prices {VERIFIED_EN}. {label} prices in Egypt today: {g['count']} products from {_money_en(g['low'])} to {_money_en(g['high'])}, "
+            f"average {_money_en(g['avg'])}{trend}.")
     lead = (f"{g['count']} products with prices checked on the store's page. The cheapest is {e(cheap['name'])} at "
             f"{_money_en(cheap['price'])} at {e(english.store(cheap['url'], cheap['store']))}.")
-    return _fill(_shell_en(f"en/prices/{path}", site, head, f"prices/{path}"), f"{label} prices in Egypt today | Catchna",
+    return _fill(_shell_en(f"en/prices/{path}", site, head, f"prices/{path}"),
+                 _price_title(label, True, en=True, base=f"{label} prices in Egypt today"),
                  desc, f"{label} prices in Egypt", lead, body)
