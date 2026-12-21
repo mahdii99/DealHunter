@@ -6,6 +6,7 @@ import '../format.dart';
 import '../session.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import 'info.dart';
 import 'search.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -74,9 +75,12 @@ class _AccountScreenState extends State<AccountScreen> {
               textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
           TextButton(onPressed: _s.cancelSignIn, child: const Text('إلغاء')),
         ],
-        const SizedBox(height: 16),
-        TextButton(onPressed: () => openLink(context, '$apiBase/guides'), child: const Text('أدلة الشراء')),
-        TextButton(onPressed: () => openLink(context, '$apiBase/privacy'), child: const Text('سياسة الخصوصية')),
+        const SizedBox(height: 28),
+        Text('محفوظاتك', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 8),
+        const SavedList(shrink: true),
+        const SizedBox(height: 20),
+        const _MoreLinks(),
       ]),
     );
   }
@@ -84,7 +88,7 @@ class _AccountScreenState extends State<AccountScreen> {
   Widget _signedIn() {
     final u = _s.user!;
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: Text(u['name']?.toString() ?? 'حسابي', style: const TextStyle(fontWeight: FontWeight.w800)),
@@ -94,33 +98,39 @@ class _AccountScreenState extends State<AccountScreen> {
               onSelected: (v) async {
                 if (v == 'out') await _s.signOut();
                 if (v == 'privacy' && mounted) openLink(context, '$apiBase/privacy');
-                if (v == 'guides' && mounted) openLink(context, '$apiBase/guides');
+                if (v == 'about' && mounted) _push(const AboutScreen());
+                if (v == 'feedback' && mounted) _push(const FeedbackScreen());
                 if (v == 'delete') await _deleteAccount();
                 if (v == 'theme' && mounted) await pickTheme(context);
               },
               itemBuilder: (_) => const [
                 PopupMenuItem(value: 'theme', child: Text('المظهر: فاتح أو غامق')),
                 PopupMenuItem(value: 'out', child: Text('تسجيل الخروج')),
-                PopupMenuItem(value: 'guides', child: Text('أدلة الشراء')),
+                PopupMenuItem(value: 'feedback', child: Text('الشكاوى والمقترحات')),
+                PopupMenuItem(value: 'about', child: Text('عن Catchna')),
                 PopupMenuItem(value: 'privacy', child: Text('سياسة الخصوصية')),
                 PopupMenuItem(value: 'delete', child: Text('امسح حسابي')),
               ],
             ),
           ],
-          bottom: TabBar(tabs: [
+          bottom: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [
             Tab(text: _s.unseen > 0 ? 'التنبيهات (${arNum(_s.unseen)})' : 'التنبيهات'),
             const Tab(text: 'بتتابع سعرهم'),
             const Tab(text: 'محادثاتي'),
+            const Tab(text: 'محفوظاتي'),
           ]),
         ),
         body: TabBarView(children: [
           const _Notifications(),
           const _Watches(),
           _Chats(openSearch: widget.openSearch),
+          const SavedList(),
         ]),
       ),
     );
   }
+
+  void _push(Widget w) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => w));
 
   Future<void> _deleteAccount() async {
     final yes = await showDialog<bool>(
@@ -304,6 +314,40 @@ class _Chats extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// The site's footer pages: the feedback box, about, privacy and terms.
+class _MoreLinks extends StatelessWidget {
+  const _MoreLinks();
+
+  @override
+  Widget build(BuildContext context) {
+    void push(Widget w) => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => w));
+    return Card(
+      child: Column(children: [
+        ListTile(
+          leading: const Icon(Icons.chat_bubble_outline_rounded),
+          title: const Text('الشكاوى والمقترحات'),
+          trailing: const Icon(Icons.chevron_left_rounded),
+          onTap: () => push(const FeedbackScreen()),
+        ),
+        const Divider(height: 1),
+        ListTile(
+          leading: const Icon(Icons.info_outline_rounded),
+          title: const Text('عن Catchna'),
+          trailing: const Icon(Icons.chevron_left_rounded),
+          onTap: () => push(const AboutScreen()),
+        ),
+        const Divider(height: 1),
+        ListTile(
+          leading: const Icon(Icons.privacy_tip_outlined),
+          title: const Text('سياسة الخصوصية'),
+          trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+          onTap: () => openLink(context, '$apiBase/privacy'),
+        ),
+      ]),
     );
   }
 }

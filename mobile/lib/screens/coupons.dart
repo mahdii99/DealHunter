@@ -8,7 +8,10 @@ import '../theme.dart';
 import '../widgets/common.dart';
 
 class CouponsScreen extends StatefulWidget {
-  const CouponsScreen({super.key});
+  const CouponsScreen({super.key, this.embedded = false});
+
+  /// Inside the deals tab ("أكواد الخصم" next to the deals): the list alone, no header of its own.
+  final bool embedded;
 
   @override
   State<CouponsScreen> createState() => _CouponsScreenState();
@@ -38,12 +41,7 @@ class _CouponsScreenState extends State<CouponsScreen> {
   Widget build(BuildContext context) {
     final list = _list;
     final cs = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('كوبونات الخصم', style: TextStyle(fontWeight: FontWeight.w800)),
-        actions: const [ThemeButton()],
-      ),
-      body: list == null
+    final body = list == null
           ? LoadState(error: _error, onRetry: _load)
           : RefreshIndicator(
               onRefresh: _load,
@@ -102,7 +100,14 @@ class _CouponsScreenState extends State<CouponsScreen> {
                         );
                       },
                     ),
-            ),
+            );
+    if (widget.embedded) return body;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('أكواد الخصم', style: TextStyle(fontWeight: FontWeight.w800)),
+        actions: const [ThemeButton()],
+      ),
+      body: body,
     );
   }
 

@@ -56,6 +56,12 @@ def test_guide_pages_and_sitemap(tmp_path, monkeypatch):
         assert c.get("/guides/nothing").status_code == 404
         sm = c.get("/sitemap.xml").text
         assert "/guides/best-tv-50-inch-and-bigger" in sm and "/guides/best-laptops-for-study" not in sm
+        # the phone app's copy of the same guides
+        main._PRICE_INDEX.clear()
+        listed = c.get("/api/prices").json()["guides"]
+        assert [g["slug"] for g in listed] == ["best-tv-50-inch-and-bigger"] and listed[0]["from"] == 17000
+        g = c.get("/api/guides/best-tv-50-inch-and-bigger").json()
+        assert g["points"][0]["title"] == "4K على الأقل" and {i["slug"] for i in g["items"]} == {"lg-55", "samsung-55", "tcl-65"}
     finally:
         main._PRICE_INDEX.clear()
         db.close()

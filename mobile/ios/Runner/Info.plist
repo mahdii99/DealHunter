@@ -4,6 +4,10 @@
 <dict>
 	<key>NSCameraUsageDescription</key>
 	<string>عشان تصوّر المنتج اللي عايز تدوّر عليه</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>عشان تقول عايز تشتري إيه بصوتك بدل ما تكتب</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>عشان نكتب اللي بتقوله في خانة البحث</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>عشان تختار صورة المنتج اللي عايز تدوّر عليه</string>
 	<key>FlutterDeepLinkingEnabled</key>
