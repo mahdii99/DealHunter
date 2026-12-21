@@ -54,6 +54,10 @@ def test_a_long_name_keeps_the_whole_title_short_enough_for_google():
     long = "Samsung Crystal UHD 4K Smart LED TV 55 Inch With Built In Receiver"
     assert main._price_title(long, True) == f"سعر {long} في مصر النهارده | Catchna"
     assert len(main._price_title("LG 55", True)) <= main.TITLE_MAX
+    # live 2026-12-21: a usual phone name was too long with "النهارده", so the claim never showed
+    assert main._price_title("Samsung Galaxy A07s 64GB", True) == "سعر Samsung Galaxy A07s 64GB في مصر النهارده (متأكد من صفحة المتجر)"
+    mid = "Xiaomi Redmi Note 14 Pro Plus 5G 512GB"
+    assert main._price_title(mid, True) == f"سعر {mid} في مصر (متأكد من صفحة المتجر)"
 
 
 def test_price_index_pages_say_it_too_and_link_the_deals():
