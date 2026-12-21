@@ -34,7 +34,7 @@ log = logging.getLogger("uvicorn.error")
 ADMITAD = "https://api.admitad.com"
 FEED_SOURCE = "admitad"
 NO_CODE = {"", "not required", "not needed", "no code", "none"}
-STORE_NAMES = {"amazon.eg": "أمازون", "noon.com": "نون", "jumia.com.eg": "جوميا", "btech.com": "بي تك",
+STORE_NAMES = {"amazon.eg": "أمازون", "noon.com": "نون", "jumia.com.eg": "جوميا", "btech.com": "بي تك", "rayashop.com": "راية شوب",
                "2b.com.eg": "2B", "shein.com": "شي إن", "namshi.com": "نمشي", "carrefouregypt.com": "كارفور",
                "kimostore.net": "كيمو ستور", "compumarts.com": "كمبيومارتس", "cairosales.com": "كايرو سيلز",
                "dreamstores-eg.com": "دريم ستورز", "tradelinestores.com": "تريدلاين", "sourcebeauty.com": "سورس بيوتي",

@@ -20,7 +20,7 @@ _UNITS = {"بوصة": "-inch", "كيلو": " kg", "حصان": " HP", "قدم": "
 _TWINS = re.compile(r"^(deals|brands|p|p/[a-z0-9-]+|prices|prices/[a-z0-9_-]+(?:/[a-z0-9-]+)?)$")
 
 
-STORE_EN = {"amazon.eg": "Amazon", "noon.com": "noon", "jumia.com.eg": "Jumia", "btech.com": "B.TECH", "2b.com.eg": "2B",
+STORE_EN = {"amazon.eg": "Amazon", "noon.com": "noon", "jumia.com.eg": "Jumia", "btech.com": "B.TECH", "rayashop.com": "Raya Shop", "2b.com.eg": "2B",
             "shein.com": "SHEIN", "namshi.com": "Namshi", "carrefouregypt.com": "Carrefour", "kimostore.net": "Kimo Store",
             "compumarts.com": "Compumarts", "cairosales.com": "Cairo Sales", "dreamstores-eg.com": "Dream Stores",
             "tradelinestores.com": "Tradeline", "sourcebeauty.com": "Source Beauty", "bloompharmacy.com": "Bloom Pharmacy"}

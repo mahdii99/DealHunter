@@ -38,6 +38,7 @@ BATCH = 25               # pages opened together (agent.checked_only's batch, as
 OUTLIER = 0.5            # an offer under half the product's middle price is something else (a part, a case...)
 BANDS = 5                # each section's products split by price into this many bands, cheapest to dearest ...
 PER_BAND = 3             # ... and this many of each band always get a page: every budget finds products of the kind
+STORE_CHEAPEST = 4       # for every store, this many products sold elsewhere too where it asks the lowest price get a page
 CATEGORY_ORDER = ["phones", "tvs", "washers", "fridges", "laptops", "acs", "tablets", "headphones", "smartwatches"]
 
 
@@ -242,10 +243,30 @@ def spread(ranked: list[dict], limit: int) -> list[dict]:
                 if g:
                     picks.append(g["slug"])
             keep.update(picks)
-    first = [g for g in ranked if g["slug"] in keep][:limit]
-    rest = [g for g in ranked if g["slug"] not in keep][:max(0, limit - len(first))]
-    picked = {g["slug"] for g in first + rest}
+    cheapest = cheapest_per_store(ranked)
+    first = cheapest + [g["slug"] for g in ranked if g["slug"] in keep and g["slug"] not in cheapest]
+    picked = set(first[:limit])
+    picked.update(g["slug"] for g in [g for g in ranked if g["slug"] not in picked][:max(0, limit - len(picked))])
     return [g for g in ranked if g["slug"] in picked]
+
+
+def cheapest_per_store(ranked: list[dict]) -> list[str]:
+    """For every store, the STORE_CHEAPEST products (most stores first) that another store sells too and where this
+    store's price is the lowest. Ranked by stores and bands alone, the pages were mostly the big marketplaces'
+    products; a shopper who googles "سعر X في مصر" wants the store that really sells it cheapest, and that is often
+    an Egyptian chain (B.TECH, Raya Shop...) that other price sites don't read (reviewer 2026-12-21). Every store gets
+    the same number, so no store is favoured."""
+    by_store: dict[str, list[str]] = {}
+    for g in ranked:
+        if g.get("stores", 0) < 2 or not g["rows"]:  # "cheapest" means something only next to another store
+            continue
+        store = min(g["rows"], key=lambda r: r["price"]).get("store")
+        if not store:
+            continue
+        got = by_store.setdefault(store, [])
+        if len(got) < STORE_CHEAPEST:
+            got.append(g["slug"])
+    return [slug for slugs in by_store.values() for slug in slugs]
 
 
 async def build(limit: int = MAX_PAGES) -> dict:

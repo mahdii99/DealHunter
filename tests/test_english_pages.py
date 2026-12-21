@@ -37,7 +37,7 @@ def test_english_price_pages_and_their_arabic_twins():
     c.get("/prices")  # (the index is made on first use)
 
     page = c.get("/en/p/lg-55").text
-    assert '<html lang="en" dir="ltr"' in page and "<title>LG UHD 55 Inch price in Egypt today | Catchna</title>" in page
+    assert '<html lang="en" dir="ltr"' in page and "<title>LG UHD 55 Inch price in Egypt today (checked on the store page)</title>" in page
     assert "EGP 17,000" in page and "Follow the price" in page
     assert '<link rel="canonical" href="https://example.test/en/p/lg-55">' in page
     assert '<link rel="alternate" hreflang="ar" href="https://example.test/p/lg-55">' in page
