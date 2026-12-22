@@ -554,7 +554,7 @@
 <footer>
   <div class="bar">
     <span dir="ltr">© <span id="year"></span> Catchna</span>
-    <nav data-t-aria="links"><span data-t="footerNote"></span><span data-t="affNote" id="affNote" hidden></span><span data-t="affAmazon" id="affAmazon" hidden></span><a href="/deals" data-t="dealsLink"></a><a href="/prices" data-t="pricesLink"></a><a href="/guides" data-t="guidesLink"></a><a href="/coupons" data-t="couponsLink"></a><a href="/about" data-t="about"></a><a href="/contact" data-t="contact"></a><a href="/privacy" data-t="privacy"></a><a href="/terms" data-t="terms"></a><button class="link" type="button" data-act="feedback" data-t="feedback"></button></nav>
+    <nav data-t-aria="links"><span data-t="footerNote"></span><span data-t="affNote" id="affNote" hidden></span><span data-t="affAmazon" id="affAmazon" hidden></span><a href="/deals" data-t="dealsLink"></a><a href="/prices" data-t="pricesLink"></a><a href="/guides" data-t="guidesLink"></a><a href="/coupons" data-t="couponsLink"></a><a href="/about" data-t="aboutLink"></a><a href="/contact" data-t="contact"></a><a href="/privacy" data-t="privacy"></a><a href="/terms" data-t="terms"></a><button class="link" type="button" data-act="feedback" data-t="feedback"></button></nav>
   </div>
 </footer>
 
@@ -586,7 +586,7 @@
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg><span data-t="darkMode"></span><span class="switch" aria-hidden="true"></span></button>
       <button class="sheet-item" type="button" data-act="feedback" style="border:1px solid var(--border);background:var(--card2)">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-5A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg><span data-t="feedback"></span></button>
-      <nav class="sheet-links" data-t-aria="links"><a href="/about" data-t="about"></a><a href="/contact" data-t="contact"></a><a href="/privacy" data-t="privacy"></a><a href="/terms" data-t="terms"></a></nav>
+      <nav class="sheet-links" data-t-aria="links"><a href="/about" data-t="aboutLink"></a><a href="/contact" data-t="contact"></a><a href="/privacy" data-t="privacy"></a><a href="/terms" data-t="terms"></a></nav>
     </div>
   </div>
 </div>
@@ -676,7 +676,7 @@ const T = {
     signInFailed: 'معرفناش نسجلك دخول، جرب تاني.',
     priceFrom: 'من', priceTo: 'لحد', any: 'أي سعر', done: 'تمام', anyPrice: 'أي سعر', priceLbl: 'السعر',
     rangeHint: 'هندورلك ونرشحلك في الرينج ده بس، لحد ما تغيّره.', upTo: n => 'لحد ' + n, from: n => 'من ' + n,
-    overBudget: names => 'شلت ' + names.join(' و') + ' لأن سعرها النهارده فوق ميزانيتك.', about: 'حوالي', at: 'في',
+    overBudget: names => 'شلت ' + names.join(' و') + ' لأن سعرها النهارده فوق ميزانيتك.', about: 'حوالي', aboutLink: 'عن Catchna', at: 'في',
     trust1: 'كل سعر متشيّك من صفحة المتجر', trust2: 'أمازون ونون وجوميا وبي تك وأكتر', trust3: 'مجاني تماماً',
     chatsTitle: 'محادثاتك', delChat: 'امسح المحادثة', voice: 'اتكلم بدل ما تكتب', listening: 'سامعك... اتكلم',
     photo: 'دوّر بصورة المنتج', photoLook: 'بشوف الصورة...', photoSaw: 'شايف في الصورة:', photoLike: 'شوف حاجات شبهها من البراندات المصرية ←', photoWait: 'استنى البحث اللي شغال يخلص، وبعدين ابعت الصورة.',
@@ -716,7 +716,7 @@ const T = {
     signInFailed: 'We couldn’t sign you in, try again.',
     priceFrom: 'From', priceTo: 'To', any: 'Any', done: 'Done', anyPrice: 'Any price', priceLbl: 'Price',
     rangeHint: 'We’ll search and suggest only in this range until you change it.', upTo: n => 'Up to ' + n, from: n => 'From ' + n,
-    overBudget: names => 'I left out ' + names.join(', ') + ': today it costs more than your budget.', about: 'About', at: 'at',
+    overBudget: names => 'I left out ' + names.join(', ') + ': today it costs more than your budget.', about: 'About', aboutLink: 'About Catchna', at: 'at',
     trust1: 'Every price checked on the store page', trust2: 'Amazon, noon, Jumia, B.TECH and more', trust3: 'Completely free',
     chatsTitle: 'Your chats', delChat: 'Delete chat', voice: 'Speak instead of typing', listening: 'Listening... speak now',
     photo: 'Search with a photo', photoLook: 'Looking at the photo...', photoSaw: 'I see:', photoLike: 'See look-alikes from Egyptian brands →', photoWait: 'Wait for the running search to finish, then send the photo.',
