@@ -108,10 +108,10 @@ def test_removed_ideas_never_come_back(monkeypatch):
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "ask_json", fake_ask)
     monkeypatch.setattr(trending.websearch, "available", lambda: False)
-    monkeypatch.setattr(trending.db, "top_searches", lambda: [("دفاية", 3)])
+    monkeypatch.setattr(trending.db, "search_topics", lambda: [("heater", 3)])
     monkeypatch.setattr(trending, "_google_trends", lambda client, geo: asyncio.sleep(0, []))
     d = asyncio.run(trending.suggestions(wait=30))
-    assert "موبايل 0" in prompts[0] and "دفاية (3)" in prompts[0]  # the LLM is told not to suggest it again
+    assert "موبايل 0" in prompts[0] and "heater (3)" in prompts[0]  # the LLM is told not to suggest it again
     assert "موبايل 0" not in d["ar"] and "شاشة ٤٣ بوصة" in d["ar"]
 
 

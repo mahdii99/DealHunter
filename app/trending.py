@@ -1,5 +1,6 @@
 """The request ideas under the search box ("هدية لأمي في حدود ٥٠٠"...), on the site and in the app: made fresh twice
-a day from what real people searched most on the site lately, what the country is searching on Google right now
+a day from the product kinds and brands that several different people searched on the site lately (counts only,
+never a shopper's own words: see db.search_topics), what the country is searching on Google right now
 (Google Trends' daily list), what the web says sells most this month, and the occasions coming up (Black Friday,
 Ramadan, back to school...). One web search + one Trends read + two LLM calls per refresh, kept in the database.
 The owner can hide an idea, reword it or add their own on /admin (kept in the settings table, see overrides())."""
@@ -27,15 +28,16 @@ _tried: dict[str, float] = {}  # market -> when ideas were last asked for: a fai
 RETRY = 1800
 
 # ideas made by an older recipe are not shown again (v1 copied web titles: "فيب نكهات مبيعًا في مصر"; v2 read our own
-# checks' searches as shoppers' and showed "موبايل Nubia Z70 Ultra سعر")
-VERSION = 3
+# checks' searches as shoppers' and showed "موبايل Nubia Z70 Ultra سعر"; v3 sent shoppers' own words to the LLM and
+# could echo one person's search)
+VERSION = 4
 
 PROMPT = """You pick the {n} example requests shown under the search box of a price-comparison site (and its phone
 app) for shoppers in {country}. Today is {today}. A shopper taps one and the site searches the online stores for the
 cheapest price, so each one must be a physical product those stores sell, in one of these kinds (the "kind" key):
 {kinds}
 They must be what people in {country} are looking for RIGHT NOW, so a shopper feels "yes, that's what everyone wants":
-- what real shoppers searched most on our site lately (how many people searched it; most searched first):
+- the product kinds and brands most searched on our site lately (how many different people; most first):
 {recent}
 - what {country} is searching on Google today (Google Trends, with searches; most are news, football or TV: use
   only the ones that are about a product people buy, like a new phone launch, a sale season or a gadget):
@@ -52,7 +54,6 @@ model name ("موبايل Infinix ..." -> "انفينكس نوت ٥٠"): the sit
 courses, subscriptions, vapes or tobacco, medicines, or anything not sold as a product in those stores.
 Mix different kinds of products: at most {per_kind} of the same kind, and a model name only when it is truly popular.
 Never suggest these (the site owner removed them): {hidden}
-Never copy anything personal, rude or odd from the searches; generic themes only.
 Reply JSON: {{"ideas": [{{"ar": "...", "en": "the same request in short English", "kind": "one of the kinds"}}]}}"""
 
 REVIEW = """These are example searches shown as chips under the search box of a price-comparison site in {country}
@@ -142,7 +143,7 @@ async def _google_trends(client: httpx.AsyncClient, geo: str) -> list[str]:
 
 async def _make(mk: str) -> dict | None:
     m = market.MARKETS[mk]
-    recent = await asyncio.to_thread(db.top_searches)
+    recent = await asyncio.to_thread(db.search_topics)
     hidden = [h for h in (await asyncio.to_thread(overrides, mk))["hidden"]]
     web, trends = [], []
     async with httpx.AsyncClient() as client:
@@ -158,7 +159,7 @@ async def _make(mk: str) -> dict | None:
     prompt = PROMPT.format(
         n=MADE + 2, country=m.country_en, today=time.strftime("%A %d %B %Y"), per_kind=PER_KIND,
         kinds="\n".join(f"  {k}: {ar}" for k, ar in kinds.items()),
-        recent="\n".join(f"  {r} ({n})" for r, n in recent[:40]) or "  (none yet)",
+        recent="\n".join(f"  {r} ({n})" for r, n in recent) or "  (none yet)",
         trends="\n".join(f"  {t}" for t in trends) or "  (none)",
         web="\n".join(f"  {h.get('title', '')[:100]} | {h.get('snippet', '')[:160]}" for h in web) or "  (none)",
         hidden="، ".join(hidden[-40:]) or "(none)")
