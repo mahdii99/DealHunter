@@ -1607,8 +1607,12 @@ def test_search_box_ideas_follow_what_is_searched_and_trending(monkeypatch):
     monkeypatch.setattr(main, "DEMO", False)
     monkeypatch.setattr(trending, "_memory", {})
     monkeypatch.setattr(trending, "_tried", {})
-    db.save_search(db.cache_key("سخان كهربا 50 لتر", "EG"), "EG", {"results": []})
-    db.save_search(db.cache_key("ايفون 15", "EG"), "EG", {"results": []})
+    monkeypatch.setattr(trending, "_rules", {})
+    monkeypatch.setattr(trending, "_google_trends", lambda client, geo: asyncio.sleep(0, ["ايفون 17 (5000+) | نزول ايفون 17"]))
+    for who in ("v-a", "v-b"):  # two real people searched for an iPhone, one for a heater, our own check for a phone
+        db.add_event("turn", who, request="ايفون 15", action="search")
+    db.add_event("turn", "v-a", request="سخان كهربا 50 لتر", action="search")
+    db.add_event("turn", "checker-ip-hash", request="موبايل Nubia Z70 Ultra سعر", action="search")
     prompts = []
 
     async def fake_ask(prompt, **kw):
@@ -1634,14 +1638,15 @@ def test_search_box_ideas_follow_what_is_searched_and_trending(monkeypatch):
     monkeypatch.setattr(llm, "ask_json", fake_ask)
     monkeypatch.setattr(websearch, "available", lambda: True)
     monkeypatch.setattr(websearch, "search", fake_search)
-    assert db.recent_requests("EG") == ["ايفون 15", "سخان كهربا 50 لتر"]
+    top = dict(db.top_searches())
+    assert top["ايفون 15"] == 2 and top["سخان كهربا 50 لتر"] == 1 and "موبايل Nubia Z70 Ultra سعر" not in top
     with TestClient(main.app) as c:
         d = c.get("/api/suggestions").json()
         assert d["ar"] == ["موبايلات الجمعة البيضاء", "سخان ٥٠ لتر رخيص", "دفاية كهربا للشتا"]
         assert d["en"] == ["Black Friday phones", "Cheap 50L water heater", "Electric heater for winter"]
-        assert "ايفون 15" in prompts[0] and "الأكثر مبيعا: دفايات" in prompts[0] and "heaters: سخانات" in prompts[0]
+        assert "ايفون 15 (2)" in prompts[0] and "الأكثر مبيعا: دفايات" in prompts[0] and "heaters: سخانات" in prompts[0]
+        assert "نزول ايفون 17" in prompts[0] and "Nubia" not in prompts[0]
         assert c.get("/api/suggestions").json() == d and len(prompts) == 2  # kept, not made again
-    assert db.cache_key(db.TRENDING_KEY, "EG").removeprefix("EG:") not in db.recent_requests("EG")
     monkeypatch.setattr(trending, "_memory", {})  # after a restart: read back from the database
     monkeypatch.setattr(llm, "available", lambda: False)
     assert asyncio.run(trending.suggestions())["ar"][0] == "موبايلات الجمعة البيضاء"
@@ -1652,7 +1657,9 @@ def test_search_box_ideas_from_the_old_recipe_are_not_shown_and_failures_wait(mo
     monkeypatch.setattr(trending, "_memory", {"EG": {"ar": ["فيب نكهات مبيعًا في مصر", "a1", "a2"], "at": 9e12}})
     monkeypatch.setattr(trending, "_tried", {})
     monkeypatch.setattr(trending, "_running", {})  # no task left over from another test's event loop
-    monkeypatch.setattr(trending.db, "recent_requests", lambda mk: [])  # no database wait on a busy CI machine
+    monkeypatch.setattr(trending.db, "top_searches", lambda: [])  # no database wait on a busy CI machine
+    monkeypatch.setattr(trending, "overrides", lambda mk: {"hidden": [], "edits": {}, "added": []})
+    monkeypatch.setattr(trending, "_google_trends", lambda client, geo: asyncio.sleep(0, []))
     calls = []
 
     async def failing(prompt, **kw):

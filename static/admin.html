@@ -306,6 +306,21 @@
         <div class="scroll" id="couponList"></div>
       </div>
     </details>
+      <details class="sec" id="ideasCard" data-lazy="ideas">
+      <summary><span class="t">اقتراحات البحث (تحت خانة البحث في الموقع والأبلكيشن)</span><span class="h" id="ideasHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
+        <p class="muted">بتتعمل لوحدها مرتين في اليوم من أكتر حاجات الناس الحقيقيين دوّروا عليها عندنا، واللي مصر بتدوّر عليه في جوجل النهارده (Google Trends)، والأكتر مبيعًا الشهر ده، والمواسم الجاية.
+          تقدر تشيل اقتراح (مش هيرجع تاني)، أو تعدّل صياغته، أو تضيف اقتراح من عندك (بيظهر الأول). أول <span id="ideasShown">٦</span> بس اللي بيظهروا.</p>
+        <form id="ideaForm" class="cform">
+          <input name="new_ar" placeholder="اقتراح جديد (دفاية للشتا)" required maxlength="45" class="w2">
+          <input name="new_en" placeholder="بالإنجليزي (اختياري)" maxlength="45" dir="ltr">
+          <button class="btn primary" type="submit">ضيف</button>
+          <button class="btn" type="button" id="ideasRefresh">اعمل اقتراحات جديدة دلوقتي</button>
+        </form>
+        <p class="err" id="ideaErr"></p>
+        <div class="scroll" id="ideaList"></div>
+      </div>
+    </details>
       <details class="sec" id="brandsCard" data-lazy="brands">
       <summary><span class="t">البراندات المصرية (صفحة <a href="/brands" target="_blank">/brands</a>)</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
       <div class="body">
@@ -809,7 +824,8 @@ async function loadHealth() {
   if (data) draw();
 }
 const lazy = {visitors: () => visitorsData || loadVisitors(), traffic: () => trafficLoaded || loadTraffic(),
-              coupons: () => couponsLoaded || loadCoupons(), brands: () => brandsLoaded || loadBrands()};
+              coupons: () => couponsLoaded || loadCoupons(), brands: () => brandsLoaded || loadBrands(),
+              ideas: () => ideasLoaded || loadIdeas()};
 
 let traffic = null, trafficLoaded = false;
 async function loadTraffic() {
@@ -884,6 +900,65 @@ $('#couponList').addEventListener('click', async e => {
   b.disabled = true;
   await fetch('/api/admin/coupons/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
   loadCoupons();
+});
+let ideasLoaded = false;
+const IDEA_STATE = {added: 'من عندك', made: 'اتعمل لوحده', edited: 'متعدّل', hidden: 'متشال'};
+function drawIdeas(d) {
+  $('#ideasShown').textContent = num(d.shown);
+  $('#ideasHead').textContent = d.making ? 'بيتعمل اقتراحات جديدة…' : d.made_at ? 'آخر تحديث ' + when(d.made_at) : '';
+  $('#ideaList').innerHTML = table(d.ideas, [
+    ['الاقتراح', i => `<td dir="auto">${i.new_ar ? `<b>${esc(i.new_ar)}</b> <span class="muted">(كان: ${esc(i.ar)})</span>` : i.state === 'hidden' ? `<s class="muted">${esc(i.ar)}</s>` : `<b>${esc(i.ar)}</b>`}<div class="muted" dir="ltr">${esc(i.state === 'edited' ? i.new_en : i.en)}</div></td>`],
+    ['', i => `<td><span class="pill${i.state === 'hidden' ? ' warn' : ''}">${IDEA_STATE[i.state] || ''}</span> ${i.shown ? '<span class="pill">ظاهر</span>' : ''}</td>`],
+    ['', i => `<td><div style="display:flex;flex-wrap:wrap;gap:6px">${i.state === 'hidden'
+      ? `<button class="btn" type="button" data-ia="unhide" data-i="${esc(i.ar)}">رجّعه</button>`
+      : `<button class="btn" type="button" data-ia="edit" data-i="${esc(i.ar)}" data-t="${esc(i.new_ar || i.ar)}" data-e="${esc(i.state === 'edited' ? i.new_en : i.en)}">عدّل</button> ` +
+        (i.state === 'edited' ? `<button class="btn" type="button" data-ia="reset" data-i="${esc(i.ar)}">رجّع الأصلي</button> ` : '') +
+        `<button class="btn" type="button" data-ia="${i.state === 'added' ? 'remove' : 'hide'}" data-i="${esc(i.ar)}">شيله</button>`}</div></td>`]],
+    'لسه مفيش اقتراحات (الصفحة بتعرض أمثلتها الثابتة).');
+}
+async function ideaAction(body) {
+  $('#ideaErr').textContent = '';
+  const r = await fetch('/api/admin/ideas', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => null);
+  if (r && r.ok) { drawIdeas(await r.json()); return true; }
+  const why = r ? (await r.json().catch(() => ({}))).detail : 'مفيش اتصال';
+  $('#ideaErr').textContent = 'متعملش: ' + (typeof why === 'string' ? why : 'اتأكد من الكلام');
+  return false;
+}
+async function loadIdeas() {
+  ideasLoaded = true;
+  const r = await fetch('/api/admin/ideas').catch(() => null);
+  if (r && r.ok) drawIdeas(await r.json());
+}
+$('#ideaForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const f = Object.fromEntries(new FormData(e.target));
+  if (await ideaAction({action: 'add', new_ar: f.new_ar, new_en: f.new_en})) e.target.reset();
+});
+$('#ideasRefresh').addEventListener('click', async () => {
+  await ideaAction({action: 'refresh'});
+  setTimeout(loadIdeas, 40000);  // two LLM calls: new ones in under a minute
+});
+$('#ideaList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-ia]');
+  if (!b) return;
+  const body = {action: b.dataset.ia, ar: b.dataset.i};
+  if (body.action === 'edit') {  // the row turns into two boxes + save
+    const row = b.closest('tr');
+    row.innerHTML = `<td colspan="3"><form class="cform ideaEdit"><input name="new_ar" required maxlength="45" class="w2" value="${esc(b.dataset.t)}">` +
+      `<input name="new_en" maxlength="45" dir="ltr" placeholder="بالإنجليزي (اختياري)" value="${esc(b.dataset.e || '')}">` +
+      `<button class="btn primary" type="submit">احفظ</button><button class="btn" type="button" data-cancel>إلغاء</button></form></td>`;
+    const f = row.querySelector('form');
+    f.querySelector('[data-cancel]').addEventListener('click', loadIdeas);
+    f.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const v = Object.fromEntries(new FormData(f));
+      await ideaAction(Object.assign(body, {new_ar: v.new_ar, new_en: v.new_en}));
+    });
+    f.querySelector('input').focus();
+    return;
+  }
+  b.disabled = true;
+  await ideaAction(body);
 });
 const BRAND_STATUS = {active: 'ظاهر', new: 'جديد (بيتقري المرة الجاية)', rejected: 'مرفوض', ig_new: 'انستجرام مستني موافقتك'};
 async function loadBrands() {
