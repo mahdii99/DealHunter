@@ -205,7 +205,7 @@ class _Pick extends StatelessWidget {
 }
 
 class DealCard extends StatelessWidget {
-  const DealCard(this.d);
+  const DealCard(this.d, {super.key});
   final Map<String, dynamic> d;
 
   @override
