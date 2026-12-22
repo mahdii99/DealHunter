@@ -35,7 +35,11 @@ class _SponsoredBoxState extends State<SponsoredBox> {
 
   @override
   Widget build(BuildContext context) {
-    if (_items.isEmpty) return const SizedBox.shrink();
+    final top = widget.spot == 'top';
+    if (_items.isEmpty) {
+      // no ad running here now: how a store can put one in this place (top only)
+      return top ? Padding(padding: widget.padding, child: const AdsContact()) : const SizedBox.shrink();
+    }
     final cs = Theme.of(context).colorScheme;
     String t(Map<String, dynamic> i, String k) => (i[k] ?? '').toString();
     String pic(Map<String, dynamic> i) {
@@ -46,8 +50,6 @@ class _SponsoredBoxState extends State<SponsoredBox> {
     return Padding(
       padding: widget.padding,
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('إعلانات مدفوعة، مش من ترتيبنا ولا أسعارنا المتأكدة', style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-        const SizedBox(height: 6),
         for (final i in _items)
           Card(
             elevation: 0,
@@ -64,6 +66,40 @@ class _SponsoredBoxState extends State<SponsoredBox> {
               onTap: () => openLink(context, goUrl(t(i, 'url'), q: t(i, 'src').isEmpty ? 'sponsored' : t(i, 'src'))),
             ),
           ),
+        if (top) const AdsContact(),
+      ]),
+    );
+  }
+}
+
+/// After the ads at the top of a screen (or in their place when none is running), like the site: how a store or
+/// brand reaches the owner to put an ad here.
+class AdsContact extends StatelessWidget {
+  const AdsContact({super.key});
+  static const email = 'mmdmahdii99@gmail.com';
+  static const phone = '+201099936985';
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    Widget way(IconData icon, String text, String link) => InkWell(
+          onTap: () => openLink(context, link),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 16, color: cs.primary),
+              const SizedBox(width: 4),
+              Text(text, textDirection: TextDirection.ltr, style: TextStyle(fontSize: 13, color: cs.primary)),
+            ]),
+          ),
+        );
+    return Padding(
+      padding: const EdgeInsets.only(top: 4, bottom: 4),
+      child: Wrap(spacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        Text('📣 عندك متجر أو براند؟ إعلانك ممكن يبقى هنا، كلّمنا:',
+            style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant)),
+        way(Icons.mail_outline, email, 'mailto:$email'),
+        way(Icons.chat_outlined, phone, 'https://wa.me/${phone.substring(1)}'),
       ]),
     );
   }

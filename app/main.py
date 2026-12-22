@@ -4306,12 +4306,24 @@ def _sponsored_cards(items: list[dict]) -> str:
     return out
 
 
+# where the ads are (site and app): how a store or brand reaches the owner to put an ad here (mahdy 2026-12-22)
+ADS_EMAIL = "mmdmahdii99@gmail.com"
+ADS_PHONE = "+201099936985"
+ADS_CONTACT = (  # after the ads at the top of the page, or in their place when none is running
+    '<p class="adc"><style>.adc{margin:2px 0 12px;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px;'
+    'align-items:center}.adc a{color:var(--ink);text-decoration:none;white-space:nowrap}</style>'
+    '<span>📣 عندك متجر أو براند؟ إعلانك ممكن يبقى هنا، كلّمنا:</span>'
+    f'<a href="mailto:{ADS_EMAIL}" dir="ltr">✉️ {ADS_EMAIL}</a>'
+    f'<a href="https://wa.me/{ADS_PHONE.lstrip("+")}" target="_blank" rel="noopener" dir="ltr">💬 {ADS_PHONE}</a></p>')
+
+
 def _with_sponsored(html: str, items: list[dict]) -> str:
     """A page with its paid spots (app/sponsored.py), each part in its own box: under the lead (spot "top", marker
     <!--sp-->) or under the page's list (spot "bottom", marker <!--spb-->, else the top). Each says "إعلان", links
-    rel="sponsored", and shows no price (only prices we checked are shown as prices)."""
+    rel="sponsored", and shows no price (only prices we checked are shown as prices). Under the top ads (or in their
+    place when none is running) a line tells stores how to reach us for an ad (ADS_CONTACT)."""
     if not items:
-        return html
+        return html.replace("<!--sp-->", ADS_CONTACT, 1)
     _remember_links(items)  # the owner added these links: /go opens them at once (and counts the click)
     tops = [i for i in items if (i.get("spot") or "top") != "bottom"]
     bottoms = [i for i in items if i.get("spot") == "bottom"]
@@ -4320,10 +4332,11 @@ def _with_sponsored(html: str, items: list[dict]) -> str:
     style = SPONSORED_STYLE
     for marker, part, cls in (("<!--sp-->", tops, "spbox"), ("<!--spb-->", bottoms, "spbox b")):
         if part and marker in html:
-            box = (f'{style}<section class="{cls}" aria-label="إعلانات"><p>إعلانات مدفوعة، مش من ترتيبنا ولا '
-                   f'أسعارنا المتأكدة</p><div class="splist">{_sponsored_cards(part)}</div></section>')
-            html = html.replace(marker, box, 1)
+            box = (f'{style}<section class="{cls}" aria-label="إعلانات"><div class="splist">'
+                   f'{_sponsored_cards(part)}</div></section>')
+            html = html.replace(marker, box + (ADS_CONTACT if marker == "<!--sp-->" else ""), 1)
             style = ""
+    html = html.replace("<!--sp-->", ADS_CONTACT, 1)  # (only ads at the bottom: the line still at the top)
     return html
 
 

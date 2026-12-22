@@ -57,7 +57,7 @@ def test_paid_spots_only_from_the_owner_marked_and_ending(monkeypatch):
     assert anyone.get("/api/sponsored?place=stores").json()["items"] == []
     html = main._with_sponsored('<p class="lead">x</p><!--sp-->', sponsored.shown("deals"))
     assert "إعلان" in html and 'rel="sponsored noopener"' in html and "ج.م" not in html
-    assert main._with_sponsored("<!--sp-->", []) == "<!--sp-->"
+    assert main._with_sponsored("<!--sp-->", []) == main.ADS_CONTACT  # no ad running: how to put one there
     # the link opens through /go at once (the owner added it), and an ended spot isn't shown
     assert anyone.get("/go?u=https://brandx.example/winter&src=sponsored", follow_redirects=False).status_code == 302
     assert sponsored.shown("deals", now=time.time() + 30 * 86400) == []
@@ -132,7 +132,7 @@ def test_paid_spot_optional_words_own_picture_places_and_edit(monkeypatch):
     shown = anyone.get("/api/sponsored?place=coupons").json()["items"]
     assert shown[0]["spot"] == "bottom" and shown[0]["src"] == f"sp-{got['id']}"
     html = main._with_sponsored("<!--sp--><ul></ul><!--spb-->", sponsored.shown("product"))
-    assert html.startswith("<!--sp--><ul></ul>") and "تشكيلة الشتا" in html  # in the bottom box
+    assert html.index("<ul></ul>") < html.index("تشكيلة الشتا")  # in the bottom box
     # editing again without a new photo keeps it; a picture link replaces it
     assert c.put(f"/api/admin/sponsored/{got['id']}", json={**edit, "upload": "", "image": item["image"]}).json()["image"] == item["image"]
     item = c.put(f"/api/admin/sponsored/{got['id']}", json={**edit, "upload": "", "image": "https://cdn.example/a.png"}).json()
@@ -158,3 +158,15 @@ def test_paid_spot_optional_words_own_picture_places_and_edit(monkeypatch):
     time.sleep(0.2)
     row = next(i for i in c.get("/api/admin/sponsored").json()["items"] if i["id"] == got["id"])
     assert row["views"] == 2 and row["clicks"] in (0, 1)  # (the app call counted one too)
+
+
+def test_ads_place_says_how_to_advertise_and_no_long_disclaimer():
+    """mahdy 2026-12-22: drop "مش من ترتيبنا ولا أسعارنا المتأكدة"; after the ads (or in their place when none is
+    running), how to reach us for an ad."""
+    html = main._with_sponsored("<!--sp--><ul></ul><!--spb-->", [])
+    assert main.ADS_EMAIL in html and "wa.me/201099936985" in html and html.endswith("<ul></ul><!--spb-->")
+    spot = {"id": "abcd1234", "store": "Brand X", "url": "https://brandx.example/", "spot": "top"}
+    html = main._with_sponsored("<!--sp--><ul></ul>", [spot])
+    assert "مش من ترتيبنا" not in html and "إعلان" in html and html.index("Brand X") < html.index(main.ADS_EMAIL)
+    html = main._with_sponsored("<!--sp--><ul></ul><!--spb-->", [{**spot, "spot": "bottom"}])
+    assert html.index(main.ADS_EMAIL) < html.index("<ul>") < html.index("Brand X")
