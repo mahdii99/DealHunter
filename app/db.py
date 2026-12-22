@@ -120,6 +120,13 @@ CREATE TABLE IF NOT EXISTS notifications (
     seen INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, created_at);
+CREATE TABLE IF NOT EXISTS push_tokens (
+    token TEXT PRIMARY KEY,             -- the phone app's Firebase Cloud Messaging token (app/push.py)
+    user_id TEXT NOT NULL,
+    platform TEXT NOT NULL,             -- android / ios
+    updated_at {FLOAT} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS push_tokens_user ON push_tokens (user_id);
 CREATE TABLE IF NOT EXISTS chats (
     id TEXT NOT NULL,                   -- made by the page (random), so it can save before the server answers
     user_id TEXT NOT NULL,

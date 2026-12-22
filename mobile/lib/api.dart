@@ -357,6 +357,10 @@ class Api {
 
   Future<Map<String, dynamic>> notifications() => get('/api/notifications');
   Future<void> notificationsSeen() => post('/api/notifications/seen');
+  /// This phone's Firebase token: price-drop alerts reach it at once, with the app closed (app/push.py).
+  Future<void> pushToken(String token, String platform) =>
+      post('/api/push/token', {'token': token, 'platform': platform});
+  Future<void> dropPushToken(String token) => _send('DELETE', '/api/push/token', body: {'token': token});
 
   Future<List<dynamic>> chats() async => (await get('/api/chats'))['chats'] as List<dynamic>? ?? [];
   Future<Map<String, dynamic>> chat(String id) => get('/api/chats/$id');

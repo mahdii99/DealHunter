@@ -174,7 +174,8 @@ def update_user(user_id: str, market: str | None = None, email_alerts: bool | No
 
 def delete_user(user_id: str) -> None:
     """Everything we keep about a shopper goes (the "delete my account" button)."""
-    for table, col in (("notifications", "user_id"), ("watches", "user_id"), ("chats", "user_id"), ("users", "id")):
+    for table, col in (("notifications", "user_id"), ("watches", "user_id"), ("chats", "user_id"),
+                       ("push_tokens", "user_id"), ("users", "id")):
         _db.run(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
 
 
@@ -319,7 +320,9 @@ def notify(user_id: str, kind: str, title: str, body: str, url: str = "") -> dic
     now = time.time()
     _db.run("INSERT INTO notifications (user_id, kind, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, kind, title[:200], body[:500], url[:1000], now))
-    return {"user_id": user_id, "kind": kind, "title": title, "body": body, "url": url, "created_at": now}
+    # its id goes to the phone with the push notification (app/push.py), so the app never shows it twice
+    nid = _db.run("SELECT MAX(id) FROM notifications WHERE user_id = ?", (user_id,))[0][0]
+    return {"id": nid, "user_id": user_id, "kind": kind, "title": title, "body": body, "url": url, "created_at": now}
 
 
 # price-drop alerts sent before 2026-11-15 15:30 UTC (this fix going live) could carry another item's price (read anywhere on the page):
