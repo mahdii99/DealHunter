@@ -177,6 +177,7 @@ class _DealsScreenState extends State<DealsScreen> {
             delegate: SliverChildBuilderDelegate((_, i) => DealCard(shown[i]), childCount: shown.length),
           ),
         ),
+      const SliverToBoxAdapter(child: SponsoredBox('deals', spot: 'bottom', padding: EdgeInsets.fromLTRB(12, 12, 12, 16))),
     ]);
   }
 }

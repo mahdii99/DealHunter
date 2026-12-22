@@ -9,6 +9,7 @@ import '../format.dart';
 import '../theme.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
+import '../widgets/sponsored.dart';
 
 /// Set by the chat's "شوف حاجات شبهها" link: the app moves to this tab and shows that photo's look-alike products.
 final ValueNotifier<String?> openBrandsLook = ValueNotifier<String?>(null);
@@ -217,6 +218,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
         controller: _scroll,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         slivers: [
+      const SliverToBoxAdapter(child: SponsoredBox('brands')),
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
@@ -333,6 +335,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
             ]),
           ),
         ),
+      const SliverToBoxAdapter(child: SponsoredBox('brands', spot: 'bottom', padding: EdgeInsets.fromLTRB(12, 12, 12, 16))),
     ]);
   }
 

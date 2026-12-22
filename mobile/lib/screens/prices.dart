@@ -11,6 +11,7 @@ import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 import '../widgets/price_chart.dart';
+import '../widgets/sponsored.dart';
 import '../shoplist.dart';
 import 'shoplist.dart';
 import 'stores.dart';
@@ -80,6 +81,7 @@ class _PricesScreenState extends State<PricesScreen> {
       ]);
     }
     return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      const SponsoredBox('prices', padding: EdgeInsets.only(bottom: 10)),
       Text('أسعار السوق النهارده', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
       const SizedBox(height: 4),
       Text('كل سعر هنا قريناه من صفحة المنتج في المتجر نفسه، ومتوسط كل قسم واتجاهه من تاريخ الأسعار.',
@@ -133,6 +135,7 @@ class _PricesScreenState extends State<PricesScreen> {
             ),
           ),
       ],
+      const SponsoredBox('prices', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
     ]);
   }
 }
@@ -303,6 +306,7 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
             ]),
           );
     return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      const SponsoredBox('prices', padding: EdgeInsets.only(bottom: 10)),
       Row(children: [
         _Tile('أقل سعر', money(asNum(d['low']))),
         const SizedBox(width: 8),
@@ -318,6 +322,7 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
       chips('المقاس', sizes),
       const SizedBox(height: 14),
       for (final i in items) ...[ProductRow(i), const SizedBox(height: 8)],
+      const SponsoredBox('prices', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
     ]);
   }
 }
@@ -441,6 +446,7 @@ class _ProductScreenState extends State<ProductScreen> {
     final name = d['name']?.toString() ?? widget.name;
     final stores = offers.map((o) => o['store_name']).toSet().length;
     return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+      const SponsoredBox('product', padding: EdgeInsets.only(bottom: 10)),
       Text('سعر $name في مصر', style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, height: 1.35)),
       const SizedBox(height: 6),
       Text(
@@ -491,6 +497,7 @@ class _ProductScreenState extends State<ProductScreen> {
         label: const Text('دوّر عليه في كل المتاجر دلوقتي'),
         style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
       ),
+      const SponsoredBox('product', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
     ]);
   }
 }
@@ -620,6 +627,7 @@ class _GuideScreenState extends State<GuideScreen> {
       body: d == null
           ? LoadState(error: _error, onRetry: _load)
           : ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
+              const SponsoredBox('guides', padding: EdgeInsets.only(bottom: 10)),
               Text(d['title']?.toString() ?? widget.title,
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800, height: 1.35)),
               const SizedBox(height: 8),
@@ -648,6 +656,7 @@ class _GuideScreenState extends State<GuideScreen> {
               if (_maps(d['items']).isEmpty)
                 Text('مفيش منتجات كفاية في الفئة دي دلوقتي.', style: TextStyle(color: cs.onSurfaceVariant)),
               for (final i in _maps(d['items'])) ...[ProductRow(i), const SizedBox(height: 8)],
+              const SponsoredBox('guides', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
             ]),
     );
   }

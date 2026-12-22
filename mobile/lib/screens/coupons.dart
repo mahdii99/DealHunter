@@ -6,6 +6,7 @@ import '../api.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/sponsored.dart';
 
 class CouponsScreen extends StatefulWidget {
   const CouponsScreen({super.key, this.embedded = false});
@@ -49,10 +50,14 @@ class _CouponsScreenState extends State<CouponsScreen> {
                   ? ListView(children: const [SizedBox(height: 120), LoadState(empty: 'مفيش كوبونات شغالة دلوقتي.')])
                   : ListView.separated(
                       padding: const EdgeInsets.all(12),
-                      itemCount: list.length,
+                      itemCount: list.length + 2, // + the paid spots' boxes, top and bottom
                       separatorBuilder: (_, _) => const SizedBox(height: 8),
-                      itemBuilder: (_, i) {
-                        final c = list[i];
+                      itemBuilder: (_, n) {
+                        if (n == 0) return const SponsoredBox('coupons', padding: EdgeInsets.zero);
+                        if (n == list.length + 1) {
+                          return const SponsoredBox('coupons', spot: 'bottom', padding: EdgeInsets.zero);
+                        }
+                        final c = list[n - 1];
                         final code = c['code']?.toString() ?? '';
                         final link = c['link']?.toString() ?? '';
                         final ends = asNum(c['expires_at']);

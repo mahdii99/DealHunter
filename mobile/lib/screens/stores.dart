@@ -182,6 +182,7 @@ class _StoreScreenState extends State<StoreScreen> {
                       ),
                   ]),
                 ),
+              const SliverToBoxAdapter(child: SponsoredBox('stores', spot: 'bottom', padding: EdgeInsets.fromLTRB(12, 12, 12, 16))),
             ]),
     );
   }

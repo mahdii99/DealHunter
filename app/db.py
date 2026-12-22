@@ -1138,6 +1138,16 @@ def job_beats() -> dict[str, dict]:
     return out
 
 
+def sponsored_clicks(sources: list[str]) -> dict[str, tuple[int, int]]:
+    """{source: (clicks, people)} for paid spots' links (the /go clicks whose request is "sp-<id>"), owner page only."""
+    if not sources:
+        return {}
+    marks = ", ".join("?" for _ in sources)
+    rows = _db.run(f"SELECT request, COUNT(*), COUNT(DISTINCT client) FROM events WHERE kind = 'click' "
+                   f"AND request IN ({marks}) GROUP BY request", tuple(sources))
+    return {r[0]: (int(r[1]), int(r[2])) for r in rows}
+
+
 def count_searches(since: float) -> int:
     """Chat searches since then that weren't answered from the price database (they used the web search)."""
     return _db.run("SELECT COUNT(*) FROM events WHERE kind = 'turn' AND action = 'search' AND at > ? "
