@@ -1,0 +1,36 @@
+# The iPhone app (mobile/, Flutter): built without signing, only to prove it compiles (signing and the App Store
+# need an Apple account).
+# Its own workflow, apart from "phone app" (Android): GitHub's Mac machines are often all busy, and a job no machine
+# picked up within ~15 minutes is cancelled ("not acquired by Runner ... capacity constraints", 2026-12-21). In the
+# same workflow that turned the whole Android run red and sent a failure email though the app was fine. Here such a
+# run just ends "cancelled" (no failure email); a real build error still fails it.
+name: iphone app
+on:
+  push:
+    branches: [main]
+    paths: ["mobile/**", ".github/workflows/ios.yml"]
+  pull_request:
+    paths: ["mobile/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+concurrency:  # a newer push to the same branch replaces a run still waiting for a Mac
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  FLUTTER_VERSION: "3.50.2"
+  API_BASE: https://catchna.com
+jobs:
+  ios:
+    timeout-minutes: 45
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      - run: flutter build ios --release --no-codesign --dart-define=API_BASE=$API_BASE
