@@ -2765,6 +2765,17 @@ STORE_SEARCHES = {"EG": ["https://www.amazon.eg/s?k={q}&language=en_AE", "https:
 # public search address with their products as data, app/stores/shopify.py)
 BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https://www.bloompharmacy.com" + shopify.SUGGEST,
                           "https://drdawoodstore.com" + shopify.SUGGEST, "https://eg.feel22.com" + shopify.SUGGEST]}
+# electronics and appliance shops searched too when the request is for one of those (mahdy 2026-12-22: Dream 2000,
+# good prices and offers on electronics). Its English pages ("/en") name the products in English, like our searches
+ELECTRONICS_SEARCHES = {"EG": ["https://dream2000.com/en" + shopify.SUGGEST]}
+_ELECTRONICS = re.compile(
+    r"phone|mobile|iphone|galaxy|redmi|tablet|ipad|laptop|notebook|macbook|computer|monitor|printer|router|"
+    r"headphone|headset|earbud|earphone|airpods|speaker|smart ?watch|smart ?band|console|playstation|\bps5\b|xbox|"
+    r"gaming|power ?bank|charger|camera", re.I)
+
+
+def is_electronics(q: str) -> bool:
+    return bool(_ELECTRONICS.search(q) or _KINDS_FOR["appliances"].search(q))
 # a store search page's own price filter (Amazon: piasters / halalas), added for a budget with no exact model: a plain
 # search for "laptop" lists the store's best sellers, mostly far over a budget like 20,000 (live 2026-12-06: no laptop
 # under 51,000 in our index, 0 results for "لابتوب للمذاكرة تحت 20 ألف")
@@ -2848,6 +2859,8 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
     searches = STORE_SEARCHES.get(market.current().code, [])
     if any(is_beauty(q) for q in qs):
         searches = searches + BEAUTY_SEARCHES.get(market.current().code, [])
+    elif any(is_electronics(q) for q in qs):
+        searches = searches + ELECTRONICS_SEARCHES.get(market.current().code, [])
     urls = [t.format(q=quote_plus(q)) for q in qs for t in searches]
     if qs:
         urls += _budget_urls(searches, qs[0], minp, maxp)

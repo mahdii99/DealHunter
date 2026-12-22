@@ -318,3 +318,13 @@ def test_dr_dawood_and_feel22_are_read_and_searched():
     assert trust.store_name("https://drdawoodstore.com/products/x") == "Dr.Dawood"
     assert trust.store_name("https://eg.feel22.com/products/x") == "Feel22"
     assert "drdawoodstore.com" not in trust.FAMOUS_SITES and "feel22.com" not in trust.FAMOUS_SITES
+
+
+def test_dream2000_is_read_and_searched_for_electronics():
+    """mahdy 2026-12-22: Dream 2000 (electronics, good offers): its English collections in the price list, its
+    Shopify search in electronics requests only."""
+    assert "dream2000.com/en/collections/mobiles" in catalog.CATEGORIES["phones"]["stores"]["dream2000.com"]
+    assert "dream2000.com" in catalog.STORES
+    assert trust.store_name("https://dream2000.com/en/products/galaxy-a17") == "Dream 2000"
+    assert agent.is_electronics("Samsung Galaxy A17") and agent.is_electronics("Sharp refrigerator")
+    assert not agent.is_electronics("Dior Sauvage perfume")
