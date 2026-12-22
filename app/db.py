@@ -1059,6 +1059,7 @@ CATALOG_KEEP_HOURS = 48  # catalog_since() keeps this much of the price list in 
 _CATALOG_MEM: dict[str, dict] = {}  # market -> {"rows": {url: tuple}, "seen": newest seen_at, "asked": when last read}
 _CATALOG_TOUCHED: set[str] = set()  # pages whose reading (attrs) changed here since the last read
 _CATALOG_LOCK = threading.Lock()
+_MEM_GEN = [0]  # bumped whenever the memory is dropped (another database)
 CATALOG_OVERLAP = 900  # seconds re-asked before the last read (see catalog_since)
 
 
@@ -1075,27 +1076,13 @@ def catalog_since(market: str, since: float) -> list[dict]:
         rows = _db.run(f"SELECT {', '.join(_CATALOG_COLS)} FROM catalog "
                        "WHERE market = ? AND seen_at > ? AND category <> 'found'", (market, since))
         return [dict(zip(_CATALOG_COLS, r)) for r in rows]
-    with _CATALOG_LOCK:
-        mem = _CATALOG_MEM.get(market)
-        cols = ", ".join(_CATALOG_COLS)
-        if mem is None:
-            got = _db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND seen_at > ? AND category <> 'found'",
-                          (market, now - CATALOG_KEEP_HOURS * 3600))
-            mem = {"rows": {}, "seen": 0.0, "asked": now}
-            _CATALOG_TOUCHED.clear()
-        else:
-            # an overlap: a store's rows are written one by one with the time its read began, so rows that
-            # arrive a while after their time aren't missed
-            after = min(mem["seen"], mem["asked"]) - CATALOG_OVERLAP
-            got = list(_db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND category <> 'found' "
-                               "AND (seen_at > ? OR norm_at > ?)", (market, after, after)))
-            touched = sorted(_CATALOG_TOUCHED)
-            _CATALOG_TOUCHED.clear()
-            for i in range(0, len(touched), 400):
-                part = touched[i:i + 400]
-                got += _db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND category <> 'found' AND url IN "
-                               f"({', '.join('?' * len(part))})", (market, *part))
-            mem["asked"] = now
+    with _CATALOG_LOCK:  # one reader at a time (never taken while holding the database's own lock)
+        for attempt in (1, 2):
+            gen = _MEM_GEN[0]
+            mem, got = _catalog_changes(market, now)
+            if _MEM_GEN[0] == gen:
+                break
+            _CATALOG_MEM.pop(market, None)  # the database changed under the read (tests): read it whole again
         at = _CATALOG_COLS.index("seen_at")
         for r in got:
             mem["rows"][r[0]] = tuple(r)
@@ -1106,11 +1093,37 @@ def catalog_since(market: str, since: float) -> list[dict]:
         return [dict(zip(_CATALOG_COLS, r)) for r in mem["rows"].values() if (r[at] or 0) > since]
 
 
+def _catalog_changes(market: str, now: float) -> tuple[dict, list]:
+    """(the market's memory, or a new one, and the rows to put in it)."""
+    mem = _CATALOG_MEM.get(market)
+    cols = ", ".join(_CATALOG_COLS)
+    if mem is None:
+        touched = set(_CATALOG_TOUCHED)
+        got = _db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND seen_at > ? AND category <> 'found'",
+                      (market, now - CATALOG_KEEP_HOURS * 3600))
+        _CATALOG_TOUCHED.difference_update(touched)
+        return {"rows": {}, "seen": 0.0, "asked": now}, list(got)
+    # an overlap: a store's rows are written one by one with the time its read began, so rows that arrive a while
+    # after their time aren't missed
+    after = min(mem["seen"], mem["asked"]) - CATALOG_OVERLAP
+    touched = sorted(_CATALOG_TOUCHED)
+    got = list(_db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND category <> 'found' "
+                       "AND (seen_at > ? OR norm_at > ?)", (market, after, after)))
+    for i in range(0, len(touched), 400):
+        part = touched[i:i + 400]
+        got += _db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND category <> 'found' AND url IN "
+                       f"({', '.join('?' * len(part))})", (market, *part))
+    _CATALOG_TOUCHED.difference_update(touched)
+    mem["asked"] = now
+    return mem, got
+
+
 def _forget_memory() -> None:
-    """Drop what is kept in memory from the database (another database: tests, or Postgres down for a while)."""
-    with _CATALOG_LOCK:
-        _CATALOG_MEM.clear()
-        _CATALOG_TOUCHED.clear()
+    """Drop what is kept in memory from the database (another database: tests, or Postgres down for a while). Takes
+    no lock: it runs while the database's own lock is held, and a reader waiting for that lock may hold another."""
+    _MEM_GEN[0] += 1
+    _CATALOG_MEM.clear()
+    _CATALOG_TOUCHED.clear()
     _PAGES_MEM.clear()
 
 
