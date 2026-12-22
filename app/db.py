@@ -136,6 +136,12 @@ CREATE TABLE IF NOT EXISTS chats (
     PRIMARY KEY (user_id, id)
 );
 CREATE INDEX IF NOT EXISTS chats_user ON chats (user_id, updated_at);
+-- small owner settings kept as JSON (app/trending.py: the search-box ideas the owner hid, reworded or added)
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    at {FLOAT} NOT NULL
+);
 -- site usage for the owner's /admin page (kept EVENTS_DAYS days)
 CREATE TABLE IF NOT EXISTS events (
     id {ID},
@@ -523,6 +529,39 @@ def recent_requests(market: str, days: int = 14, limit: int = 80) -> list[str]:
     # only shoppers' requests: other keys keep our own notes (checked prices, re-read pages)
     return [k.removeprefix(prefix) for (k,) in rows
             if k.startswith(prefix) and k != cache_key(TRENDING_KEY, market)][:limit]
+
+
+def top_searches(days: int = 14, limit: int = 40) -> list[tuple[str, int]]:
+    """What real people searched on the site lately, most searched first: (request, how many people). Only people
+    (db.real_clients): our own live checks and warm-up searches call the API too, and once filled the search-box
+    ideas with their phone models ("موبايل Nubia Z70 Ultra سعر", live 2026-12-22)."""
+    now = time.time()
+    people = set(real_clients(now - days * 86400, now))
+    rows = _db.run("SELECT request, client FROM events WHERE kind = 'turn' AND action = 'search' AND at > ? "
+                   "AND request <> ''", (now - days * 86400,))
+    who: dict[str, set] = {}
+    shown: dict[str, str] = {}
+    for request, client in rows:
+        if client not in people:
+            continue
+        k = " ".join(str(request).lower().split())
+        shown.setdefault(k, " ".join(str(request).split()))
+        who.setdefault(k, set()).add(client)
+    top = sorted(who, key=lambda k: -len(who[k]))[:limit]
+    return [(shown[k], len(who[k])) for k in top]
+
+
+def get_setting(key: str) -> dict | None:
+    row = next(iter(_db.run("SELECT value FROM settings WHERE key = ?", (key,))), None)
+    try:
+        return json.loads(row[0]) if row else None
+    except ValueError:
+        return None
+
+
+def set_setting(key: str, value: dict) -> None:
+    _db.run("INSERT INTO settings (key, value, at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET "
+            "value = excluded.value, at = excluded.at", (key, json.dumps(value, ensure_ascii=False), time.time()))
 
 
 # How long saved requests are kept (the privacy page states these, keep them in step):

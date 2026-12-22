@@ -365,18 +365,20 @@
     .mobile-only { display:flex; }
     /* the header holds the logo, the account buttons and the menu: it has to fit a 360px screen even when signed in,
        or the whole page gets wider than the screen and opens zoomed out */
-    .bar { padding:10px 12px; gap:8px; }
+    .bar { padding:10px 12px; gap:6px; }
     .bar > * { min-width:0; }
-    .brand { gap:8px; flex-shrink:1; overflow:hidden; }
-    .brand img { width:34px; height:34px; flex-shrink:0; }
+    .brand { gap:8px; flex-shrink:0; }
+    .brand img { width:36px; height:36px; flex-shrink:0; }
     .brand .name { font-size:19px; white-space:nowrap; }
     .tools, .acct { gap:6px; flex-shrink:0; }
-    .btn.icon { width:40px; height:40px; border-radius:11px; }
-    .btn.deals-nav { height:40px; padding:0 12px; gap:6px; border-radius:11px; font-size:14px; flex-shrink:0; margin-inline-start:auto; }
+    .btn.icon { width:38px; height:38px; border-radius:11px; }
+    .acct .me { height:38px; padding:0 6px; border-radius:11px; }
+    #gbtn { display:flex; width:40px; height:40px; overflow:hidden; border-radius:50%; flex-shrink:0; }
+    .btn.deals-nav { height:38px; padding:0 10px; gap:5px; border-radius:11px; font-size:13.5px; flex-shrink:0; margin-inline-start:auto; }
   }
-  /* a signed-in phone header (bell + account + deals + menu) has no room left for the name: the logo stands for it */
-  @media (max-width:420px) { .bar:has(.acct .me) .brand .name { display:none; } }
-  @media (max-width:350px) { header .brand .name { display:none; } }
+  /* the name is written beside the logo only where the whole row fits; on narrower phones the logo stands for it
+     (live 2026-12-22: at 360 px "Catchna" was cut to "tchna" under the buttons) */
+  @media (max-width:440px) { header .brand .name { display:none; } }
   @media (max-width:760px) {
     /* iPhones zoom in on any box whose text is under 16px when it's tapped, and stay zoomed */
     input, select, textarea, .field, .range input { font-size:16px; }
@@ -392,6 +394,10 @@
     .composer .price-btn .lbl { display:none; }
     .composer .price-btn.on .lbl { display:inline; }
     .composer .price-btn { padding:0 10px; }
+    /* room for the whole hint in the box on a 360 px phone (live 2026-12-22 it was cut) */
+    .composer .box { gap:4px; }
+    .composer .mic { width:40px; }
+    .composer #q { padding:0 8px; }
     .overlay { align-items:flex-end; padding:0; }
     .dialog { max-width:none; border-radius:24px 24px 0 0; padding:12px 16px 24px; max-height:90vh; }
     .dialog::before { content:""; width:40px; height:4px; border-radius:2px; background:var(--border2); justify-self:center; }
@@ -408,6 +414,9 @@
   .acct .me { padding:0 12px 0 8px; }
   .acct .me .ini { width:28px; height:28px; border-radius:50%; background:var(--soft); color:var(--ink); display:inline-flex; align-items:center; justify-content:center; font-weight:700; }
   .acct .bell { position:relative; }
+  .note-out { display:grid; justify-items:center; text-align:center; gap:8px; padding:8px 4px; }
+  .note-out b { font-size:16px; } .note-out p { margin:0; color:var(--muted); font-size:14px; line-height:1.6; }
+  #gbtn2 { min-height:44px; color-scheme:light; }
   .acct .bell b { position:absolute; top:-6px; inset-inline-start:-6px; min-width:18px; height:18px; padding:0 5px; font-size:11px; line-height:18px;
                   border-radius:9px; background:#dc2626; color:#fff; }
   #panel { width:min(360px, calc(100vw - 32px)); max-height:70vh; overflow:auto; padding:12px; display:block; }
@@ -644,7 +653,7 @@ const T = {
     emptyTitle: 'محتاج تشتري إيه النهارده؟',
     emptySub: 'قولّي محتاج إيه بكلامك حتى لو مش عارف اسمه، وأنا أدورلك في المتاجر على أرخص سعر. وبعد النتايج تقدر تكمّل وتعدّل على طلبك.',
     sugs: ['لابتوب للمذاكرة تحت ٢٠ ألف', 'هدية لأمي في حدود ٥٠٠', 'مكنسة روبوت كويسة', 'سماعة بلوتوث للجيم'],
-    askLabel: 'اكتب طلبك', placeholder: 'اكتب طلبك أو عدّل على اللي فات...', send: 'ابعت',
+    askLabel: 'اكتب طلبك', placeholder: 'عايز تشتري إيه؟', placeholderMore: 'عدّل أو اسأل تاني', send: 'ابعت',
     disclaimer: 'الأسعار بتتجاب لحظيًا من المتاجر، اتأكد من السعر النهائي في صفحة المتجر.',
     links: 'روابط', footerNote: 'الموقع مجاني ومش تبع أي متجر.', affNote: 'بعض لينكات المتاجر فيها كود شراكة بتاعنا: لو اشتريت ممكن ناخد عمولة صغيرة من المتجر، والسعر عليك هو هو.', affAmazon: 'بصفتنا مشتركين في برنامج أمازون للشركاء (Amazon Associates)، بنكسب من عمليات الشراء المؤهلة.',
     fit: 'الأنسب', cheap: 'الأرخص', trust: 'الأعلى ثقة', deals: 'عليها خصم', sortLabel: 'ترتيب النتايج', noDeals: 'مفيش نتايج عليها خصم في الطلب ده.',
@@ -660,7 +669,7 @@ const T = {
     fbThanksSub: 'هنراجعها في أقرب وقت، ولو سبت وسيلة تواصل هنرد عليك.', ok: 'تمام',
     dealsLink: 'أحسن العروض النهارده', couponsLink: 'أكواد الخصم', dealsBtn: 'شوف أحسن العروض النهارده', dealsShort: 'العروض', pricesShort: 'مؤشر الأسعار', pricesLink: 'مؤشر أسعار السوق', guidesLink: 'أدلة الشراء', pricesBtn: 'أسعار السوق النهارده: تلفزيونات وموبايلات وأجهزة', about: 'عن الموقع', contact: 'تواصل معانا', privacy: 'الخصوصية', terms: 'شروط الاستخدام', follow: 'تابع السعر', following: 'بتتابعه', signInToFollow: 'سجّل دخول بجوجل فوق عشان نبلغك',
     hello: 'أهلاً', whereShop: 'انت بتشتري منين؟ هندورلك في متاجر بلدك وبعملتها.', mailAlerts: 'ابعتلي إيميل لما سعر منتج بتابعه ينزل',
-    letsGo: 'يلا نبدأ', notes: 'الإشعارات', watches: 'بتتابعها', settings: 'الإعدادات', account: 'حسابك', wait: 'ثانية...',
+    letsGo: 'يلا نبدأ', notes: 'الإشعارات', notesOut: 'دوس "تابع السعر" على أي منتج، وأول ما سعره ينزل هنبلغك هنا وعلى إيميلك. سجّل دخولك بجوجل عشان نقدر نبلغك.', watches: 'بتتابعها', settings: 'الإعدادات', account: 'حسابك', wait: 'ثانية...',
     noNotes: 'مفيش إشعارات لسه. دوس «تابع السعر» على أي منتج وهنبلغك هنا أول ما سعره ينزل.', noWatches: 'مش بتتابع حاجة لسه.',
     cancelWatch: 'إلغاء', nowAt: 'دلوقتي', was: 'كان', yourRegion: 'بلدك', onlyTrusted: 'وريني المتاجر المشهورة والموثوقة بس',
     logout: 'تسجيل خروج', deleteMe: 'امسح حسابي وكل بياناتي', sureDelete: 'متأكد؟ هنمسح حسابك والمنتجات اللي بتتابعها والإشعارات.',
@@ -684,7 +693,7 @@ const T = {
     emptyTitle: 'What do you need to buy today?',
     emptySub: 'Describe what you need in your own words, even if you don’t know its name, and I’ll find the lowest price. You can refine it after the results.',
     sugs: ['Laptop for studying under 20k', 'A gift for mom around 500', 'A good robot vacuum', 'Bluetooth earbuds for the gym'],
-    askLabel: 'Type your request', placeholder: 'Type a request or refine the last one...', send: 'Send',
+    askLabel: 'Type your request', placeholder: 'What do you want to buy?', placeholderMore: 'Refine it or ask again', send: 'Send',
     disclaimer: 'Prices are fetched live from stores. Check the final price on the store’s page.',
     links: 'Links', footerNote: 'Free to use, not owned by any store.', affNote: 'Some store links carry our affiliate code: we may earn a small commission if you buy, at no extra cost to you.', affAmazon: 'As an Amazon Associate we earn from qualifying purchases.',
     fit: 'Best fit', cheap: 'Cheapest', trust: 'Most trusted', deals: 'On sale', sortLabel: 'Sort results', noDeals: 'No discounted results for this request.',
@@ -700,7 +709,7 @@ const T = {
     fbThanksSub: 'We’ll review it soon, and reply if you left a way to reach you.', ok: 'Done',
     dealsLink: 'Today’s best deals', couponsLink: 'Promo codes', dealsBtn: 'See today’s best deals', dealsShort: 'Deals', pricesShort: 'Price index', pricesLink: 'Market price index', guidesLink: 'Buying guides (Arabic)', pricesBtn: 'Today’s market prices: TVs, phones, appliances', about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms', follow: 'Follow price', following: 'Following', signInToFollow: 'Sign in with Google above to get alerts',
     hello: 'Welcome', whereShop: 'Where do you shop? We’ll search your country’s stores in its currency.', mailAlerts: 'Email me when a followed product gets cheaper',
-    letsGo: 'Let’s go', notes: 'Notifications', watches: 'Following', settings: 'Settings', account: 'Your account', wait: 'One moment...',
+    letsGo: 'Let’s go', notes: 'Notifications', notesOut: 'Tap “Follow price” on any product and we’ll tell you here and by email as soon as it drops. Sign in with Google so we can tell you.', watches: 'Following', settings: 'Settings', account: 'Your account', wait: 'One moment...',
     noNotes: 'No notifications yet. Tap “Follow price” on any product and we’ll tell you here when it drops.', noWatches: 'You’re not following anything yet.',
     cancelWatch: 'Remove', nowAt: 'now', was: 'was', yourRegion: 'Your country', onlyTrusted: 'Show only well-known and trusted stores',
     logout: 'Sign out', deleteMe: 'Delete my account and all my data', sureDelete: 'Sure? This deletes your account, followed products and notifications.',
@@ -729,7 +738,8 @@ let lang = store.get('dh-lang', 'ar') === 'en' ? 'en' : 'ar';
 const t = k => T[lang][k];
 const $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 const f = $('#f'), q = $('#q'), b = $('#b'), chat = $('#chat'), hero = $('#hero');
-const chatting = on => { hero.hidden = on; hero.parentElement.classList.toggle('chatting', on); };
+const chatting = on => { hero.hidden = on; hero.parentElement.classList.toggle('chatting', on);
+  q.dataset.tPh = on ? 'placeholderMore' : 'placeholder'; q.placeholder = t(q.dataset.tPh); };
 // the header's real height, so the chat fills exactly the screen under it and scrolled-to messages aren't covered
 const headH = () => document.documentElement.style.setProperty('--head', document.querySelector('header').offsetHeight + 'px');
 headH(); addEventListener('resize', headH);
@@ -1582,10 +1592,13 @@ let cfg = {regions: []}, me = null, unseen = 0, tab = 'notes';
 const acct = $('#acct'), panel = $('#panel'), gbtn = $('#gbtn');
 const api = (path, opts = {}) => fetch(path, {headers: {'Content-Type': 'application/json'}, ...opts})
   .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject({status: r.status, ...j})));
+const BELL = '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 16v-5a6 6 0 0 0-12 0v5l-2 2h16z"/><path d="M10 21h4"/></svg>';
 function drawAcct() {
   acct.querySelectorAll('.me, .bell').forEach(e => e.remove());
   gbtn.hidden = !!me;
-  if (!me) return;
+  // notifications have their place in the header whether signed in or not (mahdy 2026-12-22): signed out, the bell
+  // says what they are and offers Google sign-in
+  if (!me) { gbtn.insertAdjacentHTML('beforebegin', `<button class="btn icon bell" type="button" aria-label="${t('notes')}">${BELL}</button>`); return; }
   // (a picture that doesn't load showed an empty circle in the phone header: the initial instead)
   const initial = (me.name || me.email || '?').trim().charAt(0).toUpperCase();
   gbtn.insertAdjacentHTML('afterend',
@@ -1658,6 +1671,15 @@ panel.addEventListener('change', async e => {
 });
 acct.addEventListener('click', async e => {
   const b2 = e.target.closest('button'); if (!b2) return;
+  if (b2.classList.contains('bell') && !me) {  // signed out: what notifications are, and Google's button to sign in
+    panel.hidden = !panel.hidden;
+    if (!panel.hidden) {
+      panel.style.setProperty('--panel-top', Math.round($('header').getBoundingClientRect().bottom + 8) + 'px');
+      panel.innerHTML = `<div class="note-out"><span class="badge-ic">${BELL}</span><b>${t('notes')}</b><p>${t('notesOut')}</p><div id="gbtn2"></div></div>`;
+      if (window.google?.accounts?.id) google.accounts.id.renderButton($('#gbtn2'), {type: 'standard', shape: 'pill', size: 'large', text: 'signin_with', locale: lang, theme: isDark() ? 'filled_black' : 'outline'});
+    }
+    return;
+  }
   if (b2.classList.contains('bell') || b2.classList.contains('me')) {
     tab = b2.classList.contains('bell') ? 'notes' : 'settings';
     panel.hidden = !panel.hidden;

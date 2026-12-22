@@ -2232,6 +2232,58 @@ def admin_delete_coupon(coupon_id: int, request: Request):
     return {"ok": True}
 
 
+class IdeaIn(BaseModel):
+    """/admin's search-box ideas: hide / unhide / edit (reword) / add / remove (an added one) / reset (undo an edit)
+    / refresh (make new ones now)."""
+    action: str = Field(pattern="^(hide|unhide|edit|reset|add|remove|refresh)$")
+    ar: str = Field("", max_length=120)        # the idea it's about (its original wording)
+    new_ar: str = Field("", max_length=120)
+    new_en: str = Field("", max_length=120)
+
+
+def _ideas_view(mk: str) -> dict:
+    return {"ideas": trending.all_ideas(mk), "made_at": (trending._stored(mk) or {}).get("at"),
+            "making": mk in trending._running, "shown": trending.SHOWN}
+
+
+@app.get("/api/admin/ideas")
+def admin_ideas(request: Request):
+    _need_admin(request)
+    return JSONResponse(_ideas_view(market.current().code), headers=NO_INDEX)
+
+
+@app.post("/api/admin/ideas")
+async def admin_idea(body: IdeaIn, request: Request):
+    """mahdy 2026-12-22: the owner removes an idea under the search box or rewords it (site and app both show them)."""
+    _need_admin(request)
+    mk = market.current().code
+    if body.action == "refresh":
+        trending.refresh_now(mk)
+        return await asyncio.to_thread(_ideas_view, mk)
+    ar, new_ar, new_en = (" ".join(x.split()) for x in (body.ar, body.new_ar, body.new_en))
+    if body.action in ("edit", "add") and not 2 <= len(new_ar) <= trending.MAX_LEN:
+        raise HTTPException(400, f"اكتب الاقتراح (من حرفين لـ {trending.MAX_LEN} حرف)")
+    rules = await asyncio.to_thread(trending.overrides, mk)
+    rules = {"hidden": list(rules["hidden"]), "edits": dict(rules["edits"]), "added": list(rules["added"])}
+    if body.action == "hide" and ar not in rules["hidden"]:
+        rules["hidden"] = (rules["hidden"] + [ar])[-200:]
+    elif body.action == "unhide":
+        rules["hidden"] = [h for h in rules["hidden"] if h != ar]
+    elif body.action == "edit":
+        if any(a["ar"] == ar for a in rules["added"]):  # one of the owner's own: reworded in place
+            rules["added"] = [{"ar": new_ar, "en": new_en} if a["ar"] == ar else a for a in rules["added"]]
+        else:
+            rules["edits"][ar] = {"ar": new_ar, "en": new_en}
+    elif body.action == "reset":
+        rules["edits"].pop(ar, None)
+    elif body.action == "add" and not any(a["ar"] == new_ar for a in rules["added"]):
+        rules["added"] = rules["added"] + [{"ar": new_ar, "en": new_en}]
+    elif body.action == "remove":
+        rules["added"] = [a for a in rules["added"] if a["ar"] != ar]
+    await asyncio.to_thread(trending.save_overrides, mk, rules)
+    return await asyncio.to_thread(_ideas_view, mk)
+
+
 # Store images are loaded through us, shrunk to a thumbnail: some stores block their images on other sites, and the
 # originals can be 3000 px photos that make phones slow or even reload the page (each one takes ~30 MB to show).
 # Only public addresses are fetched (never this server's own network), and thumbnails are kept in memory for a while.
