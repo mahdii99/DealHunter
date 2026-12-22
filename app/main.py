@@ -3051,7 +3051,12 @@ async def scrape_catalog(request: Request, store: str = Query("", max_length=300
         raise HTTPException(400, f"unknown store, one of: {', '.join(catalog.STORES)}")
     _started("prices")
     report = await catalog.scrape(stores, [c for c in category.split(",") if c] or None, pages or None)
-    return {"report": report, "total": sum(r["products"] for r in report.values())}
+    out = {"report": report, "total": sum(r["products"] for r in report.values())}
+    last = (await _db(db.get_setting, "prices_thinned", default=None) or {}).get("at", 0)
+    if time.time() - last > 20 * 3600:  # once a day: the price history's old repeats out (db.thin_prices)
+        await _db(db.set_setting, "prices_thinned", {"at": time.time()})
+        out["thinned"] = await _db(db.thin_prices, default=None)
+    return out
 
 
 @app.post("/api/cron/understand")
@@ -3422,10 +3427,17 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
             said["hist"] = db.histories([r["url"] for r in rows[:BRANDS_PER_PAGE]],
                                         time.time() - (brands.DROP_DAYS + 2) * 86400) if rows else {}
             return rows[:BRANDS_PER_PAGE], facets[1], facets[2]
-        rows = db.brand_products_find(since, words, max_price=top, limit=BRANDS_PER_PAGE * page + 1, order=sort, **pick)
+        # only this page's products (+1 to know a next page exists) come from the database: crawlers walk page 50,
+        # and reading every earlier page's products too sent thousands of rows for 60 shown
+        skip = BRANDS_PER_PAGE * (page - 1)
+        rows = db.brand_products_find(since, words, max_price=top, limit=BRANDS_PER_PAGE + 1, order=sort, skip=skip, **pick)
         if not rows and words:  # a word no title has (often Arabic, "اسود"): the rest of the search still answers
             said["loose"] = True
-            rows = db.brand_products_find(since, (), max_price=top, limit=BRANDS_PER_PAGE * page + 1, order=sort, **pick)
+            rows = db.brand_products_find(since, (), max_price=top, limit=BRANDS_PER_PAGE + 1, order=sort, skip=skip,
+                                          **pick)
+        # the pages slice rows[skip:skip + BRANDS_PER_PAGE] and count len(rows) for "more": the earlier pages' places
+        # are held by this page's first product (only its brand picture is ever read from them)
+        rows = rows[:1] * skip + rows if rows else rows
         said.update(pick)
         shown = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
         said["hist"] = db.histories([r["url"] for r in shown], time.time() - (brands.DROP_DAYS + 2) * 86400) if shown else {}

@@ -375,6 +375,7 @@ class _Store:
         if self._conn is not None and self._key == key:
             return self._conn
         self.close()  # the setting changed (tests): don't leave the old connection open
+        _forget_memory()  # rows kept in memory came from the other database
         conn = None
         if url:
             try:
@@ -598,9 +599,12 @@ def _last_prices(urls: list[str]) -> dict[str, tuple]:
     """{url: (price, seen_at)} of the latest saved price of each page, in one query (the database may be far away)."""
     if not urls:
         return {}
-    rows = _db.run(f"SELECT url, price, seen_at FROM prices WHERE url IN ({', '.join('?' * len(urls))}) "
-                   "ORDER BY seen_at", tuple(urls))
-    return {url: (price, at) for url, price, at in rows}  # later rows win: the latest
+    # only each page's latest row comes back: every row of every page (ordered, the last one kept) was ~8 million rows
+    # sent from the database in six weeks, a sixth of the free plan's monthly transfer (egress) on its own
+    marks = ", ".join("?" * len(urls))
+    rows = _db.run(f"SELECT p.url, p.price, p.seen_at FROM prices p JOIN (SELECT url, MAX(seen_at) AS at FROM prices "
+                   f"WHERE url IN ({marks}) GROUP BY url) m ON p.url = m.url AND p.seen_at = m.at", tuple(urls))
+    return {url: (price, at) for url, price, at in rows}
 
 
 def record_prices(results: list[dict], market: str) -> None:
@@ -619,6 +623,28 @@ def record_prices(results: list[dict], market: str) -> None:
                      None if stock is None else int(bool(stock)), now))
     _db.run_many("INSERT INTO prices (market, url, store, title, price, old_price, in_stock, seen_at) "
                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+
+
+THIN_AFTER_DAYS = 40  # older readings that only repeat the price before them are removed (thin_prices)
+
+
+def thin_prices(older_than_days: float = THIN_AFTER_DAYS, batch: int = 20_000) -> int:
+    """Removes old readings that say nothing new: the same price and stock as the page's reading before, when it isn't
+    the page's last reading. A price holds until the next reading (pricechart), so every chart, lowest price and
+    "since when" stays the same; every page keeps all its readings of the last THIN_AFTER_DAYS (deals count those,
+    and judge 30 days). The price list re-reads every product once a day even when nothing changed (~13,000 rows a
+    day, three in four of them repeats), which grew the table past the free plan's database size on its own."""
+    cut = time.time() - older_than_days * 86400
+    gone = 0
+    while True:
+        n = _db.count(
+            "DELETE FROM prices WHERE id IN (SELECT id FROM (SELECT id, seen_at, price, in_stock, "
+            "LAG(price) OVER w AS was, LAG(in_stock) OVER w AS was_stock, LEAD(id) OVER w AS later FROM prices "
+            "WINDOW w AS (PARTITION BY url ORDER BY seen_at)) x WHERE seen_at < ? AND later IS NOT NULL "
+            "AND price = was AND COALESCE(in_stock, -1) = COALESCE(was_stock, -1) LIMIT ?)", (cut, batch))
+        gone += max(n, 0)
+        if n < batch:
+            return gone
 
 
 def history(url: str, limit: int = 200) -> list[dict]:
@@ -648,13 +674,30 @@ def history_chunks(urls: list[str], since: float, size: int = 400):
         held = _db.run(f"SELECT p.url, p.price, p.in_stock, p.seen_at FROM prices p JOIN (SELECT url, MAX(seen_at) AS at "
                        f"FROM prices WHERE url IN ({marks}) AND seen_at < ? GROUP BY url) m "
                        "ON p.url = m.url AND p.seen_at = m.at", (*part, since))
-        rows = _db.run(f"SELECT url, price, in_stock, seen_at FROM prices WHERE url IN ({marks}) AND seen_at >= ? "
-                       "ORDER BY seen_at", (*part, since))
         out: dict[str, list[dict]] = {}
-        for url, price, stock, at in list(held) + list(rows):
+        for url, price, stock, at in list(held) + _points_since(part, marks, since):
             out.setdefault(url, []).append({"price": price, "in_stock": None if stock is None else bool(stock),
                                             "seen_at": at})
         yield out
+
+
+def _points_since(urls: list[str], marks: str, since: float) -> list[tuple]:
+    """(url, price, in_stock, seen_at) of these pages since then, oldest first. On Postgres each page's points come
+    back as one text row (its address once, not on every point): the address was ~85% of every history row's bytes,
+    and the histories of deals, product and price-index pages were the free plan's biggest transfer (egress) after
+    the price list itself. Times come back in whole seconds."""
+    if not _db.pg:
+        return list(_db.run(f"SELECT url, price, in_stock, seen_at FROM prices WHERE url IN ({marks}) AND seen_at >= ? "
+                            "ORDER BY seen_at", (*urls, since)))
+    rows = _db.run(f"SELECT url, string_agg(CONCAT(price, ',', in_stock, ',', CAST(seen_at AS BIGINT)), ';' "
+                   f"ORDER BY seen_at) FROM prices WHERE url IN ({marks}) AND seen_at >= ? GROUP BY url", (*urls, since))
+    out = []
+    for url, packed in rows:
+        for point in (packed or "").split(";"):
+            price, stock, at = point.split(",")
+            out.append((url, float(price), int(stock) if stock else None, float(at)))
+    out.sort(key=lambda r: r[3])
+    return out
 
 
 def known_product(url: str) -> dict | None:
@@ -803,6 +846,7 @@ def save_understood(items: list[tuple[str, str, str]]) -> None:
     _db.run_many("UPDATE catalog SET attrs = CASE WHEN ? = '{}' AND attrs <> '' THEN attrs ELSE ? END, "
                  "keywords = CASE WHEN ? = '{}' AND attrs <> '' THEN keywords ELSE ? END, norm_at = ? WHERE url = ?",
                  [(attrs[:2000], attrs[:2000], attrs[:2000], words[:1000], now, url) for url, attrs, words in items])
+    _CATALOG_TOUCHED.update(url for url, _, _ in items)
 
 
 def catalog_unread(market: str, categories: tuple[str, ...], limit: int) -> list[dict]:
@@ -819,6 +863,7 @@ def save_guessed(items: list[tuple[str, str, str]]) -> None:
     it still does, and its reading replaces this)."""
     _db.run_many("UPDATE catalog SET attrs = ?, keywords = ? WHERE url = ? AND norm_at IS NULL",
                  [(attrs[:2000], words[:1000], url) for url, attrs, words in items])
+    _CATALOG_TOUCHED.update(url for url, _, _ in items)
 
 
 PICTURE_DAYS = 14        # a picture no list used for this long is removed
@@ -954,6 +999,7 @@ def save_product_page(slug: str, market: str, name: str, category: str, brand: s
             f"checked_at = {when}",
             (slug, market, name, category, brand, json.dumps(urls), json.dumps(offers, ensure_ascii=False),
              now if offers else 0, now))
+    _remember_page(slug, market, name, category, brand, json.dumps(urls), json.dumps(offers, ensure_ascii=False), now)
 
 
 _PAGE_COLS = ("slug", "name", "category", "brand", "urls", "offers", "checked_at", "first_made")
@@ -970,18 +1016,102 @@ def product_page(slug: str, market: str) -> dict | None:
     return _page_row(rows[0]) if rows else None
 
 
+PAGES_KEEP_SECONDS = 600  # product_pages() answers from memory this long (this server's own saves update it at once)
+_PAGES_MEM: dict[str, dict] = {}  # market -> {"at": when read, "since": window read, "rows": {slug: row tuple}}
+
+
 def product_pages(market: str, since: float) -> list[dict]:
-    """Product pages whose offers were checked since then, newest check first."""
-    rows = _db.run(f"SELECT {', '.join(_PAGE_COLS)} FROM product_pages WHERE market = ? AND checked_at >= ? "
-                   "ORDER BY checked_at DESC LIMIT 5000", (market, since))
-    return [_page_row(r) for r in rows]
+    """Product pages whose offers were checked since then, newest check first.
+
+    Every /p, /prices, store page and sitemap visit (crawlers included) asks for this list: from memory for
+    PAGES_KEEP_SECONDS, read with an hour's margin so the next visits' later windows fit in it. A page this server
+    checks again updates the memory as it is saved (save_product_page), so nothing shown is older than the database."""
+    now = time.time()
+    mem = _PAGES_MEM.get(market)
+    if mem is None or now - mem["at"] > PAGES_KEEP_SECONDS or mem["since"] > since:
+        wide = since - 3600
+        rows = _db.run(f"SELECT {', '.join(_PAGE_COLS)} FROM product_pages WHERE market = ? AND checked_at >= ? "
+                       "ORDER BY checked_at DESC LIMIT 5000", (market, wide))
+        mem = {"at": now, "since": wide, "rows": {r[0]: tuple(r) for r in rows}}
+        _PAGES_MEM[market] = mem
+    at = _PAGE_COLS.index("checked_at")
+    rows = sorted((r for r in mem["rows"].values() if (r[at] or 0) >= since), key=lambda r: -(r[at] or 0))
+    return [_page_row(r) for r in rows[:5000]]
+
+
+def _remember_page(slug: str, market: str, name: str, category: str, brand: str, urls: str, offers: str,
+                   now: float) -> None:
+    """save_product_page's change, made in the memory product_pages() answers from too (same rules as the SQL)."""
+    mem = _PAGES_MEM.get(market)
+    if mem is None:
+        return
+    old = mem["rows"].get(slug)
+    if old is None and offers == "[]":
+        return  # a page that never had an offer isn't listed
+    keep = dict(zip(_PAGE_COLS, old)) if old else {"offers": "[]", "checked_at": 0, "first_made": now}
+    row = {"slug": slug, "name": name, "category": category, "brand": brand, "urls": urls,
+           "offers": offers if offers != "[]" else keep["offers"],
+           "checked_at": now if offers != "[]" else keep["checked_at"], "first_made": keep["first_made"]}
+    mem["rows"][slug] = tuple(row[c] for c in _PAGE_COLS)
+
+
+CATALOG_KEEP_HOURS = 48  # catalog_since() keeps this much of the price list in memory (deals 26 h, pages 40 h)
+_CATALOG_MEM: dict[str, dict] = {}  # market -> {"rows": {url: tuple}, "seen": newest seen_at, "asked": when last read}
+_CATALOG_TOUCHED: set[str] = set()  # pages whose reading (attrs) changed here since the last read
+_CATALOG_LOCK = threading.Lock()
+CATALOG_OVERLAP = 900  # seconds re-asked before the last read (see catalog_since)
 
 
 def catalog_since(market: str, since: float) -> list[dict]:
-    """The big stores' products read from their category pages since then (not offers searches found)."""
-    rows = _db.run(f"SELECT {', '.join(_CATALOG_COLS)} FROM catalog "
-                   "WHERE market = ? AND seen_at > ? AND category <> 'found'", (market, since))
-    return [dict(zip(_CATALOG_COLS, r)) for r in rows]
+    """The big stores' products read from their category pages since then (not offers searches found).
+
+    Deals and product pages read this every hour or two, and reading all of it every time (~12,000 rows) was ~40% of
+    what the free plan lets leave the database in a month. So the server keeps the last CATALOG_KEEP_HOURS in memory
+    and asks only for the rows that changed since its last read: rows a store's list saw again (seen_at), rows read
+    by the LLM (norm_at, also when another process did it) and rows this server re-read without it. The result is the
+    same rows the full query gives."""
+    now = time.time()
+    if since < now - CATALOG_KEEP_HOURS * 3600:  # an older window (a rare check): straight from the database
+        rows = _db.run(f"SELECT {', '.join(_CATALOG_COLS)} FROM catalog "
+                       "WHERE market = ? AND seen_at > ? AND category <> 'found'", (market, since))
+        return [dict(zip(_CATALOG_COLS, r)) for r in rows]
+    with _CATALOG_LOCK:
+        mem = _CATALOG_MEM.get(market)
+        cols = ", ".join(_CATALOG_COLS)
+        if mem is None:
+            got = _db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND seen_at > ? AND category <> 'found'",
+                          (market, now - CATALOG_KEEP_HOURS * 3600))
+            mem = {"rows": {}, "seen": 0.0, "asked": now}
+            _CATALOG_TOUCHED.clear()
+        else:
+            # an overlap: a store's rows are written one by one with the time its read began, so rows that
+            # arrive a while after their time aren't missed
+            after = min(mem["seen"], mem["asked"]) - CATALOG_OVERLAP
+            got = list(_db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND category <> 'found' "
+                               "AND (seen_at > ? OR norm_at > ?)", (market, after, after)))
+            touched = sorted(_CATALOG_TOUCHED)
+            _CATALOG_TOUCHED.clear()
+            for i in range(0, len(touched), 400):
+                part = touched[i:i + 400]
+                got += _db.run(f"SELECT {cols} FROM catalog WHERE market = ? AND category <> 'found' AND url IN "
+                               f"({', '.join('?' * len(part))})", (market, *part))
+            mem["asked"] = now
+        at = _CATALOG_COLS.index("seen_at")
+        for r in got:
+            mem["rows"][r[0]] = tuple(r)
+            mem["seen"] = max(mem["seen"], r[at] or 0)
+        old = now - CATALOG_KEEP_HOURS * 3600
+        mem["rows"] = {u: r for u, r in mem["rows"].items() if (r[at] or 0) > old}
+        _CATALOG_MEM[market] = mem
+        return [dict(zip(_CATALOG_COLS, r)) for r in mem["rows"].values() if (r[at] or 0) > since]
+
+
+def _forget_memory() -> None:
+    """Drop what is kept in memory from the database (another database: tests, or Postgres down for a while)."""
+    with _CATALOG_LOCK:
+        _CATALOG_MEM.clear()
+        _CATALOG_TOUCHED.clear()
+    _PAGES_MEM.clear()
 
 
 def job_beats() -> dict[str, dict]:
@@ -1562,9 +1692,10 @@ BRAND_OTHER_GENDER = {"women": "men", "men": "women"}
 
 def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
                         max_price: float | None = None, domain: str = "", limit: int = 120,
-                        order: str = "new", unisex: bool = False, season: str = "") -> list[dict]:
+                        order: str = "new", unisex: bool = False, season: str = "", skip: int = 0) -> list[dict]:
     """Brand products seen since `since` that have all of these title words, the kind, gender (a men's search
-    shows unisex too), season (with the ones worn all year), size for sale, price cap and shop asked for."""
+    shows unisex too), season (with the ones worn all year), size for sale, price cap and shop asked for; `skip`
+    leaves out that many first ones (a later page)."""
     where, args = ["seen_at > ?"], [since]
     for w in words[:6]:
         where.append("LOWER(title) LIKE ?")
@@ -1605,13 +1736,14 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
         said += "CASE WHEN season = '' THEN 1 ELSE 0 END, "
     if order in ("cheap", "dear"):
         return _rows(f"SELECT {cols} FROM brand_products WHERE {' AND '.join(where)} "
-                     f"ORDER BY {said}price {'ASC' if order == 'cheap' else 'DESC'}, url LIMIT ?", (*args, limit), _BP_COLS)
+                     f"ORDER BY {said}price {'ASC' if order == 'cheap' else 'DESC'}, url LIMIT ? OFFSET ?", (*args, limit, skip),
+                     _BP_COLS)
     # brands in turn (each brand's newest first): newest-first alone filled the page with the brand read last, so
     # every filter seemed to show the same products (live 2026-12-13). Within a turn the brands read last come first
     # (the shops are read in no fixed order): by name, the brands starting with A led every page
     return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY seen_at DESC, url) "
-                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY {said}turn, seen_at DESC, domain LIMIT ?",
-                 (*args, limit), _BP_COLS)
+                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY {said}turn, seen_at DESC, domain "
+                 "LIMIT ? OFFSET ?", (*args, limit, skip), _BP_COLS)
 
 
 def brand_products_by_urls(urls: list[str]) -> list[dict]:
@@ -1656,10 +1788,12 @@ def brand_facets(since: float) -> dict:
                          (since,)))
     kinds = dict(_db.run("SELECT kind, COUNT(*) FROM brand_products WHERE seen_at > ? GROUP BY kind", (since,)))
     sizes: dict[str, int] = {}
-    for (s,) in _db.run("SELECT sizes FROM brand_products WHERE seen_at > ? AND sizes <> ''", (since,)):
+    # each set of sizes once with how many products have it (every product's sizes was ~13 million rows in six weeks)
+    for s, n in _db.run("SELECT sizes, COUNT(*) FROM brand_products WHERE seen_at > ? AND sizes <> '' GROUP BY sizes",
+                        (since,)):
         for x in s.strip("|").split("|"):
             if x:
-                sizes[x] = sizes.get(x, 0) + 1
+                sizes[x] = sizes.get(x, 0) + n
     # one picture per shop for its round avatar on the page (any of its products; MAX works in SQLite and Postgres)
     faces = dict(_db.run("SELECT domain, MAX(image) FROM brand_products WHERE seen_at > ? AND kind <> '' AND image <> '' "
                          "GROUP BY domain", (since,)))
