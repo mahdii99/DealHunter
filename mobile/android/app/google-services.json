@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "154573683491",
+    "project_id": "catchna-52829",
+    "storage_bucket": "catchna-52829.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:154573683491:android:f33203956feefc85266a96",
+        "android_client_info": {
+          "package_name": "com.catchna.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBa4QW3ERfE8M03L9iQXIlnA_xq3BzUk8M"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

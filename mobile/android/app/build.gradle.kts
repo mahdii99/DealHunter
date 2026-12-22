@@ -11,6 +11,8 @@ plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+    // Firebase project "catchna-52829" (google-services.json is a public app id, not a secret)
+    id("com.google.gms.google-services")
 }
 
 android {

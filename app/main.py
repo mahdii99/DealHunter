@@ -42,7 +42,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -2870,6 +2870,27 @@ def notifications(request: Request):
     return {"notifications": accounts.list_notifications(user["id"]), "unseen": accounts.unseen_count(user["id"])}
 
 
+class PushToken(BaseModel):
+    token: str = Field(min_length=20, max_length=4096)
+    platform: str = Field("android", pattern="^(android|ios)$")
+
+
+@app.post("/api/push/token")
+def push_token(body: PushToken, request: Request):
+    """The phone app's Firebase token: price-drop alerts reach that phone at once (app/push.py). "enabled" false =
+    the server can't send yet (no FIREBASE_SERVICE_ACCOUNT): the app keeps checking by itself."""
+    user = _need_user(request)
+    push.save_token(user["id"], body.token, body.platform)
+    return {"ok": True, "enabled": push.enabled()}
+
+
+@app.delete("/api/push/token")
+def push_token_gone(body: PushToken):
+    """Signed out on the phone: its notifications stop (the token alone says which phone; no account needed)."""
+    push.drop_token(body.token)
+    return {"ok": True}
+
+
 @app.post("/api/notifications/seen")
 def notifications_seen(request: Request):
     accounts.mark_seen(_need_user(request)["id"])
@@ -2890,6 +2911,11 @@ async def _alert_followers(results: list[dict]) -> list[dict]:
         log.info("price drop alert: %s", n["title"][:70])
         if n["email_alerts"] and accounts.email_enabled():
             await accounts.send_email(_mail_client, n["email"], n["name"], n["title"], n["body"], n["url"])
+        if push.enabled():  # the phone app: a notification with sound at once, even with the app closed
+            try:
+                await push.send(_mail_client, n)
+            except Exception:
+                log.exception("push failed")
     return made
 
 
