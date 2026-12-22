@@ -148,6 +148,7 @@ CATEGORIES: dict[str, dict] = {
     # so a cheap one is not set apart as an accessory on the deals page.
     "perfumes": {"ar": "برفانات", "pages": 5, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/fragrance-deals/products.json?limit=50&page={n}",
+        "eg.feel22.com": "https://eg.feel22.com/collections/perfumes/products.json?limit=50&page={n}",
         "jumia.com.eg": "https://www.jumia.com.eg/fragrances-allgenders/?page={n}",
         "amazon.eg": ["https://www.amazon.eg/s?k=perfume&i=beauty&language=en_AE&page={n}",
                       "https://www.amazon.eg/s?k=perfume&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
@@ -158,10 +159,13 @@ CATEGORIES: dict[str, dict] = {
                       "https://www.amazon.eg/s?k=makeup&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "skincare": {"ar": "عناية بالبشرة", "pages": 4, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/skincare-deals/products.json?limit=50&page={n}",
+        "drdawoodstore.com": "https://drdawoodstore.com/collections/skincare/products.json?limit=50&page={n}",
+        "eg.feel22.com": "https://eg.feel22.com/collections/skincare-clearance/products.json?limit=50&page={n}",
         "amazon.eg": ["https://www.amazon.eg/s?k=skin+care&i=beauty&language=en_AE&page={n}",
                       "https://www.amazon.eg/s?k=skin+care&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
     "haircare": {"ar": "عناية بالشعر", "pages": 3, "mixed": True, "stores": {
         "sourcebeauty.com": "https://sourcebeauty.com/collections/hair-deals/products.json?limit=50&page={n}",
+        "drdawoodstore.com": "https://drdawoodstore.com/collections/hair-care/products.json?limit=50&page={n}",
         "jumia.com.eg": "https://www.jumia.com.eg/hair-conditioner-d/?page={n}",
         "amazon.eg": ["https://www.amazon.eg/s?k=shampoo&i=beauty&language=en_AE&page={n}",
                       "https://www.amazon.eg/s?k=shampoo&i=beauty&rh=p_8%3A20-&language=en_AE&page={n}"]}},
@@ -197,6 +201,11 @@ CATEGORIES: dict[str, dict] = {
         "stores": {
         "bloompharmacy.com": "https://www.bloompharmacy.com/collections/on-sale/products.json?limit=50&page={n}",
         "sourcebeauty.com": "https://sourcebeauty.com/collections/body-care-deals/products.json?limit=50&page={n}",
+        # Dr.Dawood (mahdy 2026-12-22: a cosmetics shop with low prices and real store discounts, ~150 on sale) and
+        # Feel22's clearance: Shopify shops, their products as public data with the store's own "before" price
+        "drdawoodstore.com": ["https://drdawoodstore.com/collections/on-sale/products.json?limit=50&page={n}",
+                              "https://drdawoodstore.com/collections/body-care/products.json?limit=50&page={n}"],
+        "eg.feel22.com": "https://eg.feel22.com/collections/clearance/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/health-beauty/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?i=beauty&rh=p_8%3A30-&language=en_AE&page={n}",
         },

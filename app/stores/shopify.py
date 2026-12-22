@@ -132,7 +132,7 @@ def live_html(text: str) -> str:
 # on /deals one day and gone the next. Seeded with the shops our price list reads as Shopify; any other shop joins
 # the first time one of its pages shows it's Shopify (remember).
 _HOSTS: set[str] = {"sourcebeauty.com", "www.bloompharmacy.com", "bloompharmacy.com", "kimostore.net",
-                    "www.compumarts.com", "compumarts.com", "dreamstores-eg.com"}
+                    "www.compumarts.com", "compumarts.com", "dreamstores-eg.com", "drdawoodstore.com", "eg.feel22.com"}
 
 
 def remember(url: str) -> None:

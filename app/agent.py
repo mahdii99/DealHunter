@@ -2759,7 +2759,8 @@ STORE_SEARCHES = {"EG": ["https://www.amazon.eg/s?k={q}&language=en_AE", "https:
                   "AE": ["https://www.amazon.ae/s?k={q}&language=en_AE"]}
 # beauty and personal-care shops searched too when the request is for one of those products (Shopify shops answer a
 # public search address with their products as data, app/stores/shopify.py)
-BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https://www.bloompharmacy.com" + shopify.SUGGEST]}
+BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https://www.bloompharmacy.com" + shopify.SUGGEST,
+                          "https://drdawoodstore.com" + shopify.SUGGEST, "https://eg.feel22.com" + shopify.SUGGEST]}
 # a store search page's own price filter (Amazon: piasters / halalas), added for a budget with no exact model: a plain
 # search for "laptop" lists the store's best sellers, mostly far over a budget like 20,000 (live 2026-12-06: no laptop
 # under 51,000 in our index, 0 results for "لابتوب للمذاكرة تحت 20 ألف")
