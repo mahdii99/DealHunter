@@ -92,6 +92,7 @@ class StoreScreen extends StatefulWidget {
 class _StoreScreenState extends State<StoreScreen> {
   Map<String, dynamic>? _d;
   String? _error;
+  String _cat = ''; // '' = every kind (the site's /stores/<slug>), else one kind (/stores/<slug>/<kind>)
 
   @override
   void initState() {
@@ -114,8 +115,10 @@ class _StoreScreenState extends State<StoreScreen> {
     final d = _d;
     final cs = Theme.of(context).colorScheme;
     final title = Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800);
-    final deals = _maps(d?['deals']);
-    final cheap = _maps(d?['cheapest_items']);
+    bool kind(Map<String, dynamic> m) => _cat.isEmpty || m['category'] == _cat;
+    final deals = _maps(d?['deals']).where(kind).toList();
+    final cheap = _maps(d?['cheapest_items']).where(kind).toList();
+    final cats = _maps(d?['categories']);
     return Scaffold(
       appBar: AppBar(title: Text('عروض ${widget.name}'), actions: const [ThemeButton()]),
       body: d == null
@@ -126,6 +129,30 @@ class _StoreScreenState extends State<StoreScreen> {
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 sliver: SliverList.list(children: [
                   Text('${_maps0(d['facts']).join('، ')}.', style: TextStyle(color: cs.onSurfaceVariant, height: 1.6)),
+                  if (cats.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(children: [
+                        Padding(
+                          padding: const EdgeInsetsDirectional.only(end: 6),
+                          child: ChoiceChip(label: const Text('الكل'), selected: _cat.isEmpty, onSelected: (_) => setState(() => _cat = '')),
+                        ),
+                        for (final c in cats)
+                          Padding(
+                            padding: const EdgeInsetsDirectional.only(end: 6),
+                            child: ChoiceChip(
+                                label: Text(c['name']?.toString() ?? ''),
+                                selected: _cat == c['key'],
+                                onSelected: (_) => setState(() => _cat = c['key'].toString())),
+                          ),
+                      ]),
+                    ),
+                  ],
+                  if (deals.isEmpty && cheap.isEmpty) ...[
+                    const SizedBox(height: 20),
+                    const LoadState(empty: 'مفيش عروض ولا منتجات أرخص هنا دلوقتي.'),
+                  ],
                   if (deals.isNotEmpty) ...[const SizedBox(height: 14), Text('عروضه النهارده', style: title)],
                 ]),
               ),

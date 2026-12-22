@@ -17,7 +17,7 @@ CATEGORY_EN = {
 _UNITS = {"بوصة": "-inch", "كيلو": " kg", "حصان": " HP", "قدم": " ft", "لتر": " L", "تيرا": "TB", "جيجا": "GB"}
 
 # the Arabic pages that have an English twin, and the English path for each (hreflang both ways)
-_TWINS = re.compile(r"^(deals|brands|p|p/[a-z0-9-]+|prices|prices/[a-z0-9_-]+(?:/[a-z0-9-]+)?)$")
+_TWINS = re.compile(r"^(deals|brands|p|p/[a-z0-9-]+|prices|prices/[a-z0-9_-]+(?:/[a-z0-9-]+)?|stores(?:/[a-z0-9-]+(?:/[a-z_]+)?)?)$")
 
 
 STORE_EN = {"amazon.eg": "Amazon", "noon.com": "noon", "jumia.com.eg": "Jumia", "btech.com": "B.TECH", "rayashop.com": "Raya Shop", "2b.com.eg": "2B",

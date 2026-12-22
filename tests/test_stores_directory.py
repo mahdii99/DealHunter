@@ -77,3 +77,33 @@ def test_store_pages_routes_and_sitemap(tmp_path, monkeypatch):
     finally:
         main._PRICE_INDEX.clear()
         main._STORES.clear()
+
+
+def test_store_category_pages_and_english(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import db, llm, main
+    from tests.test_price_index import _tv
+    monkeypatch.setattr(llm, "STATE_FILE", tmp_path / "llm_state.json")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    main._PRICE_INDEX.clear()
+    main._STORES.clear()
+    try:
+        _tv("samsung-55", "Samsung Crystal 55 Inch", "Samsung", 18000)
+        _tv("lg-55", "LG UHD 55 Inch", "LG", 17000)
+        _tv("tcl-65", "TCL P7 65 Inch", "TCL", 25000)
+        c = TestClient(main.app, base_url="https://example.test")
+        page = c.get("/stores/jumia/tvs")
+        assert page.status_code == 200 and "عروض جوميا على" in page.text and "/stores/jumia" in page.text
+        assert c.get("/stores/jumia/fridges").status_code == 404  # no fridges followed there: no thin page
+        assert "/stores/jumia/tvs" in c.get("/stores/jumia").text
+        en = c.get("/en/stores/jumia/tvs")
+        assert en.status_code == 200 and "Jumia deals on TVs" in en.text and 'hreflang="ar"' in en.text
+        assert c.get("/en/stores").status_code == 200 and 'hreflang="en"' in c.get("/stores").text
+        sm = c.get("/sitemap.xml").text
+        assert "/stores/jumia/tvs" in sm and "/en/stores/jumia" in sm
+        assert c.get("/api/stores/jumia").json()["categories"][0]["key"] == "tvs"
+    finally:
+        main._PRICE_INDEX.clear()
+        main._STORES.clear()

@@ -45,8 +45,11 @@ def build(listed: list[dict], shown_deals: list[dict], fresh) -> dict[str, dict]
         if s is None:
             s = stores[dom] = {"domain": dom, "name": name_of(dom, fallback), "products": 0, "compared": 0,
                                "cheapest": 0, "drops": 0, "claims": 0, "backed": 0, "checked_at": 0.0,
-                               "cheapest_items": [], "deals": []}
+                               "cheapest_items": [], "deals": [], "cats": {}}
         return s
+
+    def cat(s: dict, key: str) -> dict:
+        return s["cats"].setdefault(key or "other", {"products": 0, "deals": []})
 
     for page in listed:
         offers = sorted(fresh(page), key=lambda o: o["price"])
@@ -60,6 +63,7 @@ def build(listed: list[dict], shown_deals: list[dict], fresh) -> dict[str, dict]
                 continue
             seen_here.add(s["domain"])
             s["products"] += 1
+            cat(s, page.get("category"))["products"] += 1
             s["checked_at"] = max(s["checked_at"], o.get("checked_at") or 0)
             if len(doms) > 1:
                 s["compared"] += 1
@@ -81,6 +85,7 @@ def build(listed: list[dict], shown_deals: list[dict], fresh) -> dict[str, dict]
             s["claims"] += 1
             s["backed"] += deals.proven(d)
         s["deals"].append(d)
+        cat(s, d.get("category"))["deals"].append(d)
     out: dict[str, dict] = {}
     for s in stores.values():
         if not s["domain"] or s["products"] + len(s["deals"]) < MIN_ITEMS:
@@ -89,6 +94,12 @@ def build(listed: list[dict], shown_deals: list[dict], fresh) -> dict[str, dict]
         if slug in out:  # two sites with the same first word: the second keeps its whole address
             slug = re.sub(r"[^a-z0-9-]", "-", s["domain"])
         s["cheapest_items"].sort(key=lambda i: (i["price"] - i["next"]) / i["next"])  # biggest saving first
+        cats = {}
+        for key, c in s.pop("cats").items():
+            if key != "other" and re.fullmatch(r"[a-z_]{1,30}", key) and c["products"] + len(c["deals"]) >= MIN_ITEMS:
+                cats[key] = {"key": key, "products": c["products"], "deals": c["deals"][:TOP_DEALS],
+                             "cheapest_items": [i for i in s["cheapest_items"] if i["category"] == key][:TOP_CHEAPEST]}
+        s["categories"] = dict(sorted(cats.items(), key=lambda kv: -(kv[1]["products"] + len(kv[1]["deals"]))))
         s["cheapest_items"] = s["cheapest_items"][:TOP_CHEAPEST]
         s["deals"] = s["deals"][:TOP_DEALS]
         out[slug] = {**s, "slug": slug}
@@ -107,4 +118,19 @@ def facts(s: dict) -> list[str]:
         out.append(f"{count_ar(s['drops'], 'تخفيض')} النهارده شفناهم بنفسنا")
     if s["claims"]:
         out.append(f"{count_ar(s['claims'], 'خصم')} من المتجر نفسه، تاريخنا بيأكد السعر القديم في {s['backed']} منهم")
+    return out
+
+
+def facts_en(s: dict) -> list[str]:
+    """facts() in English."""
+    out = []
+    if s["products"]:
+        out.append(f"we follow {s['products']} product{'s' if s['products'] != 1 else ''} here")
+    if s["compared"]:
+        out.append(f"cheapest for {s['cheapest']} of {s['compared']} products also sold elsewhere")
+    if s["drops"]:
+        out.append(f"{s['drops']} price drop{'s' if s['drops'] != 1 else ''} today we saw ourselves")
+    if s["claims"]:
+        out.append(f"{s['claims']} store discount{'s' if s['claims'] != 1 else ''}, our 30-day history backs the "
+                   f"old price of {s['backed']}")
     return out
