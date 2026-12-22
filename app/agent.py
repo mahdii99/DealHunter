@@ -1121,7 +1121,9 @@ woman: no gendered address or forms about them ("كنتِ", "تبحثين", "ي�
   "alternatives": [{{"id": <id>, "note": "...", "same_kind": true}}],  // ONLY if NO candidate meets every
              // requirement (one that does is a match, not an alternative): the closest good
              // options from legit stores that are STILL the kind of product asked for (e.g. used/refurbished from a
-             // real shop, another size or brand of the same thing). Another kind of product is never an alternative
+             // real shop, another size or brand of the same thing, another wattage / capacity, or a compatible
+             // item from another maker when they asked for the original brand's: its note says plainly what differs,
+             // e.g. "متوافق مع أوبو، مش أصلي من أوبو" or "45 وات مش 50"). Another kind of product is never an alternative
              // (a keychain or rust paint is not a car cover, a ring box is not a necklace): when no candidate is
              // the kind asked for, return [] and say so in the summary
   "typical_price": <what ONE genuine, new unit of the requested product usually costs in Egypt today in EGP, from
@@ -2818,14 +2820,29 @@ def _budget_urls(templates: list[str], q: str, minp, maxp) -> list[str]:
             for key, f in BUDGET_FILTERS.items() if key in t]
 
 
-async def _store_search(queries: list[str], minp=None, maxp=None,
-                        extra: list[str] | None = None) -> tuple[list[Product], dict[str, str]]:
+def brand_kind_query(plan: dict) -> str:
+    """"<brand> <kind>" in English when the plan names both and no exact model, else "": the widest search that is
+    still what the shopper asked for."""
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    brand, kind = str(product.get("brand") or "").strip(), str(product.get("kind") or "").strip()
+    if not (brand and kind) or product.get("model") or not re.fullmatch(r"[A-Za-z0-9 .&+'-]{2,60}", f"{brand} {kind}"):
+        return ""
+    return f"{brand} {kind}"
+
+
+async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[str] | None = None,
+                        broad: str = "") -> tuple[list[Product], dict[str, str]]:
     """The big stores' own search pages for the request's English words, read with no LLM call (each store's
     product data or its product cards): every product they sell, not only those on the category pages of our price
     list. robots.txt is read first, as for every page we open. Their prices are checked on each product's own page
     before they're shown, like any other offer. `maxp` (a budget with no exact model): the stores that filter by
     price are also asked for the first query within the budget."""
     qs = [q for q in queries if re.search(r"[A-Za-z]", q)][:2]
+    if broad and broad.lower() not in {q.lower() for q in qs}:
+        # the brand and the kind alone ("Oppo wall charger"): the planned queries carry every detail ("Oppo original
+        # 50W SuperVOOC fast charger Egypt") and a store's own search finds nothing for them, while it sells the
+        # brand's 45 W one (live 2026-12-22: 0 results; the same words planned shorter found B.TECH's)
+        qs.append(broad)
     searches = STORE_SEARCHES.get(market.current().code, [])
     if any(is_beauty(q) for q in qs):
         searches = searches + BEAUTY_SEARCHES.get(market.current().code, [])
@@ -4881,6 +4898,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                      _preferred_queries(plan, raw))
     if extra:
         budget = {**budget, "extra": extra}
+    if broad := brand_kind_query(plan):
+        budget = {**budget, "broad": broad}
     direct = asyncio.create_task(_store_search(queries + web_queries, **budget)) if websearch.available() else None
     found_direct: dict = {"products": [], "errors": {}}
     # noon's links for this request (a database read): looked up while the stores are searched, not after

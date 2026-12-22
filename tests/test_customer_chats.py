@@ -130,3 +130,25 @@ def test_streamed_reply_line_ends_whole(monkeypatch):
     finally:
         agent.REPLY.reset(token)
     assert live[-1] == "Got it, I'll pull the latest offers for the Infinix Note 60 Pro."
+
+
+def test_store_search_also_asks_brand_and_kind():
+    """Live 2026-12-22: "شاحن اوبو اصلي 50 وات" planned as "Oppo original 50W SuperVOOC fast charger Egypt" found
+    nothing in the stores' own search; B.TECH sells Oppo's 45 W charger."""
+    assert agent.brand_kind_query({"product": {"brand": "Oppo", "kind": "wall charger", "size": "50W"}}) == "Oppo wall charger"
+    assert agent.brand_kind_query({"product": {"brand": "Infinix", "kind": "phone", "model": "Note 60 Pro"}}) == ""
+    assert agent.brand_kind_query({"product": {"kind": "charger"}}) == ""
+
+
+def test_store_search_sends_the_broad_query(monkeypatch):
+    asked = []
+    monkeypatch.setattr(agent, "STORE_SEARCHES", {"EG": ["https://btech.com/en/s?q={q}"]})
+
+    async def fetch(client, sem, url, timeout=0, even_slow=False, patient=False):
+        asked.append(url)
+        return [], ""
+    monkeypatch.setattr(agent, "_fetch_page", fetch)
+    monkeypatch.setattr(agent, "_search_page_cards", lambda html, url: [])
+    monkeypatch.setattr(agent.cards_mod, "listing_cards", lambda html, store, url: [])
+    out = asyncio.run(agent._store_search(["Oppo original 50W SuperVOOC fast charger Egypt"], broad="Oppo wall charger"))
+    assert any("Oppo+wall+charger" in u for u in asked), (asked, out)
