@@ -62,6 +62,7 @@ CATEGORIES: dict[str, dict] = {
                              "https://www.rayashop.com/en/mobile-realme", "https://www.rayashop.com/en/mobile-apple"],
             "btech.com": ["https://btech.com/en/c/mobiles-tablets", "https://btech.com/en/c/smartphones", "https://btech.com/en/c/mobile-phones"],
             "kimostore.net": "https://kimostore.net/collections/mobile-phone/products.json?limit=50&page={n}",
+            "dream2000.com": "https://dream2000.com/en/collections/mobiles/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/mobile-phones/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=smartphone&i=electronics&language=en_AE&page={n}",
         },
@@ -74,6 +75,7 @@ CATEGORIES: dict[str, dict] = {
             "btech.com": ["https://btech.com/en/c/tvs-projectors", "https://btech.com/en/c/televisions", "https://btech.com/en/c/smart-tvs"],
             "cairosales.com": "https://cairosales.com/en/tvs-screens/",
             "kimostore.net": "https://kimostore.net/collections/televisions/products.json?limit=50&page={n}",
+            "dream2000.com": "https://dream2000.com/en/collections/tvs/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/televisions/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=smart+tv&i=electronics&language=en_AE&page={n}",
         },
@@ -81,6 +83,7 @@ CATEGORIES: dict[str, dict] = {
     "washers": {
         "ar": "غسالات", "pages": 6,
         "stores": {
+            "dream2000.com": "https://dream2000.com/en/collections/washing-machines/products.json?limit=50&page={n}",
             "rayashop.com": "https://www.rayashop.com/en/washing-machines",
             "elboghdadystore.com": "https://elboghdadystore.com/d/washers?page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/appliances-washers-dryers/?page={n}",
@@ -90,6 +93,7 @@ CATEGORIES: dict[str, dict] = {
     "fridges": {
         "ar": "تلاجات", "pages": 6,
         "stores": {
+            "dream2000.com": "https://dream2000.com/en/collections/refrigerator-and-deep-freezer/products.json?limit=50&page={n}",
             "rayashop.com": "https://www.rayashop.com/en/refrigerators",
             "elboghdadystore.com": "https://elboghdadystore.com/d/fridges?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=refrigerator&i=appliances&language=en_AE&page={n}",
@@ -98,6 +102,7 @@ CATEGORIES: dict[str, dict] = {
     "acs": {
         "ar": "تكييفات", "pages": 6,
         "stores": {
+            "dream2000.com": "https://dream2000.com/en/collections/air-conditioners/products.json?limit=50&page={n}",
             "rayashop.com": "https://www.rayashop.com/en/air-conditioners",
             "elboghdadystore.com": "https://elboghdadystore.com/d/cooling?page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/air-conditioning/?page={n}",
@@ -106,6 +111,7 @@ CATEGORIES: dict[str, dict] = {
     "laptops": {
         "ar": "لابتوبات", "pages": 6,
         "stores": {
+            "dream2000.com": "https://dream2000.com/en/collections/laptop/products.json?limit=50&page={n}",
             "rayashop.com": ["https://www.rayashop.com/en/laptops", "https://www.rayashop.com/en/laptops-hp", "https://www.rayashop.com/en/laptops-lenovo"],
             # B.TECH lists 588 laptops, best sellers first: its cheapest-first pages are read too (sort=price_asc, the
             # one sort value its site takes: live 2026-12-11), so a student's budget finds its new Celeron laptops
@@ -121,14 +127,17 @@ CATEGORIES: dict[str, dict] = {
     },
     # more kinds shoppers often ask for (Amazon's own search pages; robots.txt is read before each page)
     "tablets": {"ar": "تابلت", "pages": 4, "stores": {
+        "dream2000.com": "https://dream2000.com/en/collections/tablets/products.json?limit=50&page={n}",
         "rayashop.com": "https://www.rayashop.com/en/tablets",
         "amazon.eg": "https://www.amazon.eg/s?k=tablet&i=electronics&language=en_AE&page={n}"}},
     "headphones": {"ar": "سماعات", "pages": 4, "stores": {
+        "dream2000.com": "https://dream2000.com/en/collections/headset/products.json?limit=50&page={n}",
             "btech.com": "https://btech.com/en/c/earbuds",
             "kimostore.net": "https://kimostore.net/collections/earphone-headphone/products.json?limit=50&page={n}",
             "cairosales.com": "https://cairosales.com/en/home-theaters-speakers/headphones/",
         "amazon.eg": "https://www.amazon.eg/s?k=wireless+earbuds+headphones&i=electronics&language=en_AE&page={n}"}},
     "smartwatches": {"ar": "ساعات ذكية", "pages": 3, "stores": {
+        "dream2000.com": "https://dream2000.com/en/collections/wearables/products.json?limit=50&page={n}",
         "rayashop.com": "https://www.rayashop.com/en/smart-watches",
         "amazon.eg": "https://www.amazon.eg/s?k=smart+watch&i=electronics&language=en_AE&page={n}"}},
     "microwaves": {"ar": "ميكروويف", "pages": 3, "stores": {

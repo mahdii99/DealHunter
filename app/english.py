@@ -24,7 +24,8 @@ STORE_EN = {"amazon.eg": "Amazon", "noon.com": "noon", "jumia.com.eg": "Jumia", 
             "shein.com": "SHEIN", "namshi.com": "Namshi", "carrefouregypt.com": "Carrefour", "kimostore.net": "Kimo Store",
             "compumarts.com": "Compumarts", "cairosales.com": "Cairo Sales", "dreamstores-eg.com": "Dream Stores",
             "tradelinestores.com": "Tradeline", "sourcebeauty.com": "Source Beauty", "bloompharmacy.com": "Bloom Pharmacy",
-            "drdawoodstore.com": "Dr.Dawood", "eg.feel22.com": "Feel22"}
+            "drdawoodstore.com": "Dr.Dawood", "eg.feel22.com": "Feel22",
+            "dream2000.com": "Dream 2000"}
 
 
 def store(url: str, fallback: str = "") -> str:

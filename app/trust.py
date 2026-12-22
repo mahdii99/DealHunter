@@ -17,7 +17,7 @@ KNOWN_STORES = {
     "samsung.com": "Samsung", "xiaomi.com": "Xiaomi", "mi.com": "Xiaomi", "anker.com": "Anker",
     "oraimo.com": "Oraimo", "hyperone.com.eg": "HyperOne", "elghazawy.com": "El Ghazawy",
     "compumarts.com": "CompuMarts", "sigma-computer.com": "Sigma", "elbadrgroupeg.store": "El Badr",
-    "elboghdadystore.com": "El Boghdady",
+    "elboghdadystore.com": "El Boghdady", "dream2000.com": "Dream 2000",
     # beauty and personal care
     "sourcebeauty.com": "Source Beauty", "bloompharmacy.com": "Bloom Pharmacy", "drdawoodstore.com": "Dr.Dawood",
     "feel22.com": "Feel22",
