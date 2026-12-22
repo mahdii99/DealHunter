@@ -32,6 +32,10 @@ services:
         sync: false
       - key: ADMITAD_WEBSITE_ID
         sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHANNEL
+        sync: false
       - key: BREVO_API_KEY
         sync: false
       - key: MAIL_FROM
