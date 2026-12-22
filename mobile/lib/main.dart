@@ -1,4 +1,6 @@
 // Catchna phone app (Android + iPhone): the same search, deals and account as the site, on the same server.
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/account.dart';
@@ -6,10 +8,12 @@ import 'screens/brands.dart';
 import 'screens/deals.dart';
 import 'screens/prices.dart';
 import 'screens/search.dart';
+import 'notify.dart';
 import 'saved.dart';
 import 'session.dart';
 import 'theme.dart';
 import 'updates.dart';
+import 'widgets/alerts_bell.dart';
 import 'widgets/common.dart';
 
 const appName = 'Catchna';
@@ -18,6 +22,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ThemeChoice.instance.load(); // light/dark as the shopper left it, before the first frame
   Saved.instance.load();
+  PhoneAlerts.init().catchError((_) {});
   Session.instance.start();
   runApp(const ScoutApp());
 }
@@ -61,6 +66,11 @@ class _HomeState extends State<Home> {
     // the chat's "شوف حاجات شبهها من البراندات المصرية" opens the brands tab on that photo's look-alikes
     openBrandsLook.addListener(_toBrands);
     openSearchWith.addListener(_toSearch); // a product's "دوّر عليه في كل المتاجر"
+    goToTab.addListener(_toTab);
+    PhoneAlerts.openAlerts.addListener(_toAlerts); // a tapped notification opens the alerts list
+    PhoneAlerts.checkLaunch().catchError((_) {});
+    // while the app is open: the bell's count and a notification for a new alert, every 2 minutes
+    _alerts = Timer.periodic(const Duration(minutes: 2), (_) => Session.instance.checkAlerts());
     newerBuild().then((yes) {
       if (yes && mounted) setState(() => _update = true);
     });
@@ -68,6 +78,22 @@ class _HomeState extends State<Home> {
 
   void _toBrands() {
     if (openBrandsLook.value != null && mounted) setState(() => _tab = 3);
+  }
+
+  Timer? _alerts;
+
+  void _toTab() {
+    final t = goToTab.value;
+    if (t != null && mounted) setState(() => _tab = t);
+    goToTab.value = null;
+  }
+
+  void _toAlerts() {
+    if (!PhoneAlerts.openAlerts.value || !mounted) return;
+    PhoneAlerts.openAlerts.value = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) openAlerts(context);
+    });
   }
 
   void _toSearch() {
@@ -78,6 +104,9 @@ class _HomeState extends State<Home> {
   void dispose() {
     openBrandsLook.removeListener(_toBrands);
     openSearchWith.removeListener(_toSearch);
+    goToTab.removeListener(_toTab);
+    PhoneAlerts.openAlerts.removeListener(_toAlerts);
+    _alerts?.cancel();
     super.dispose();
   }
 

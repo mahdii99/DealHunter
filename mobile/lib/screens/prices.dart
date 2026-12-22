@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 import '../widgets/price_chart.dart';
@@ -60,7 +61,7 @@ class _PricesScreenState extends State<PricesScreen> {
   Widget build(BuildContext context) {
     final d = _d;
     return Scaffold(
-      appBar: AppBar(title: const Text('الأسعار', style: TextStyle(fontWeight: FontWeight.w800)), actions: const [ThemeButton()]),
+      appBar: AppBar(title: const Text('الأسعار', style: TextStyle(fontWeight: FontWeight.w800)), actions: const [ThemeButton(), AlertsBell()]),
       body: d == null ? LoadState(error: _error, onRetry: _load) : RefreshIndicator(onRefresh: _load, child: _body(d)),
     );
   }

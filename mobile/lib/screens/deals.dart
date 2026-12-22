@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import 'coupons.dart';
 
@@ -58,7 +59,7 @@ class _DealsScreenState extends State<DealsScreen> {
       child: Scaffold(
         appBar: AppBar(
           title: const Text('عروض النهارده', style: TextStyle(fontWeight: FontWeight.w800)),
-          actions: const [ThemeButton()],
+          actions: const [ThemeButton(), AlertsBell()],
           bottom: const TabBar(tabs: [Tab(text: 'العروض'), Tab(text: 'أكواد الخصم')]),
         ),
         body: TabBarView(children: [

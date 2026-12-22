@@ -14,6 +14,7 @@ import '../session.dart';
 import '../theme.dart';
 import 'brands.dart';
 import 'prices.dart';
+import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 
@@ -612,6 +613,7 @@ class _SearchScreenState extends State<SearchScreen> {
               icon: const Icon(Icons.add_comment_outlined),
             ),
           const ThemeButton(),
+          const AlertsBell(),
         ],
       ),
       body: Column(children: [
