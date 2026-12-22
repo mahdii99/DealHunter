@@ -2495,12 +2495,14 @@ async def price_history(url: str = Query(..., max_length=1000), price: float | N
 
 
 @app.get("/go")
-async def go(request: Request, u: str = Query(..., max_length=2000), rank: int | None = Query(None, ge=0, le=1000),
+async def go(request: Request, u: str = Query("", max_length=2000), rank: int | None = Query(None, ge=0, le=1000),
              q: str = Query("", max_length=600), src: str = Query("", max_length=20)):
     """Every store link on the site goes through here: the click is counted for the owner's /admin page (on our
     server, so an ad blocker that drops the page's counting can't lose it) and our affiliate code is added
     (app/affiliate.py). Only product pages we showed or listed are opened straight away; any other address gets a
     page that names where it leads, so nobody can use our address to send people to a site of their choosing."""
+    # the first Telegram digest (2026-12-22) wrote its links with "&amp;u=", which arrives as the parameter "amp;u"
+    u = u or (request.query_params.get("amp;u") or "")[:2000]
     if not u.startswith(("https://", "http://")):
         raise HTTPException(422, "not a web address")
     known = _SHOWN_LINKS.get(u)

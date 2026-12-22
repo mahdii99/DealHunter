@@ -22,7 +22,7 @@ def test_only_measured_deals_one_store_at_a_time():
     got = [d["title"] for d in telegram.picks(ROWS, NOW)]
     assert "claim" not in got and got[:3] == ["a", "b", "c"]
     text = telegram.message(ROWS, "https://catchna.com", NOW)
-    assert "/go?src=telegram&amp;u=https%3A%2F%2Fbtech.example%2Fa" in text and "بدل 1,200" in text
+    assert "/go?src=telegram&u=https%3A%2F%2Fbtech.example%2Fa" in text and "بدل 1,200" in text
     assert "صفحة المتجر" in text and "https://catchna.com/deals" in text
 
 
@@ -48,3 +48,10 @@ def test_posts_only_when_set_up_and_due(tmp_path, monkeypatch):
         assert len(sent) == 1
     finally:
         db.close()
+
+
+def test_go_accepts_the_first_digest_links():
+    from fastapi.testclient import TestClient
+    from app.main import app
+    r = TestClient(app).get("/go?src=telegram&amp;u=ftp%3A%2F%2Fx", follow_redirects=False)
+    assert r.status_code == 422 and "web address" in r.text  # reached the address check, so "amp;u" was read
