@@ -58,7 +58,8 @@ def message(rows: list[dict], site: str, now: float | None = None) -> str:
         was = held["was"] if held else d.get("was")
         pct = held["pct"] if held else d.get("pct")
         url = f"{site}/go?src=telegram&u={quote(d['url'], safe='')}"
-        lines.append(f"• <a href=\"{e(url)}\">{e((d.get('title') or '')[:90])}</a>")
+        # Telegram keeps an href as written (it doesn't turn &amp; back into &), and the URL is already encoded
+        lines.append(f"• <a href=\"{url}\">{e((d.get('title') or '')[:90])}</a>")
         lines.append(f"  {d['price']:,.0f} ج.م" + (f" بدل {was:,.0f} (-{pct}%)" if was and pct else "")
                      + f" · {e(d.get('store') or '')}")
     lines += ["", "الأسعار اتشيّكت من صفحة المتجر في آخر ساعات وبتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.",
