@@ -7,6 +7,7 @@ import '../api.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/sponsored.dart';
 import 'deals.dart';
 import 'prices.dart';
 
@@ -120,6 +121,7 @@ class _StoreScreenState extends State<StoreScreen> {
       body: d == null
           ? LoadState(error: _error, onRetry: _load)
           : CustomScrollView(slivers: [
+              const SliverToBoxAdapter(child: SponsoredBox('stores')),
               SliverPadding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                 sliver: SliverList.list(children: [

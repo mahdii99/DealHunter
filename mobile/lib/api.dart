@@ -408,6 +408,9 @@ class Api {
   Future<Map<String, dynamic>> guide(String slug) => get('/api/guides/$slug');
   Future<Map<String, dynamic>> stores() => get('/api/stores');
   Future<Map<String, dynamic>> store(String slug) => get('/api/stores/$slug');
+  Future<Map<String, dynamic>> sponsored(String place) => get('/api/sponsored?place=$place');
+  Future<Map<String, dynamic>> shopList(List<String> slugs) =>
+      get('/api/list?s=${Uri.encodeQueryComponent(slugs.join(','))}');
 
   /// One store page's saved prices (the site's "تاريخ السعر" under a result): points, svg, verdict.
   Future<Map<String, dynamic>> history(String url, {num? price, num? old}) {

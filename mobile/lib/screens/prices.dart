@@ -11,6 +11,8 @@ import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 import '../widgets/price_chart.dart';
+import '../shoplist.dart';
+import 'shoplist.dart';
 import 'stores.dart';
 
 /// A product name to search in the chat tab ("دوّر عليه في كل المتاجر"): main.dart switches tabs, the chat sends it.
@@ -93,6 +95,17 @@ class _PricesScreenState extends State<PricesScreen> {
           subtitle: const Text('عروض كل متجر النهارده، وكان الأرخص في كام منتج'),
           trailing: const Icon(Icons.chevron_left_rounded),
           onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const StoresScreen())),
+        ),
+      ),
+      Card(
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          leading: CircleAvatar(
+              backgroundColor: Brand.of(context).soft, child: Icon(Icons.checklist_rounded, color: Brand.of(context).ink, size: 20)),
+          title: const Text('قايمة مشترياتك', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('كذا منتج بأرخص سعر لكل واحد، والإجمالي'),
+          trailing: const Icon(Icons.chevron_left_rounded),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const ShopListScreen())),
         ),
       ),
       if (guides.isNotEmpty) ...[
@@ -451,6 +464,21 @@ class _ProductScreenState extends State<ProductScreen> {
             trailing: const Icon(Icons.chevron_left_rounded),
             onTap: () => openGroup(context, g['path'].toString(), g['label'].toString()),
           ),
+        ),
+      ],
+      if (offers.isNotEmpty) ...[
+        const SizedBox(height: 10),
+        ValueListenableBuilder<List<String>>(
+          valueListenable: ShopList.instance,
+          builder: (context, list, _) {
+            final on = list.contains(widget.slug);
+            return OutlinedButton.icon(
+              onPressed: () => ShopList.instance.toggle(widget.slug),
+              icon: Icon(on ? Icons.playlist_add_check_rounded : Icons.playlist_add_rounded),
+              label: Text(on ? 'في قايمة مشترياتك' : 'ضيف لقايمة مشترياتك'),
+              style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+            );
+          },
         ),
       ],
       const SizedBox(height: 16),

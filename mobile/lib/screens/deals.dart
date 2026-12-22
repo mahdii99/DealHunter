@@ -7,6 +7,7 @@ import '../format.dart';
 import '../theme.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
+import '../widgets/sponsored.dart';
 import 'coupons.dart';
 
 class DealsScreen extends StatefulWidget {
@@ -90,6 +91,7 @@ class _DealsScreenState extends State<DealsScreen> {
     if (_sort == 'high') shown.sort((a, b) => n(b, 'price').compareTo(n(a, 'price')));
     final stores = all.map(_storeOf).toSet().toList()..sort();
     return CustomScrollView(slivers: [
+      const SliverToBoxAdapter(child: SponsoredBox('deals')),
       SliverToBoxAdapter(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),

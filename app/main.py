@@ -42,7 +42,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storepages, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shoplist, sponsored, storepages, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -271,7 +271,7 @@ async def sitemap(request: Request):
     """The site's pages, and every product page with an offer checked recently (app/pages.py)."""
     from time import gmtime, strftime
     site = _site(request)
-    urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact",
+    urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact", "/for-stores",
                                                                      "/privacy", "/terms"))
     listed = await _db(pages.listed, default=[]) or []
     urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url><url><loc>{site}/en/deals</loc></url><url><loc>{site}/en/brands</loc></url>"
@@ -1513,7 +1513,7 @@ def report(r: Report, request: Request):
 
 
 class Feedback(BaseModel):
-    kind: str = Field(pattern="^(complaint|suggestion|result|question)$")
+    kind: str = Field(pattern="^(complaint|suggestion|result|question|store)$")
     message: str = Field(min_length=3, max_length=2000)
     contact: str = Field("", max_length=200)
     lang: str = Field("ar", pattern="^(ar|en)$")
@@ -3971,7 +3971,8 @@ async def deals_page(request: Request):
     _remember_deals(got)
     # an empty list is never kept by the browser or Render's edge: the next visit gets the list once it's there
     cache = "public, max-age=600" if got.get("deals") else "no-store"
-    return Response(_DEALS_PAGE["html"], media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
+    return Response(_with_sponsored(_DEALS_PAGE["html"], await _spots("deals")), media_type="text/html; charset=utf-8",
+                    headers={"Cache-Control": cache})
 
 
 @app.get("/p")
@@ -4068,6 +4069,134 @@ async def stores_home(request: Request):
     return await _stores_response(request, None)
 
 
+# ---------- the shopper's list (app/shoplist.py): several products, each at its cheapest checked store ----------
+
+LIST_JS = """<script>(function(){var K='dh-list';function get(){try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return []}}
+function show(b){var on=get().indexOf(b.dataset.list)>=0;b.setAttribute('aria-pressed',on);
+b.querySelector('span').textContent=on?'✓ في قايمة مشترياتك':'+ ضيف لقايمة مشترياتك'}
+document.querySelectorAll('[data-list]').forEach(function(b){show(b);b.addEventListener('click',function(){var l=get(),
+i=l.indexOf(b.dataset.list);if(i>=0)l.splice(i,1);else{l.push(b.dataset.list);l=l.slice(-40)}
+try{localStorage.setItem(K,JSON.stringify(l))}catch(e){}show(b)})})})();</script>"""
+
+
+def _list_button(slug: str, name: str) -> str:
+    from html import escape as e
+    return (f'<p class="lrow"><button class="lbtn" type="button" data-list="{e(slug)}" aria-pressed="false" '
+            f'aria-label="{e("قايمة المشتريات: " + name)}"><span>+ ضيف لقايمة مشترياتك</span></button> '
+            '<a href="/list">شوف القايمة وإجماليها ←</a></p>'
+            '<style>.lrow{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.lbtn{height:40px;padding:0 16px;'
+            'border-radius:999px;border:1px solid var(--accent);background:var(--card);color:var(--ink);font:inherit;'
+            'font-weight:600;cursor:pointer}.lbtn[aria-pressed=true]{background:var(--soft)}</style>' + LIST_JS)
+
+
+@app.get("/api/list")
+async def list_api(s: str = Query("", max_length=4200)):
+    """The prices of a shopper's list (slugs joined by commas, kept on their device)."""
+    slugs = list(dict.fromkeys(x for x in s.split(",") if re.fullmatch(r"[a-z0-9-]{1,100}", x)))[:shoplist.MAX_ITEMS]
+
+    def read():
+        return [(slug, pages.get(slug)) for slug in slugs]
+    got = await _db(read, default=None)
+    if got is None:
+        raise HTTPException(503, "حاول تاني كمان شوية")
+    out = await asyncio.to_thread(shoplist.build, got, pages.fresh_offers)
+    _remember_links([{**st, "title": i["name"], "store": st["store_name"]} for i in out["items"] for st in i["stores"]])
+    return out
+
+
+@app.get("/list")
+async def list_page(request: Request):
+    """The shopper's list: drawn in the browser from /api/list (the list is on their device, so no indexing)."""
+    head = (INDEX_STYLE + '<meta name="robots" content="noindex">'
+            '<style>.li{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--border);'
+            'border-radius:14px;padding:8px;margin:0 0 8px}.li .pic{flex:none;width:64px;height:64px;margin:0}'
+            '.li .d{flex:1;min-width:0}.li .d a{font-weight:600;color:inherit}.li small{display:block;color:var(--muted)}'
+            '.li button{border:0;background:none;color:var(--muted);font-size:20px;cursor:pointer;padding:6px}'
+            '.tot{background:var(--soft);color:var(--ink);border-radius:14px;padding:12px 14px;margin:10px 0}'
+            '.tot b{font-size:20px}</style>')
+    body = ('<div id="lst"><p class="empty">بنحسب...</p></div>'
+            '<p class="when">كل سعر هنا اتأكدنا منه في صفحة المتجر في آخر ساعات، والأسعار بتتغير. القايمة محفوظة على '
+            'جهازك بس. ضيف منتجات من صفحات <a href="/p">الأسعار</a> بزرار "ضيف لقايمة مشترياتك".</p>'
+            + LIST_PAGE_JS)
+    page = (_shell("list", _site(request), head).replace("{TITLE}", "قايمة مشترياتك | Catchna")
+            .replace("{DESC}", "كل منتج في قايمتك بأرخص سعر اتأكدنا منه، والإجمالي.")
+            .replace("{H1}", "قايمة مشترياتك").replace("{LEAD}", "كل منتج بأرخص سعر اتأكدنا منه، والإجمالي، والمتاجر "
+                                                          "اللي عندها كله.").replace("{BODY}", body))
+    return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
+LIST_PAGE_JS = """<script>(function(){var K='dh-list',box=document.getElementById('lst');
+function get(){try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return []}}
+function esc(t){var d=document.createElement('div');d.textContent=t==null?'':String(t);return d.innerHTML}
+function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م'}
+function go(u){return '/go?src=list&u='+encodeURIComponent(u)}
+function draw(){var l=get();if(!l.length){box.innerHTML='<p class="empty">قايمتك فاضية. افتح أي منتج من <a href="/p">الأسعار</a> ودوس "ضيف لقايمة مشترياتك".</p>';return}
+fetch('/api/list?s='+encodeURIComponent(l.join(','))).then(function(r){if(!r.ok)throw r;return r.json()}).then(function(d){
+var h='';d.items.forEach(function(i){var others=i.stores.length>1?' · وفي '+esc(i.stores[1].store_name)+' بـ '+money(i.stores[1].price):'';
+h+='<div class="li"><span class="pic">'+(i.image&&/^https:/.test(i.image)?'<img src="'+esc(i.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'<span class="ph">🛒</span>')+'</span>'+
+'<div class="d"><a href="/p/'+esc(i.slug)+'" dir="auto">'+esc(i.name)+'</a><small><a href="'+go(i.best.url)+'" rel="nofollow sponsored noopener" target="_blank">'+money(i.best.price)+' في '+esc(i.best.store_name)+'</a>'+others+'</small></div>'+
+'<button type="button" data-rm="'+esc(i.slug)+'" aria-label="شيله من القايمة">×</button></div>'});
+d.missing.forEach(function(m){h+='<div class="li"><div class="d">'+esc(m.name||m.slug)+'<small>مفيش سعر متأكد منه دلوقتي</small></div><button type="button" data-rm="'+esc(m.slug)+'" aria-label="شيله من القايمة">×</button></div>'});
+if(d.items.length){h+='<div class="tot">الإجمالي بأرخص سعر لكل منتج: <b>'+money(d.total)+'</b><br><small>'+(d.stores_needed==1?'من متجر واحد':d.stores_needed==2?'من متجرين':'من '+d.stores_needed+' متاجر')+'</small>';
+d.one_store.forEach(function(s){h+='<br>كله من '+esc(s.store_name)+': '+money(s.total)});h+='</div>'}
+box.innerHTML=h}).catch(function(){box.innerHTML='<p class="empty">مقدرناش نحسب دلوقتي، جرّب تاني بعد شوية.</p>'})}
+box.addEventListener('click',function(e){var b=e.target.closest('[data-rm]');if(!b)return;var l=get().filter(function(x){return x!==b.dataset.rm});
+try{localStorage.setItem(K,JSON.stringify(l))}catch(x){}draw()});draw()})();</script>"""
+
+
+@app.get("/for-stores")
+async def for_stores(request: Request):
+    """"عندك متجر؟": a store asks to be listed, free (we check its prices on its own pages like any store's), or asks
+    about a paid spot. The form goes to the feedback box on /admin (kind "store")."""
+    return Response(_for_stores_html(_site(request)), media_type="text/html; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=3600"})
+
+
+def _for_stores_html(site: str) -> str:
+    body = (
+        '<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <a href="/stores">المتاجر</a> › '
+        '<span>عندك متجر؟</span></nav>'
+        '<h2>الظهور عندنا ببلاش</h2><ul class="tips">'
+        '<li><b>من غير رسوم:</b> منتجاتك تظهر في البحث وفي العروض وصفحات الأسعار زي أي متجر، والعميل بيروح لصفحتك يشتري منها.</li>'
+        '<li><b>السعر من صفحتك:</b> بنقرا السعر والمخزون والمقاس من صفحة المنتج عندك وقت ما العميل بيدور، فمحتاجين صفحات '
+        'منتجات بتفتح من غير تسجيل دخول وفيها السعر.</li>'
+        '<li><b>العروض الحقيقية بتكسب:</b> الخصم اللي شفنا سعره القديم بنفسنا بيطلع عليه "عرض حقيقي"، والترتيب على السعر '
+        'والمناسب للعميل، مش على مين بيدفع.</li></ul>'
+        '<h2>أماكن الإعلان</h2><p>في أماكن عليها كلمة "إعلان" فوق صفحة العروض وصفحات المتاجر، لبراندك أو عرض معين. '
+        'منفصلة تمامًا عن الترتيب والأسعار المتأكدة. لو مهتم اكتبلنا في الرسالة.</p>'
+        '<h2>ابعتلنا</h2><form id="sf" class="sform">'
+        '<label>اسم المتجر<input name="name" required maxlength="80"></label>'
+        '<label>لينك الموقع<input name="site" required maxlength="200" dir="ltr" placeholder="https://"></label>'
+        '<label>بتبيع إيه؟<input name="what" maxlength="200" placeholder="موبايلات، أجهزة منزلية، ميكب..."></label>'
+        '<label>رقم أو إيميل نتواصل عليه<input name="contact" required maxlength="120" dir="ltr"></label>'
+        '<label>عايز إيه؟<select name="want"><option value="list">أظهر في Catchna ببلاش</option>'
+        '<option value="ads">أسأل عن مكان إعلان</option><option value="both">الاتنين</option></select></label>'
+        '<label>حاجة تانية (اختياري)<textarea name="more" maxlength="800" rows="3"></textarea></label>'
+        '<button class="btn" type="submit">ابعت</button><p id="sfm" role="status"></p></form>'
+        '<script>document.getElementById("sf").addEventListener("submit",function(e){e.preventDefault();var f=e.target,'
+        'm=document.getElementById("sfm"),d=new FormData(f),W={list:"ظهور ببلاش",ads:"مكان إعلان",both:"ظهور ببلاش + إعلان"};'
+        'var s=(d.get("site")||"").trim();if(!/^https?:\\/\\/[^\\s.]+\\.[^\\s]+$/.test(s)){m.textContent="اكتب لينك الموقع كامل، زي https://example.com";return}'
+        'var msg="متجر: "+d.get("name")+"\\nالموقع: "+s+"\\nبيبيع: "+(d.get("what")||"-")+"\\nعايز: "+W[d.get("want")]+'
+        '(d.get("more")?"\\n"+d.get("more"):"");f.querySelector("button").disabled=true;'
+        'fetch("/api/feedback",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({kind:"store",'
+        'message:msg,contact:d.get("contact")||"",lang:"ar"})}).then(function(r){if(!r.ok)throw r;f.reset();'
+        'm.textContent="وصلتنا، هنكلمك قريب. شكرًا!"}).catch(function(){m.textContent="ماتبعتتش، جرّب تاني بعد شوية."})'
+        '.finally(function(){f.querySelector("button").disabled=false})});</script>')
+    head = (INDEX_STYLE + "<style>.tips{padding-inline-start:20px}.tips li{margin:6px 0}.sform{display:grid;gap:10px;"
+            "max-width:520px}.sform label{display:grid;gap:4px;font-weight:600;font-size:14px}.sform input,.sform select,"
+            ".sform textarea{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--border);"
+            "background:var(--card);color:var(--text)}.sform .btn{justify-self:start;height:42px;padding:0 22px;"
+            "border-radius:999px;border:0;background:var(--accent);color:#fff;font:inherit;font-weight:700;cursor:pointer}"
+            "</style>")
+    return (_shell("for-stores", site, head)
+            .replace("{TITLE}", "عندك متجر أونلاين؟ اظهر في Catchna ببلاش | Catchna")
+            .replace("{DESC}", "ضيف متجرك في Catchna من غير رسوم: منتجاتك تظهر في البحث والعروض وصفحات الأسعار، "
+                               "والسعر بيتقري من صفحتك نفسها.")
+            .replace("{H1}", "عندك متجر أونلاين؟")
+            .replace("{LEAD}", "اظهر للناس اللي بتدور على أرخص سعر في مصر، ببلاش.")
+            .replace("{BODY}", body))
+
+
 @app.get("/stores/{slug}")
 async def store_page(request: Request, slug: str = UrlPart(..., max_length=60, pattern="^[a-z0-9-]+$")):
     """"عروض بي تك النهارده": one store's checked deals and the products where it's the cheapest."""
@@ -4082,8 +4211,89 @@ async def _stores_response(request: Request, slug: str | None) -> Response:
     cache = _STORES.setdefault("html", {})
     if (slug, site) not in cache:
         cache[(slug, site)] = await asyncio.to_thread(_stores_html, stores, slug, site)
-    return Response(cache[(slug, site)], media_type="text/html; charset=utf-8",
+    return Response(_with_sponsored(cache[(slug, site)], await _spots("stores")), media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
+
+
+def _with_sponsored(html: str, items: list[dict]) -> str:
+    """A page with its paid spots (app/sponsored.py) in their own box under the lead: each says "إعلان", links
+    rel="sponsored", and shows no price (only prices we checked are shown as prices)."""
+    from html import escape as e
+    if not items:
+        return html
+    _remember_links(items)  # the owner added these links: /go opens them at once (and counts the click)
+    cards = "".join(
+        f'<a class="spc" {_store_href(i["url"], "sponsored")} rel="sponsored noopener" target="_blank">'
+        f'<span class="spp">{_pic(i.get("image"), i.get("title") or "")}</span><span class="spt"><small>إعلان · '
+        f'{e(i.get("store") or "")}</small><b dir="auto">{e(i.get("title") or "")}</b>'
+        f'<span dir="auto">{e(i.get("note") or "")}</span></span></a>' for i in items)
+    box = ('<style>.spbox{margin:4px 0 14px}.spbox>p{margin:0 0 6px;font-size:12.5px;color:var(--muted)}'
+           '.splist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}'
+           '.spc{display:flex;gap:10px;align-items:center;background:var(--card);border:1px dashed var(--border2);'
+           'border-radius:14px;padding:8px;color:inherit;text-decoration:none}.spp{flex:none;width:64px;height:64px;'
+           'background:#fff;border-radius:10px;overflow:hidden;display:grid;place-items:center}.spp img{width:100%;'
+           'height:100%;object-fit:contain}.spp .ph{font-size:28px}.spt{display:flex;flex-direction:column;min-width:0}'
+           '.spt small{color:var(--muted);font-size:12px}.spt span{font-size:13px;color:var(--muted)}</style>'
+           f'<section class="spbox" aria-label="إعلانات"><p>إعلانات مدفوعة، مش من ترتيبنا ولا أسعارنا المتأكدة</p>'
+           f'<div class="splist">{cards}</div></section>')
+    return html.replace("<!--sp-->", box, 1)
+
+
+async def _spots(place: str) -> list[dict]:
+    try:
+        return await asyncio.to_thread(sponsored.shown, place)
+    except Exception as e:  # never a page without its list because of an ad
+        log.warning("sponsored spots: %s", type(e).__name__)
+        return []
+
+
+@app.get("/api/sponsored")
+async def sponsored_api(place: str = Query("deals", pattern="^(deals|stores)$")):
+    """The paid spots running now on a page (the app shows them the same way: marked "إعلان", no price)."""
+    items = await _spots(place)
+    _remember_links(items)
+    return {"items": [{k: i.get(k) for k in ("id", "title", "url", "store", "note", "image")} for i in items]}
+
+
+class SponsoredIn(BaseModel):
+    title: str = Field(min_length=2, max_length=120)
+    url: str = Field(max_length=1000)
+    store: str = Field(min_length=2, max_length=60)
+    note: str = Field("", max_length=160)
+    image: str = Field("", max_length=1000)
+    places: list[str] = Field(default_factory=lambda: list(sponsored.PLACES), max_length=4)
+    until: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+@app.get("/api/admin/sponsored")
+def admin_sponsored(request: Request):
+    _need_admin(request)
+    return JSONResponse({"items": sponsored.items(), "now": time.time()}, headers=NO_INDEX)
+
+
+@app.post("/api/admin/sponsored")
+def admin_add_sponsored(body: SponsoredIn, request: Request):
+    """The owner adds a paid spot after the store or brand paid (shown marked "إعلان" until the end date)."""
+    _need_admin(request)
+    for link in (body.url, body.image):
+        if link and (not link.startswith("https://") or not urlparse(link).hostname):
+            raise HTTPException(400, "links must start with https://")
+    try:
+        ends = calendar.timegm(time.strptime(body.until, "%Y-%m-%d")) + 86400 - 2 * 3600  # end of that day in Cairo
+    except ValueError:
+        raise HTTPException(400, "until: YYYY-MM-DD")
+    if ends <= time.time():
+        raise HTTPException(400, "that date has passed")
+    return sponsored.add(" ".join(body.title.split()), body.url.strip(), " ".join(body.store.split()),
+                         " ".join(body.note.split()), body.image.strip(), body.places, ends)
+
+
+@app.delete("/api/admin/sponsored/{item_id}")
+def admin_delete_sponsored(item_id: str, request: Request):
+    _need_admin(request)
+    if not re.fullmatch(r"[0-9a-f]{8}", item_id) or not sponsored.remove(item_id):
+        raise HTTPException(404)
+    return {"ok": True}
 
 
 def _store_api(s: dict, full: bool = False) -> dict:
@@ -4121,6 +4331,7 @@ def _stores_html(stores: dict, slug: str | None, site: str) -> str:
         body = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <span>المتاجر</span></nav>'
                 + (f'<ul class="plist">{rows}</ul>' if rows else
                    '<p class="empty">لسه بنجمع الأسعار. <a href="/deals">شوف عروض النهارده</a>.</p>')
+                + '<p><a href="/for-stores">عندك متجر ومش لاقيه هنا؟ ضيفه ببلاش ←</a></p>'
                 + '<p class="when">الأرقام دي من فحصنا إحنا لصفحات المتاجر نفسها في آخر ساعات، مش تقييمات ولا رأي. '
                   '"تاريخنا بيأكد السعر القديم" يعني شفنا الصفحة دي بتطلب السعر القديم ده فعلًا في آخر 30 يوم.</p>')
         ld = {"@context": "https://schema.org", "@type": "ItemList", "name": "المتاجر وأسعارها",
@@ -4571,8 +4782,8 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
                 + (f"، من {len(offers)} عروض في {len(stores)} متاجر." if len(offers) > 1 else "."))
-        body = (f'<ul class="offers">{"".join(rows)}</ul>'
-                '<p class="when">فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة '
+        body = (f'<ul class="offers">{"".join(rows)}</ul>' + _list_button(page["slug"], name)
+                + '<p class="when">فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة '
                 'المتجر قبل ما تطلب. دوس "تابع السعر" ونقولك لما السعر ينزل.</p>')
         ld = {"@context": "https://schema.org", "@type": "Product", "name": name,
               **({"brand": {"@type": "Brand", "name": page["brand"]}} if page.get("brand") else {}),
@@ -5157,10 +5368,10 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 {THEME_TOGGLE_CSS}
 </style>{CHART_STYLE}</head><body><main>
 <header><a href="/"><img src="/logo.svg?v=2" width="34" height="34" alt="">Catchna</a><nav class="tabs" aria-label="أقسام الموقع">{TABS}</nav>{THEME_TOGGLE}</header>
-<h1>{H1}</h1><p class="lead">{LEAD}</p>
+<h1>{H1}</h1><p class="lead">{LEAD}</p><!--sp-->
 {BODY}
 <a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
-<footer class="sf"><a href="/about">عن Catchna</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
+<footer class="sf"><a href="/about">عن Catchna</a><a href="/for-stores">عندك متجر؟</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
 </main><script>
 document.querySelectorAll('[data-ts]').forEach(function(el){var d=new Date(el.dataset.ts*1000);
 el.textContent='الساعة '+d.toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+' يوم '+d.toLocaleDateString('ar-EG',{weekday:'long'});});

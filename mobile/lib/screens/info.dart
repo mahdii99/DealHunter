@@ -189,6 +189,7 @@ class AboutScreen extends StatelessWidget {
         Wrap(alignment: WrapAlignment.center, children: [
           TextButton(onPressed: () => openLink(context, '$apiBase/privacy'), child: const Text('سياسة الخصوصية')),
           TextButton(onPressed: () => openLink(context, '$apiBase/terms'), child: const Text('شروط الاستخدام')),
+          TextButton(onPressed: () => openLink(context, '$apiBase/for-stores'), child: const Text('عندك متجر؟')),
         ]),
         Text('catchna.com', textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant)),
       ]),
