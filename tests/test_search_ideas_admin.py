@@ -113,3 +113,27 @@ def test_removed_ideas_never_come_back(monkeypatch):
     d = asyncio.run(trending.suggestions(wait=30))
     assert "موبايل 0" in prompts[0] and "دفاية (3)" in prompts[0]  # the LLM is told not to suggest it again
     assert "موبايل 0" not in d["ar"] and "شاشة ٤٣ بوصة" in d["ar"]
+
+
+def test_owner_idea_without_english_is_translated(monkeypatch):
+    monkeypatch.setattr(llm, "available", lambda: True)
+    trending._memory["EG"] = _made(OTHER)
+    asked = []
+
+    async def fake_ask(prompt, **kw):
+        asked.append(prompt)
+        return {"en": "Gift for mom under 500"}
+
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    c = _admin(monkeypatch)
+    d = c.post("/api/admin/ideas", json={"action": "add", "new_ar": "هدية لأمي في حدود ٥٠٠", "new_en": ""}).json()
+    assert d["ideas"][0]["en"] == "Gift for mom under 500" and "هدية لأمي" in asked[0]
+    c.post("/api/admin/ideas", json={"action": "edit", "ar": "سماعة بلوتوث", "new_ar": "سماعة رخيصة", "new_en": "Cheap buds"})
+    assert len(asked) == 1  # English written by the owner: no translation
+    shown = TestClient(main.app).get("/api/suggestions").json()
+    assert shown["en"] == ["Gift for mom under 500", "Heater for winter", "Cheap buds"]
+
+    async def busy(prompt, **kw):
+        raise llm.LLMError(details="busy")
+    monkeypatch.setattr(llm, "ask_json", busy)
+    assert asyncio.run(trending.to_english("دفاية")) == ""

@@ -313,7 +313,7 @@
           تقدر تشيل اقتراح (مش هيرجع تاني)، أو تعدّل صياغته، أو تضيف اقتراح من عندك (بيظهر الأول). أول <span id="ideasShown">٦</span> بس اللي بيظهروا.</p>
         <form id="ideaForm" class="cform">
           <input name="new_ar" placeholder="اقتراح جديد (دفاية للشتا)" required maxlength="45" class="w2">
-          <input name="new_en" placeholder="بالإنجليزي (اختياري)" maxlength="45" dir="ltr">
+          <input name="new_en" placeholder="بالإنجليزي (فاضي = بيترجم لوحده)" maxlength="45" dir="ltr">
           <button class="btn primary" type="submit">ضيف</button>
           <button class="btn" type="button" id="ideasRefresh">اعمل اقتراحات جديدة دلوقتي</button>
         </form>
@@ -945,7 +945,7 @@ $('#ideaList').addEventListener('click', async e => {
   if (body.action === 'edit') {  // the row turns into two boxes + save
     const row = b.closest('tr');
     row.innerHTML = `<td colspan="3"><form class="cform ideaEdit"><input name="new_ar" required maxlength="45" class="w2" value="${esc(b.dataset.t)}">` +
-      `<input name="new_en" maxlength="45" dir="ltr" placeholder="بالإنجليزي (اختياري)" value="${esc(b.dataset.e || '')}">` +
+      `<input name="new_en" maxlength="45" dir="ltr" placeholder="بالإنجليزي (فاضي = بيترجم لوحده)">` +
       `<button class="btn primary" type="submit">احفظ</button><button class="btn" type="button" data-cancel>إلغاء</button></form></td>`;
     const f = row.querySelector('form');
     f.querySelector('[data-cancel]').addEventListener('click', loadIdeas);

@@ -2263,6 +2263,8 @@ async def admin_idea(body: IdeaIn, request: Request):
     ar, new_ar, new_en = (" ".join(x.split()) for x in (body.ar, body.new_ar, body.new_en))
     if body.action in ("edit", "add") and not 2 <= len(new_ar) <= trending.MAX_LEN:
         raise HTTPException(400, f"اكتب الاقتراح (من حرفين لـ {trending.MAX_LEN} حرف)")
+    if body.action in ("edit", "add") and not new_en:  # left empty: translated, so the English page shows it too
+        new_en = await trending.to_english(new_ar)
     rules = await asyncio.to_thread(trending.overrides, mk)
     rules = {"hidden": list(rules["hidden"]), "edits": dict(rules["edits"]), "added": list(rules["added"])}
     if body.action == "hide" and ar not in rules["hidden"]:

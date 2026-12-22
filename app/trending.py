@@ -215,6 +215,23 @@ async def suggestions(wait: float = 20) -> dict:
     return _shown(have, rules)
 
 
+async def to_english(ar: str) -> str:
+    """The English twin of an idea the owner wrote on /admin without one (mahdy 2026-12-22: "يترجم لوحده"), so the
+    English page keeps showing the ideas. '' when no model answers: the English page then keeps its own examples."""
+    if not llm.available():
+        return ""
+    try:
+        d = await llm.ask_json(
+            "Translate this Egyptian Arabic search request from a shopping site's search box into the short English a "
+            "shopper would type (keep brand and model names, numbers and sizes; at most 40 characters). "
+            f'Reply JSON: {{"en": "..."}}\n{ar}', timeout=10, prefer="bulk", step="trending")
+    except Exception as e:
+        log.info("trending: translation failed: %s", e)
+        return ""
+    en = d.get("en") if isinstance(d, dict) else None
+    return " ".join(en.split()) if _ok(en) and not re.search(r"[\u0600-\u06FF]", en) else ""
+
+
 def refresh_now(mk: str) -> bool:
     """/admin's "make new ideas now": starts a refresh unless one is running (2 LLM calls + 1 web search)."""
     if mk in _running:
