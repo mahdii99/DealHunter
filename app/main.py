@@ -4269,28 +4269,80 @@ async def _stores_response(request: Request, slug: str | None, cat: str | None =
 
 
 def _spot_pic(i: dict) -> str:
-    """A spot's picture: the one the owner gave or uploaded, or the brand's own (a logo is right here, unlike on a
-    product card); our copy when the store's server refuses, then the shop icon."""
+    """A spot's picture: the one the owner gave or uploaded, or the brand's own; our copy when the store's server
+    refuses; else (or a tiny icon) the shop's initial, big, as its mark."""
     from html import escape as e
     from urllib.parse import quote
+    mark = e((i.get("store") or "?").strip()[:1].upper())
     url = str(i.get("image") or "")
-    if url.startswith("/sp-img/"):
-        return f'<img src="{e(url)}" alt="" loading="lazy" decoding="async" data-ph="🏪" onerror="picFail(this)">'
-    if not url.startswith("https://"):
-        return '<span class="ph" aria-hidden="true">🏪</span>'
-    copy = f"/img?u={quote(url, safe='')}"
-    return (f'<img src="{e(url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-            f'data-alt="{e(copy)}" data-ph="🏪" onerror="picFail(this)">')
+    if not url.startswith(("https://", "/sp-img/")):
+        return f'<span class="ph" aria-hidden="true">{mark}</span>'
+    alts = "" if url.startswith("/") else f' data-alt="{e("/img?u=" + quote(url, safe=""))}" referrerpolicy="no-referrer"'
+    return (f'<img src="{e(url)}" alt="" loading="lazy" decoding="async"{alts} data-ph="{mark}" '
+            f'onerror="picFail(this)" onload="spOk(this)">')
 
 
+# a brand picture smaller than 64 px (a favicon) looks broken on the ad's stage: its initial instead
+SP_JS = ("<script>function spOk(i){if(i.naturalWidth&&i.naturalWidth<64){i.dataset.alt='';i.dataset.n=9;picFail(i)}}"
+         "</script>")
+
+
+_SP_SVG = ('<svg width="{s}" height="{s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
+           'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{p}</svg>')
+_SP_SHOP = _SP_SVG.format(s=34, p='<path d="m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7"/><path d="M4 12v8a2 '
+                          '2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="M2 7h20"/><path d="M22 7v3a2 2 0 0 1-2 2a2.7 2.7 0 '
+                          '0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 '
+                          '2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59'
+                          '-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7"/>')
+_SP_ARROW = _SP_SVG.format(s=16, p='<path d="M19 12H5"/><path d="m12 19-7-7 7-7"/>')  # points left: "go" in Arabic
+_SP_MAIL = _SP_SVG.format(s=16, p='<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>')
+_SP_CHAT = _SP_SVG.format(s=16, p='<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>')
+_SP_MEGA = _SP_SVG.format(s=20, p='<path d="m3 11 18-5v12L3 14v-3z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>')
+
+# Brand spotlight (ideas from Amazon Sponsored Brands, Slickdeals featured deals, idealo Ads): a picture stage, the
+# shop's name, its words and one clear "visit" button; one ad is a wide banner, more are a row that slides on phones.
+# One motion only: a light sheen crosses each picture once when the page opens (none with reduced motion).
 SPONSORED_STYLE = (
-    '<style>.spbox{margin:4px 0 14px}.spbox.b{margin:14px 0}.spbox>p{margin:0 0 6px;font-size:12.5px;color:var(--muted)}'
-    '.splist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}'
-    '.spc{display:flex;gap:10px;align-items:center;background:var(--card);border:1px dashed var(--border2);'
-    'border-radius:14px;padding:8px;color:inherit;text-decoration:none}.spp{flex:none;width:64px;height:64px;'
-    'background:#fff;border-radius:10px;overflow:hidden;display:grid;place-items:center}.spp img{width:100%;'
-    'height:100%;object-fit:contain}.spp .ph{font-size:28px}.spt{display:flex;flex-direction:column;min-width:0}'
-    '.spt small{color:var(--muted);font-size:12px}.spt span{font-size:13px;color:var(--muted)}</style>')
+    '<style>.spbox{margin:6px 0 10px}.spbox.b{margin:18px 0 6px}'
+    '.splist{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px}'
+    '@media (max-width:640px){.splist.many{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:10px;'
+    'margin-inline:-16px;padding:2px 16px 6px;scrollbar-width:none}.splist.many::-webkit-scrollbar{display:none}'
+    '.splist.many .spc{flex:0 0 78%;scroll-snap-align:start}}'
+    '.spc{position:relative;display:flex;flex-direction:column;background:var(--card);border:1px solid var(--border);'
+    'border-radius:18px;overflow:hidden;color:inherit;text-decoration:none;box-shadow:var(--shadow-sm);'
+    'transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease}'
+    '.spc:hover{transform:translateY(-2px);box-shadow:var(--shadow);border-color:var(--border2)}'
+    '.spc:focus-visible{outline:3px solid var(--accent);outline-offset:2px}'
+    '.spm{position:relative;aspect-ratio:16/9;overflow:hidden;display:grid;place-items:center;color:var(--ink);'
+    'background:radial-gradient(120% 90% at 85% 10%,var(--soft),transparent 60%),'
+    'linear-gradient(160deg,var(--card2),var(--soft))}'
+    '.spm img{width:100%;height:100%;object-fit:contain;padding:12%;transition:transform .35s ease}'
+    '.spm .ph{font:800 64px/1 Rubik,sans-serif;color:var(--ink);opacity:.85}'
+    '.spm.cover img{object-fit:cover;padding:0}.spc:hover .spm img{transform:scale(1.04)}'
+    '.spm::after{content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 35%,'
+    'rgba(255,255,255,.55) 50%,transparent 65%);transform:translateX(120%);animation:spshine 1.4s .6s ease-out 1 both}'
+    '@keyframes spshine{to{transform:translateX(-120%)}}'
+    '.sptag{position:absolute;top:10px;inset-inline-start:10px;z-index:1;background:rgba(15,31,28,.72);color:#fff;'
+    'font-size:11.5px;font-weight:600;padding:2px 9px;border-radius:999px;backdrop-filter:blur(4px)}'
+    '.spt{display:flex;flex-direction:column;gap:3px;padding:12px 14px 14px;flex:1}'
+    '.sps{font-size:12.5px;color:var(--muted);font-weight:600}'
+    '.spt b{font:700 17px/1.35 Rubik,"IBM Plex Sans Arabic",sans-serif;color:var(--text)}'
+    '.spn{font-size:13.5px;color:var(--muted);line-height:1.5}'
+    '.spgo{margin-top:auto;padding-top:10px}.spgo span{display:inline-flex;align-items:center;gap:6px;'
+    'background:var(--accent);color:var(--on);font-weight:700;font-size:14px;padding:8px 16px;border-radius:999px;'
+    'transition:background .2s ease,gap .2s ease}.spc:hover .spgo span{background:var(--accent-hover);gap:10px}'
+    '@media (min-width:641px){.splist.one .spc{flex-direction:row;min-height:170px}.splist.one .spm{aspect-ratio:auto;'
+    'flex:0 0 38%}.splist.one .spt{justify-content:center;padding:18px 22px}.splist.one .spt b{font-size:21px}}'
+    '@media (prefers-reduced-motion:reduce){.spm::after{display:none}.spc,.spm img,.spgo span{transition:none}'
+    '.spc:hover{transform:none}.spc:hover .spm img{transform:none}}'
+    '.adc{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:8px 0 14px;padding:10px 14px;'
+    'border:1.5px dashed var(--border2);border-radius:14px;font-size:13.5px;color:var(--muted)}'
+    '.adc .adi{display:inline-flex;align-items:center;gap:8px;color:var(--text);font-weight:600}'
+    '.adc .adi svg{color:var(--deal)}.adc .ways{display:flex;flex-wrap:wrap;gap:8px;margin-inline-start:auto}'
+    '.adc .ways a{display:inline-flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--border2);'
+    'border-radius:999px;padding:5px 12px;color:var(--ink);text-decoration:none;font-size:13.5px;white-space:nowrap}'
+    '.adc .ways a:hover{border-color:var(--accent)}.adc.slim{border:0;padding:2px 2px;margin:4px 0 14px;font-size:13px}'
+    '.adc.slim .ways a{padding:3px 10px;font-size:13px}</style>' + SP_JS)
 
 
 def _sponsored_cards(items: list[dict]) -> str:
@@ -4298,30 +4350,38 @@ def _sponsored_cards(items: list[dict]) -> str:
     out = ""
     for i in items:
         title, note, store = i.get("title") or "", i.get("note") or "", i.get("store") or ""
-        head = f'<b dir="auto">{e(title or store)}</b>'  # no title: the shop's name is the heading
+        cover = " cover" if i.get("image_from") == "upload" else ""  # a photo made for the ad fills its stage
         out += (f'<a class="spc" {_store_href(i["url"], sponsored.click_src(i))} rel="sponsored noopener" target="_blank">'
-                f'<span class="spp">{_spot_pic(i)}</span><span class="spt"><small>إعلان'
-                + (f' · {e(store)}' if title else "") + f'</small>{head}'
-                + (f'<span dir="auto">{e(note)}</span>' if note else "") + '</span></a>')
+                f'<span class="spm{cover}"><span class="sptag">إعلان</span>{_spot_pic(i)}</span><span class="spt">'
+                + (f'<span class="sps" dir="auto">{e(store)}</span>' if title else "")
+                + f'<b dir="auto">{e(title or store)}</b>'  # no title: the shop's name is the heading
+                + (f'<span class="spn" dir="auto">{e(note)}</span>' if note else "")
+                + f'<span class="spgo"><span>زور {e(store)} {_SP_ARROW}</span></span></span></a>')
     return out
 
 
 # where the ads are (site and app): how a store or brand reaches the owner to put an ad here (mahdy 2026-12-22)
 ADS_EMAIL = "mmdmahdii99@gmail.com"
 ADS_PHONE = "+201099936985"
-ADS_CONTACT = (  # after the ads at the top of the page, or in their place when none is running
-    '<p class="adc"><style>.adc{margin:2px 0 12px;font-size:13px;color:var(--muted);display:flex;flex-wrap:wrap;gap:4px 10px;'
-    'align-items:center}.adc a{color:var(--ink);text-decoration:none;white-space:nowrap}</style>'
-    '<span>📣 عندك متجر أو براند؟ إعلانك ممكن يبقى هنا، كلّمنا:</span>'
-    f'<a href="mailto:{ADS_EMAIL}" dir="ltr">✉️ {ADS_EMAIL}</a>'
-    f'<a href="https://wa.me/{ADS_PHONE.lstrip("+")}" target="_blank" rel="noopener" dir="ltr">💬 {ADS_PHONE}</a></p>')
+
+
+def _ads_contact(slim: bool) -> str:
+    """In the ads' place when none is running (a "your ad here" slot), or one slim line under them."""
+    words = "عايز إعلانك هنا؟ كلّمنا" if slim else "مكان إعلانك هنا: عندك متجر أو براند؟ كلّمنا ونتفق"
+    return (f'<div class="adc{" slim" if slim else ""}"><span class="adi">{_SP_MEGA}{words}</span><span class="ways">'
+            f'<a href="mailto:{ADS_EMAIL}" dir="ltr">{_SP_MAIL}{ADS_EMAIL}</a>'
+            f'<a href="https://wa.me/{ADS_PHONE.lstrip("+")}" target="_blank" rel="noopener" dir="ltr">{_SP_CHAT}'
+            f'{ADS_PHONE}</a></span></div>')
+
+
+ADS_CONTACT = SPONSORED_STYLE + _ads_contact(slim=False)  # in the ads' place when none is running
 
 
 def _with_sponsored(html: str, items: list[dict]) -> str:
     """A page with its paid spots (app/sponsored.py), each part in its own box: under the lead (spot "top", marker
     <!--sp-->) or under the page's list (spot "bottom", marker <!--spb-->, else the top). Each says "إعلان", links
     rel="sponsored", and shows no price (only prices we checked are shown as prices). Under the top ads (or in their
-    place when none is running) a line tells stores how to reach us for an ad (ADS_CONTACT)."""
+    place when none is running) stores see how to reach us for an ad."""
     if not items:
         return html.replace("<!--sp-->", ADS_CONTACT, 1)
     _remember_links(items)  # the owner added these links: /go opens them at once (and counts the click)
@@ -4332,11 +4392,13 @@ def _with_sponsored(html: str, items: list[dict]) -> str:
     style = SPONSORED_STYLE
     for marker, part, cls in (("<!--sp-->", tops, "spbox"), ("<!--spb-->", bottoms, "spbox b")):
         if part and marker in html:
-            box = (f'{style}<section class="{cls}" aria-label="إعلانات"><div class="splist">'
+            size = "one" if len(part) == 1 else "many"
+            box = (f'{style}<section class="{cls}" aria-label="إعلانات"><div class="splist {size}">'
                    f'{_sponsored_cards(part)}</div></section>')
-            html = html.replace(marker, box + (ADS_CONTACT if marker == "<!--sp-->" else ""), 1)
+            html = html.replace(marker, box + (_ads_contact(slim=True) if marker == "<!--sp-->" else ""), 1)
             style = ""
-    html = html.replace("<!--sp-->", ADS_CONTACT, 1)  # (only ads at the bottom: the line still at the top)
+    if "<!--sp-->" in html:  # only ads at the bottom: the "your ad here" slot still at the top
+        html = html.replace("<!--sp-->", (style + _ads_contact(slim=False)), 1)
     return html
 
 
@@ -4359,7 +4421,7 @@ async def sponsored_api(place: str = Query("deals", pattern=SPONSORED_PLACES)):
     """The paid spots running now on a page (the app shows them the same way: marked "إعلان", no price)."""
     items = await _spots(place)
     _remember_links(items)
-    return {"items": [{k: i.get(k) or "" for k in ("id", "title", "url", "store", "note", "image")}
+    return {"items": [{k: i.get(k) or "" for k in ("id", "title", "url", "store", "note", "image", "image_from")}
                       | {"spot": i.get("spot") or "top", "src": sponsored.click_src(i)} for i in items]}
 
 
