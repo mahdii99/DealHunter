@@ -1,7 +1,7 @@
 # The phone app (mobile/, Flutter): checked and built on GitHub for free, so no Android Studio or Mac is needed.
 # - Android: an APK to install on a phone and try. On main it is also put on the "app-latest" release, a direct link:
 #   https://github.com/<owner>/<repo>/releases/download/app-latest/Catchna.apk
-# - iPhone: built without signing, only to prove it compiles (signing and the App Store need an Apple account).
+# - iPhone: its own workflow, ios.yml (GitHub's Mac machines are often all busy: that must not mark this one failed).
 # Google Play upload key, when there is one: repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
 # ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Without them the APK is signed with a debug key (fine for trying it).
 name: phone app
@@ -99,18 +99,3 @@ jobs:
           gh release delete app-latest --yes --cleanup-tag 2>/dev/null || true
           gh release create app-latest out/Catchna.apk out/ScoutMM.apk --target "$GITHUB_SHA" --prerelease --title "Catchna app (latest test build)" \
             --notes "Install on an Android phone to try the app. Built from ${GITHUB_SHA::7}."
-
-  ios:
-    runs-on: macos-latest
-    defaults:
-      run:
-        working-directory: mobile
-    steps:
-      - uses: actions/checkout@v5
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          channel: stable
-          cache: true
-      - run: flutter pub get
-      - run: flutter build ios --release --no-codesign --dart-define=API_BASE=$API_BASE
