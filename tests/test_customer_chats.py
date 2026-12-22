@@ -152,3 +152,25 @@ def test_store_search_sends_the_broad_query(monkeypatch):
     monkeypatch.setattr(agent.cards_mod, "listing_cards", lambda html, store, url: [])
     out = asyncio.run(agent._store_search(["Oppo original 50W SuperVOOC fast charger Egypt"], broad="Oppo wall charger"))
     assert any("Oppo+wall+charger" in u for u in asked), (asked, out)
+
+
+def test_a_named_models_alternative_is_in_its_class(monkeypatch):
+    """Live 2026-12-22: "ريد ماجيك 11 برو" (a gaming flagship) got ten 9-15k budget phones as its alternatives."""
+    from app import llm
+    from app.models import Product
+
+    async def fake_ask(prompt, **kw):
+        fake_ask.prompt = prompt
+        return {"matches": [], "typical_price": 45000, "alternatives": [
+            {"id": 0, "note": "x", "same_kind": True}, {"id": 1, "note": "x", "same_kind": True}]}
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    items = [Product("Kimo Store", "Xiaomi Redmi A7 Pro Dual SIM 128GB", 8899, "https://kimostore.net/a7"),
+             Product("Kimo Store", "ROG Phone 9 Pro 512GB", 39999, "https://kimostore.net/rog9")]
+    for p in items:
+        p.trusted, p.trust_score = True, 100
+    plan = {"requirements": [], "product": {"kind": "smartphone", "model": "RedMagic 11 Pro"}}
+    _, picks, *_ = asyncio.run(agent._judge(items, plan, "ريد ماجيك 11 برو", None, None, [], []))
+    assert [p.title for p in picks] == ["ROG Phone 9 Pro 512GB"] and picks[0].alternative
+    assert "close\n             // rival in its class and price range" in fake_ask.prompt
+    # a brand + kind (no model number) keeps a cheaper compatible item (the Oppo charger case)
+    assert not agent._below_class(items[0], {"product": {"kind": "charger", "brand": "Oppo"}}, 45000)
