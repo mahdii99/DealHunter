@@ -15,12 +15,15 @@ plugins {
 
 android {
     namespace = "com.catchna.app"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications (the price-drop notifications) needs SDK 37 to build against
+    compileSdk = maxOf(37, flutter.compileSdkVersion)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // flutter_local_notifications uses newer Java time APIs on old Android versions too
+        isCoreLibraryDesugaringEnabled = true
     }
 
     defaultConfig {
@@ -64,4 +67,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

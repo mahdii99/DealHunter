@@ -7,6 +7,7 @@ import '../session.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
 import 'info.dart';
+import '../notify.dart';
 import 'search.dart';
 
 class AccountScreen extends StatefulWidget {
@@ -121,7 +122,7 @@ class _AccountScreenState extends State<AccountScreen> {
           ]),
         ),
         body: TabBarView(children: [
-          const _Notifications(),
+          const AlertsList(),
           const _Watches(),
           _Chats(openSearch: widget.openSearch),
           const SavedList(),
@@ -209,8 +210,9 @@ class _LoadedState extends State<_Loaded> {
   }
 }
 
-class _Notifications extends StatelessWidget {
-  const _Notifications();
+/// The alerts list: in the account's first tab and behind the bell on every main screen.
+class AlertsList extends StatelessWidget {
+  const AlertsList({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -218,6 +220,7 @@ class _Notifications extends StatelessWidget {
       empty: 'مفيش تنبيهات لسه. تابع سعر أي منتج وهنبلغك هنا أول ما ينزل.',
       load: () async {
         final d = await Api.instance.notifications();
+        PhoneAlerts.markShown(d['notifications'] as List? ?? const []);  // read here: never rings later
         if ((d['unseen'] as num? ?? 0) > 0) {
           Api.instance.notificationsSeen().then((_) => Session.instance.seen()).catchError((_) {});
         }

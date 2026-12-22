@@ -134,8 +134,10 @@ ThemeData appTheme(Brightness b) {
       elevation: 0,
       labelTextStyle: WidgetStateProperty.resolveWith((s) => TextStyle(
           fontFamily: _font,
-          fontSize: 12,
-          fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w500,
+          // 13.5 and semi-bold: at 12 "حسابي" was read as "حوالي" (mahdy 2026-12-22)
+          fontSize: 13.5,
+          height: 1.2,
+          fontWeight: s.contains(WidgetState.selected) ? FontWeight.w700 : FontWeight.w600,
           color: s.contains(WidgetState.selected) ? ink : muted)),
       iconTheme: WidgetStateProperty.resolveWith((s) => IconThemeData(color: s.contains(WidgetState.selected) ? ink : muted)),
     ),

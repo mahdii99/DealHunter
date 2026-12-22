@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../api.dart';
 import '../format.dart';
 import '../theme.dart';
+import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 
 /// Set by the chat's "شوف حاجات شبهها" link: the app moves to this tab and shows that photo's look-alike products.
@@ -188,7 +189,7 @@ class _BrandsScreenState extends State<BrandsScreen> {
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
         title: const Text('البراندات المصرية', style: TextStyle(fontWeight: FontWeight.w800)),
-        actions: const [ThemeButton()],
+        actions: const [ThemeButton(), AlertsBell()],
       ),
       body: _d == null && _error != null
           ? LoadState(error: _error, onRetry: _load)

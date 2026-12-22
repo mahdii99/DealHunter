@@ -9,6 +9,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'api.dart';
+import 'notify.dart';
 
 class Session extends ChangeNotifier {
   Session._();
@@ -42,9 +43,23 @@ class Session extends ChangeNotifier {
       final d = await Api.instance.me();
       user = d['user'] as Map<String, dynamic>?;
       unseen = (d['unseen'] as num?)?.toInt() ?? 0;
-      if (user != null) await loadWatches();
+      if (user != null) {
+        await loadWatches();
+        PhoneAlerts.startBackground().catchError((_) {});
+      }
     } catch (_) {}
     notifyListeners();
+  }
+
+  /// While the app is open: the unseen count on the bell, and a notification with sound for a new alert.
+  Future<void> checkAlerts() async {
+    if (!signedIn) return;
+    try {
+      final d = await Api.instance.notifications();
+      unseen = (d['unseen'] as num?)?.toInt() ?? unseen;
+      await PhoneAlerts.showNew(d['notifications'] as List? ?? const []);
+      notifyListeners();
+    } catch (_) {}
   }
 
   Future<void> loadWatches() async {
@@ -103,6 +118,8 @@ class Session extends ChangeNotifier {
     }
     await loadWatches();
     notifyListeners();
+    // price-drop notifications on the phone: the system asks once, then the background check starts
+    PhoneAlerts.ask().then((_) => PhoneAlerts.startBackground()).catchError((_) {});
   }
 
   Future<String?> _browserSignIn() async {
@@ -154,6 +171,7 @@ class Session extends ChangeNotifier {
     user = null;
     unseen = 0;
     watched.clear();
+    PhoneAlerts.stopBackground().catchError((_) {});
     notifyListeners();
   }
 
@@ -167,6 +185,7 @@ class Session extends ChangeNotifier {
       } else {
         await Api.instance.follow(offer);
         await loadWatches();
+        PhoneAlerts.ask().then((_) => PhoneAlerts.startBackground()).catchError((_) {}); // so the drop rings
       }
       notifyListeners();
       return null;
