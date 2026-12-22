@@ -11,6 +11,7 @@ import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
 import '../widgets/price_chart.dart';
+import 'stores.dart';
 
 /// A product name to search in the chat tab ("دوّر عليه في كل المتاجر"): main.dart switches tabs, the chat sends it.
 final ValueNotifier<String?> openSearchWith = ValueNotifier<String?>(null);
@@ -83,6 +84,17 @@ class _PricesScreenState extends State<PricesScreen> {
           style: TextStyle(color: cs.onSurfaceVariant, height: 1.5, fontSize: 13.5)),
       const SizedBox(height: 16),
       for (final s in sections) ...[_SectionCard(s), const SizedBox(height: 10)],
+      Card(
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          leading: CircleAvatar(
+              backgroundColor: Brand.of(context).soft, child: Icon(Icons.storefront_rounded, color: Brand.of(context).ink, size: 20)),
+          title: const Text('المتاجر وأسعارها', style: TextStyle(fontWeight: FontWeight.w600)),
+          subtitle: const Text('عروض كل متجر النهارده، وكان الأرخص في كام منتج'),
+          trailing: const Icon(Icons.chevron_left_rounded),
+          onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const StoresScreen())),
+        ),
+      ),
       if (guides.isNotEmpty) ...[
         const SizedBox(height: 14),
         Text('أدلة الشراء', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),

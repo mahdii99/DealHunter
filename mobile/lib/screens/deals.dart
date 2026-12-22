@@ -172,7 +172,7 @@ class _DealsScreenState extends State<DealsScreen> {
           sliver: SliverGrid(
             gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
                 maxCrossAxisExtent: 240, mainAxisExtent: 330, crossAxisSpacing: 10, mainAxisSpacing: 10),
-            delegate: SliverChildBuilderDelegate((_, i) => _DealCard(shown[i]), childCount: shown.length),
+            delegate: SliverChildBuilderDelegate((_, i) => DealCard(shown[i]), childCount: shown.length),
           ),
         ),
     ]);
@@ -204,8 +204,8 @@ class _Pick extends StatelessWidget {
   }
 }
 
-class _DealCard extends StatelessWidget {
-  const _DealCard(this.d);
+class DealCard extends StatelessWidget {
+  const DealCard(this.d);
   final Map<String, dynamic> d;
 
   @override

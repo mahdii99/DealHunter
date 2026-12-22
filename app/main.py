@@ -42,7 +42,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, storepages, storesearch, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -284,6 +284,10 @@ async def sitemap(request: Request):
         urls += f"<url><loc>{site}/prices</loc></url><url><loc>{site}/en/prices</loc></url>"
     if guides.available(index):
         urls += f"<url><loc>{site}/guides</loc></url>"
+    stores = await _stores()
+    if stores:
+        urls += f"<url><loc>{site}/stores</loc></url>" + "".join(
+            f"<url><loc>{site}/stores/{slug}</loc></url>" for slug in stores)
     for g, items in guides.available(index):
         when = max((i.get("checked_at") or 0) for i in items) or time.time()
         urls += f"<url><loc>{site}/guides/{g['slug']}</loc><lastmod>{strftime('%Y-%m-%d', gmtime(when))}</lastmod></url>"
@@ -4042,6 +4046,143 @@ async def guide_page(request: Request, slug: str = UrlPart(..., max_length=80, p
                     media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
+# ---------- store pages (app/storepages.py): what our own checks say about each store ----------
+
+async def _stores() -> dict:
+    """{slug: store} from the listed product pages and today's deals (made again with the price index)."""
+    listed = await _db(pages.listed, default=[]) or []
+    got = await _deals_now() or {"deals": []}
+    key = (tuple((p["slug"], p.get("checked_at")) for p in listed), got.get("checked_at"), len(got.get("deals") or []))
+    if _STORES.get("key") != key:
+        _STORES.update(key=key, stores=await asyncio.to_thread(
+            storepages.build, listed, got.get("deals") or [], pages.fresh_offers), html={})
+    return _STORES["stores"]
+
+
+_STORES: dict = {}
+
+
+@app.get("/stores")
+async def stores_home(request: Request):
+    """Every store we follow, with what our checks say about it."""
+    return await _stores_response(request, None)
+
+
+@app.get("/stores/{slug}")
+async def store_page(request: Request, slug: str = UrlPart(..., max_length=60, pattern="^[a-z0-9-]+$")):
+    """"عروض بي تك النهارده": one store's checked deals and the products where it's the cheapest."""
+    return await _stores_response(request, slug)
+
+
+async def _stores_response(request: Request, slug: str | None) -> Response:
+    stores = await _stores()
+    if slug is not None and slug not in stores:
+        raise HTTPException(404, "مفيش صفحة للمتجر ده دلوقتي")
+    site = _site(request)
+    cache = _STORES.setdefault("html", {})
+    if (slug, site) not in cache:
+        cache[(slug, site)] = await asyncio.to_thread(_stores_html, stores, slug, site)
+    return Response(cache[(slug, site)], media_type="text/html; charset=utf-8",
+                    headers={"Cache-Control": "public, max-age=600"})
+
+
+def _store_api(s: dict, full: bool = False) -> dict:
+    out = {k: s[k] for k in ("slug", "domain", "name", "products", "compared", "cheapest", "drops", "claims", "backed",
+                             "checked_at")} | {"facts": storepages.facts(s), "deals_count": len(s["deals"])}
+    if full:
+        now = time.time()
+        out["cheapest_items"] = s["cheapest_items"]
+        out["deals"] = [_deal_for_app(d, now) for d in s["deals"]]
+    return out
+
+
+@app.get("/api/stores")
+async def stores_api():
+    """Every store page (the app's stores list)."""
+    return {"stores": [_store_api(s) for s in (await _stores()).values()]}
+
+
+@app.get("/api/stores/{slug}")
+async def store_api(slug: str = UrlPart(..., max_length=60, pattern="^[a-z0-9-]+$")):
+    stores = await _stores()
+    if slug not in stores:
+        raise HTTPException(404, "مفيش صفحة للمتجر ده دلوقتي")
+    return _store_api(stores[slug], full=True)
+
+
+def _stores_html(stores: dict, slug: str | None, site: str) -> str:
+    from html import escape as e
+    from time import gmtime, strftime
+    if slug is None:
+        rows = "".join(
+            f'<li><a href="/stores/{e(s["slug"])}"><span>{e(s["name"])}<small>{e("، ".join(storepages.facts(s)))}</small>'
+            f'</span><b>{count_ar(len(s["deals"]), "عرض") if s["deals"] else count_ar(s["products"], "منتج")}</b></a></li>'
+            for s in stores.values())
+        body = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <span>المتاجر</span></nav>'
+                + (f'<ul class="plist">{rows}</ul>' if rows else
+                   '<p class="empty">لسه بنجمع الأسعار. <a href="/deals">شوف عروض النهارده</a>.</p>')
+                + '<p class="when">الأرقام دي من فحصنا إحنا لصفحات المتاجر نفسها في آخر ساعات، مش تقييمات ولا رأي. '
+                  '"تاريخنا بيأكد السعر القديم" يعني شفنا الصفحة دي بتطلب السعر القديم ده فعلًا في آخر 30 يوم.</p>')
+        ld = {"@context": "https://schema.org", "@type": "ItemList", "name": "المتاجر وأسعارها",
+              "itemListElement": [{"@type": "ListItem", "position": n + 1, "url": f"{site}/stores/{s['slug']}",
+                                   "name": s["name"]} for n, s in enumerate(stores.values())]}
+        head = INDEX_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+        return (_shell("stores", site, head)
+                .replace("{TITLE}", "المتاجر في مصر: مين أرخص وعروضه حقيقية؟ | Catchna")
+                .replace("{DESC}", "أمازون وجوميا وبي تك وراية وغيرهم: عروض كل متجر النهارده، وفين كان الأرخص، "
+                                   "من فحصنا لصفحات المتاجر نفسها.")
+                .replace("{H1}", "المتاجر وأسعارها")
+                .replace("{LEAD}", "كل متجر بنتابعه: عروضه النهارده، وكان الأرخص في كام منتج، من غير تقييمات ولا رأي.")
+                .replace("{BODY}", body))
+    s = stores[slug]
+    day = strftime("%Y-%m-%d", gmtime(s["checked_at"] or time.time()))
+    tiles = "".join(f'<div class="tile"><small>{e(k)}</small><b>{v}</b></div>' for k, v, show in (
+        ("منتجات بنتابعها", s["products"], s["products"]),
+        ("كان الأرخص فيها", f'{s["cheapest"]} من {s["compared"]}', s["compared"]),
+        ("تخفيضات شفناها", s["drops"], s["deals"]), ("خصومات المتجر", f'{s["claims"]} (اتأكد {s["backed"]})', s["claims"]))
+        if show)
+    cards = ""
+    for d in s["deals"]:
+        held = deals.sure(d)
+        mine = bool(held) or deals.proven(d)
+        was = held["was"] if held else d.get("was")
+        pct = held["pct"] if held else d.get("pct")
+        cards += (f'<a class="deal" {_store_href(d["url"], "store-page")} rel="nofollow sponsored noopener" target="_blank">'
+                  f'<span class="pic">{_pic(d.get("image"), d.get("title") or "")}'
+                  + (f'<span class="pct">-{pct}%</span>' if mine and pct else "") + '</span>'
+                  f'<span class="t" dir="auto">{e(d.get("title") or "")}</span><span class="p">{_money(d["price"])}</span>'
+                  + (f'<s>{_money(was)}</s>' if mine and was else
+                     f'<span class="claim">المتجر بيقول بدل <s>{_money(was)}</s></span>' if was else "")
+                  + '</a>')
+    cheap = "".join(
+        f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money(i["price"])}</td>'
+        f'<td class="n">{_money(i["next"])}</td></tr>' for i in s["cheapest_items"])
+    others = "".join(f'<li><a href="/stores/{e(o["slug"])}"><span>{e(o["name"])}</span></a></li>'
+                     for o in stores.values() if o["slug"] != slug)
+    body = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <a href="/stores">المتاجر</a> › '
+            f'<span>{e(s["name"])}</span></nav><div class="tiles">{tiles}</div>'
+            + (f'<h2>عروض {e(s["name"])} النهارده</h2><div class="grid">{cards}</div>' if cards else "")
+            + (f'<h2>منتجات {e(s["name"])} فيها أرخص من باقي المتاجر</h2><table class="itable"><thead><tr><th>المنتج</th>'
+               f'<th>سعره هنا</th><th>أرخص مكان تاني</th></tr></thead><tbody>{cheap}</tbody></table>' if cheap else "")
+            + '<p class="when">كل سعر هنا ظهر في صفحة المتجر في آخر ساعات، والأسعار بتتغير، فبص على السعر في صفحة '
+              'المتجر قبل ما تطلب. الخصم الكبير بالأحمر بس لما شفنا السعر القديم بنفسنا؛ غير كده بنكتب إنه رقم المتجر.</p>'
+            + f'<a class="cta" href="/deals">كل عروض النهارده من كل المتاجر ←</a>'
+            + (f'<h2>متاجر تانية</h2><ul class="plist">{others}</ul>' if others else ""))
+    ld = [{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [
+        {"@type": "ListItem", "position": 1, "name": "Catchna", "item": site},
+        {"@type": "ListItem", "position": 2, "name": "المتاجر", "item": f"{site}/stores"},
+        {"@type": "ListItem", "position": 3, "name": s["name"], "item": f"{site}/stores/{slug}"}]}]
+    head = (INDEX_STYLE + "<style>a.deal{text-decoration:none}</style>" + '<script type="application/ld+json">'
+            + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>")
+    lead = "، ".join(storepages.facts(s))
+    return (_shell(f"stores/{slug}", site, head)
+            .replace("{TITLE}", e(f"عروض {s['name']} النهارده وأرخص أسعاره ({s['domain']}) | Catchna"))
+            .replace("{DESC}", e(f"عروض {s['name']} اللي اتأكدنا منها في صفحته: {lead}."))
+            .replace("{H1}", e(f"عروض {s['name']} وأسعاره"))
+            .replace("{LEAD}", e(f"{lead}. اتحدّث {day}."))
+            .replace("{BODY}", body))
+
+
 # ---------- the same price pages for the phone app (mahdy 2026-12-21: every service of the site in the app) ----------
 # /p, /prices and /guides as JSON: the app draws them natively from the same price index and product pages.
 
@@ -4903,7 +5044,8 @@ def _shell(page: str, site: str, head: str = "") -> str:
     # the price index is a tab too: every page of the site links it, so search engines find and index it
     tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{theme.tab_icon(k)}{t}</a>'
                    for k, t in (("deals", "العروض"), ("brands", "براندات مصرية"), ("p", "الأسعار"),
-                                ("prices", "مؤشر الأسعار"), ("guides", "أدلة الشراء"), ("coupons", "أكواد الخصم")))
+                                ("prices", "مؤشر الأسعار"), ("guides", "أدلة الشراء"), ("stores", "المتاجر"),
+                                ("coupons", "أكواد الخصم")))
     en = english.twin(page)
     if en:  # the page's English twin: Google shows each to searches in its language (hreflang), visitors switch here
         head = english.alternates(site, page, en) + head

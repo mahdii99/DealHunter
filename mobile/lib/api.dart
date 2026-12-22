@@ -406,6 +406,8 @@ class Api {
   Future<Map<String, dynamic>> priceGroup(String path) => get('/api/prices/$path');
   Future<Map<String, dynamic>> product(String slug) => get('/api/products/$slug');
   Future<Map<String, dynamic>> guide(String slug) => get('/api/guides/$slug');
+  Future<Map<String, dynamic>> stores() => get('/api/stores');
+  Future<Map<String, dynamic>> store(String slug) => get('/api/stores/$slug');
 
   /// One store page's saved prices (the site's "تاريخ السعر" under a result): points, svg, verdict.
   Future<Map<String, dynamic>> history(String url, {num? price, num? old}) {
