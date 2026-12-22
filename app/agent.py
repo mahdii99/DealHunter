@@ -1123,7 +1123,9 @@ woman: no gendered address or forms about them ("كنتِ", "تبحثين", "ي�
              // options from legit stores that are STILL the kind of product asked for (e.g. used/refurbished from a
              // real shop, another size or brand of the same thing, another wattage / capacity, or a compatible
              // item from another maker when they asked for the original brand's: its note says plainly what differs,
-             // e.g. "متوافق مع أوبو، مش أصلي من أوبو" or "45 وات مش 50"). Another kind of product is never an alternative
+             // e.g. "متوافق مع أوبو، مش أصلي من أوبو" or "45 وات مش 50"). For a named model, an alternative is a close
+             // rival in its class and price range (a gaming flagship's is another gaming / flagship phone, never a
+             // budget phone at a fraction of its price): none such, return []. Another kind of product is never an alternative
              // (a keychain or rust paint is not a car cover, a ring box is not a necklace): when no candidate is
              // the kind asked for, return [] and say so in the summary
   "typical_price": <what ONE genuine, new unit of the requested product usually costs in Egypt today in EGP, from
@@ -4263,6 +4265,20 @@ def _mark_other_size(p: Product, got: str, eng: str) -> Product:
     return p
 
 
+ALT_CLASS_FLOOR = 0.5  # a named model's alternative under half its typical price is another class of product
+
+
+def _below_class(p: Product, plan: dict, typical: float | None) -> bool:
+    """An alternative to a NAMED model that costs under half what that model typically costs: another class of
+    product, not a choice for this shopper (live 2026-12-22: ten 9-15k budget phones offered for "ريد ماجيك 11 برو",
+    a gaming flagship). Only with a model named and the judge's typical price; a need or a brand+kind keeps all."""
+    product = plan.get("product") or {}
+    model = str(product.get("model") or "").strip()
+    if not typical or not re.search(r"\d", model):  # (a model is named by its number: "11 Pro", "A15")
+        return False
+    return _paid(p) < typical * ALT_CLASS_FLOOR
+
+
 def _mark_other_model(p: Product) -> Product:
     if not p.other_model:
         p.alternative = p.other_model = True
@@ -4585,6 +4601,10 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
                 i = _index(m.get("id") if isinstance(m, dict) else m)
                 if i is not None and 0 <= i < len(fresh):
                     p = fresh[i]
+                    if alternatives and _below_class(p, plan, typical):
+                        log.info("agent: %s at %s is far below a %s model: no alternative", p.title[:60], p.store,
+                                 typical)
+                        continue
                     if not alternatives and _misses_named_brand(p, plan, lines):
                         log.info("agent: %s at %s names none of the brands asked for: not a match", p.title[:60], p.store)
                         continue
