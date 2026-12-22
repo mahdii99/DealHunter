@@ -147,3 +147,12 @@ def _no_kept_deals():
     from app import deals, main
     deals.KEPT.clear()
     main._DEALS_READ.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_db_memory_between_tests():
+    """Rows the database module keeps in memory (price list, product pages) never cross tests."""
+    from app import db
+    db._forget_memory()
+    yield
+    db._forget_memory()
