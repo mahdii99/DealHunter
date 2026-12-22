@@ -75,6 +75,12 @@
   .note { background:var(--card2); border-radius:12px; padding:12px 14px; font-size:13.5px; }
   .cform { display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; align-items:center; margin:10px 0 4px; }
   .cform input { height:40px; border-radius:10px; border:1px solid var(--border2); background:var(--card); color:var(--text); padding:0 10px; font:inherit; font-size:14px; min-width:0; }
+  .spfs { border:1px dashed var(--border2); border-radius:12px; padding:8px 10px; display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0; }
+  .spfs label { display:inline-flex; gap:4px; align-items:center; white-space:nowrap; }
+  .spfs legend { font-size:13px; color:var(--muted); padding:0 4px; } .spfs input[name=image] { flex:1 1 180px; }
+  .cform select { height:36px; border-radius:10px; border:1px solid var(--border2); background:var(--card); color:var(--text); font:inherit; }
+  .sppv { display:flex; gap:10px; align-items:center; border:1px dashed var(--border2); border-radius:14px; padding:8px; max-width:360px; margin-top:4px; }
+  .sppv div { display:flex; flex-direction:column; min-width:0; }
   .cform .w2 { grid-column:span 2; } @media (max-width:520px) { .cform .w2 { grid-column:auto; } }
   [hidden] { display:none !important; }
 
@@ -307,19 +313,29 @@
       </div>
     </details>
       <details class="sec" id="sponsoredCard" data-lazy="sponsored">
-      <summary><span class="t">أماكن الإعلان المدفوعة (فوق <a href="/deals" target="_blank">/deals</a> وصفحات <a href="/stores" target="_blank">المتاجر</a>)</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <summary><span class="t">إعلانات المتاجر المدفوعة (في العروض والمتاجر والأسعار وباقي الصفحات)</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
       <div class="body">
-        <p class="muted">ضيف هنا بس متجر أو براند دفع فعلًا. كل مكان بيطلع عليه كلمة "إعلان" في صندوق لوحده، ومش بيغير ترتيب ولا أسعار حاجة تانية، وبيقف لوحده في آخر يوم. متكتبش سعر في الوصف (الأسعار عندنا بس اللي اتأكدنا منها). أقصى 3 في نفس الوقت. طلبات المتاجر بتوصل في "الشكاوى والمقترحات" باسم "متجر عايز ينضم" من صفحة <a href="/for-stores" target="_blank">/for-stores</a>.</p>
-        <form id="spForm" class="cform">
+        <p class="muted">ضيف هنا بس متجر أو براند دفع فعلًا. كل إعلان بيطلع عليه كلمة "إعلان" في صندوق لوحده، ومش بيغير ترتيب ولا أسعار حاجة تانية، وبيبدأ في أول يوم وبيقف لوحده في آخر يوم. متكتبش سعر (الأسعار عندنا بس اللي اتأكدنا منها). أقصى 3 في كل مكان. طلبات المتاجر بتوصل في "الشكاوى والمقترحات" باسم "متجر عايز ينضم" من صفحة <a href="/for-stores" target="_blank">/for-stores</a>.</p>
+        <form id="spForm" class="cform spform">
           <input name="store" placeholder="اسم المتجر أو البراند" required maxlength="60">
-          <input name="title" placeholder="العنوان (تشكيلة الشتا الجديدة)" required maxlength="120" class="w2">
-          <input name="note" placeholder="سطر صغير من غير أسعار (شحن مجاني لكل مصر)" maxlength="160" class="w2">
           <input name="url" placeholder="اللينك https://..." required maxlength="1000" dir="ltr" class="w2">
-          <input name="image" placeholder="صورة (اختياري) https://..." maxlength="1000" dir="ltr" class="w2">
-          <label class="muted"><input type="checkbox" name="deals" checked> العروض</label>
-          <label class="muted"><input type="checkbox" name="stores" checked> المتاجر</label>
+          <input name="title" placeholder="العنوان (اختياري): تشكيلة الشتا الجديدة" maxlength="120" class="w2">
+          <input name="note" placeholder="سطر صغير (اختياري، من غير أسعار): شحن مجاني لكل مصر" maxlength="160" class="w2">
+          <fieldset class="spfs w2"><legend>الصورة</legend>
+            <label class="btn" for="spFile">📷 اختار صورة من الموبايل أو الكمبيوتر</label>
+            <input type="file" id="spFile" accept="image/*" hidden>
+            <input name="image" placeholder="أو لينك صورة https://..." maxlength="1000" dir="ltr">
+            <button class="btn" type="button" id="spNoPic">شيل الصورة</button>
+            <small class="muted" id="spPicNote">لو مختارتش صورة، هنجيب صورة البراند نفسه من موقعه.</small>
+          </fieldset>
+          <fieldset class="spfs w2"><legend>يظهر فين</legend><span id="spPlaces"></span>
+            <label class="muted">في الصفحة <select name="spot"><option value="top">فوق تحت العنوان</option><option value="bottom">تحت في آخر الصفحة</option></select></label>
+          </fieldset>
+          <label class="muted">أول يوم (اختياري) <input name="start" type="date"></label>
           <label class="muted">آخر يوم <input name="until" type="date" required></label>
-          <button class="btn primary" type="submit">ضيف الإعلان</button>
+          <div class="w2 sppre"><small class="muted">شكله في الموقع:</small><div id="spPreview"></div></div>
+          <button class="btn primary" type="submit" id="spSave">ضيف الإعلان</button>
+          <button class="btn" type="button" id="spCancel" hidden>إلغاء التعديل</button>
         </form>
         <p class="err" id="spErr"></p>
         <div class="scroll" id="spList"></div>
@@ -920,37 +936,122 @@ $('#couponList').addEventListener('click', async e => {
   await fetch('/api/admin/coupons/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
   loadCoupons();
 });
-let spLoaded = false;
+let spLoaded = false, spItems = [], spEditing = null, spUpload = '', spPlaceNames = {};
+const SP_PLACES = {deals: 'العروض', stores: 'المتاجر', prices: 'الأسعار ومؤشر الأسعار', product: 'صفحات المنتجات', coupons: 'أكواد الخصم', brands: 'البراندات', guides: 'أدلة الشراء'};
+const spDay = at => { if (!at) return ''; const d = new Date((at + 2 * 3600) * 1000); return d.toISOString().slice(0, 10); };  // Cairo day
+function spPlacesBoxes(chosen) {
+  $('#spPlaces').innerHTML = Object.entries(SP_PLACES).map(([k, t]) =>
+    `<label class="muted"><input type="checkbox" name="pl_${k}" ${chosen.includes(k) ? 'checked' : ''}> ${t}</label>`).join(' ');
+}
+function spState(c, now) {
+  if (c.until < now) return '<span class="pill warn">خلص</span>';
+  if (c.paused) return '<span class="pill warn">متوقف</span>';
+  if (c.start && c.start > now) return `<span class="pill">يبدأ ${esc(day(c.start))}</span>`;
+  return '<span class="pill search">شغال</span>';
+}
+const spPic = src => src ? `<img src="${esc(src)}" alt="" style="width:44px;height:44px;object-fit:contain;background:#fff;border-radius:8px">` : '<span style="font-size:26px">🏪</span>';
+function spPreview() {
+  const f = new FormData($('#spForm'));
+  const store = f.get('store') || 'اسم المتجر', title = f.get('title'), note = f.get('note');
+  const pic = spUpload || f.get('image') || '';
+  $('#spPreview').innerHTML = `<div class="sppv">${spPic(pic)}<div><small class="muted">إعلان${title ? ' · ' + esc(store) : ''}</small><b dir="auto">${esc(title || store)}</b>${note ? `<span class="muted" dir="auto">${esc(note)}</span>` : ''}</div></div>` +
+    (!pic ? '<small class="muted">(هتتحط صورة البراند من موقعه أول ما تحفظ)</small>' : '');
+}
 async function loadSponsored() {
   spLoaded = true;
   const r = await fetch('/api/admin/sponsored').catch(() => null);
   if (!r || !r.ok) return;
   const {items, now} = await r.json();
+  spItems = items;
   $('#spList').innerHTML = table(items, [
-    ['المتجر', c => `<td>${esc(c.store)}</td>`],
-    ['الإعلان', c => `<td class="t" dir="auto"><a href="${safeUrl(c.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(c.title)}</a><div class="muted">${esc(c.note)}</div></td>`],
-    ['فين', c => `<td>${(c.places || []).map(p => p === 'deals' ? 'العروض' : 'المتاجر').join('، ')}</td>`],
-    ['لحد', c => `<td class="n">${c.until < now ? '<span class="pill warn">خلص</span>' : when(c.until)}</td>`],
-    ['', c => `<td><button class="btn" type="button" data-del="${esc(c.id)}">امسح</button></td>`]], 'مفيش إعلانات لسه.');
+    ['', c => `<td>${spPic(c.image)}</td>`],
+    ['الإعلان', c => `<td class="t" dir="auto"><b>${esc(c.store)}</b> <a href="${safeUrl(c.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(c.title || 'اللينك')}</a><div class="muted">${esc(c.note)}</div></td>`],
+    ['فين', c => `<td>${(c.places || []).map(p => SP_PLACES[p] || p).join('، ')}<div class="muted">${c.spot === 'bottom' ? 'تحت' : 'فوق'}</div></td>`],
+    ['اتشاف / ضغطات', c => `<td class="n">${num(c.views)} / ${num(c.clicks)}${c.views ? `<div class="muted">${num(c.clicks / c.views * 100)}٪</div>` : ''}</td>`],
+    ['الحالة', c => `<td class="n">${spState(c, now)}<div class="muted">${c.start ? 'من ' + esc(day(c.start)) + ' ' : ''}لحد ${esc(day(c.until - 1))}</div></td>`],
+    ['', c => `<td style="white-space:nowrap"><button class="btn" type="button" data-edit="${esc(c.id)}">عدّل</button>
+      <button class="btn" type="button" data-pause="${esc(c.id)}" data-to="${c.paused ? '0' : '1'}">${c.paused ? 'شغّل' : 'وقّف'}</button>
+      <button class="btn" type="button" data-del="${esc(c.id)}">امسح</button></td>`]], 'مفيش إعلانات لسه.');
 }
+function spReset() {
+  spEditing = null; spUpload = '';
+  $('#spForm').reset(); spPlacesBoxes(['deals', 'stores']);
+  $('#spSave').textContent = 'ضيف الإعلان'; $('#spCancel').hidden = true;
+  $('#spPicNote').textContent = 'لو مختارتش صورة، هنجيب صورة البراند نفسه من موقعه.';
+  spPreview();
+}
+function spEdit(c) {
+  spEditing = c.id; spUpload = '';
+  const f = $('#spForm');
+  for (const k of ['store', 'url', 'title', 'note', 'image']) f.elements[k].value = c[k] || '';
+  f.elements.spot.value = c.spot || 'top';
+  f.elements.start.value = c.start ? spDay(c.start) : '';
+  f.elements.until.value = spDay(c.until - 1);
+  spPlacesBoxes(c.places || []);
+  $('#spPicNote').textContent = c.image_from === 'upload' ? 'الصورة دي انت رفعتها.' : c.image_from === 'auto' ? 'الصورة دي جبناها من موقع البراند. تقدر تغيّرها.' : '';
+  $('#spSave').textContent = 'احفظ التعديل'; $('#spCancel').hidden = false;
+  spPreview();
+  f.scrollIntoView({behavior: 'smooth', block: 'start'});
+}
+function spShrink(file) {  // a photo from the phone/computer, made small (max 800 px) before it's sent
+  return new Promise((ok, bad) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, 800 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+      const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); ok(c.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); bad(); };
+    img.src = url;
+  });
+}
+$('#spFile').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try { spUpload = await spShrink(file); $('#spForm').elements.image.value = ''; $('#spPicNote').textContent = 'هتترفع الصورة دي: ' + file.name; $('#spErr').textContent = ''; }
+  catch { $('#spErr').textContent = 'الصورة دي مش بتفتح، جرّب صورة تانية (JPG أو PNG).'; }
+  e.target.value = '';
+  spPreview();
+});
+$('#spNoPic').addEventListener('click', () => {
+  spUpload = ''; $('#spForm').elements.image.value = '';
+  $('#spPicNote').textContent = 'من غير صورة: هنجيب صورة البراند نفسه من موقعه.';
+  spPreview();
+});
+$('#spForm').addEventListener('input', spPreview);
+$('#spCancel').addEventListener('click', spReset);
 $('#spForm').addEventListener('submit', async e => {
   e.preventDefault();
   $('#spErr').textContent = '';
   const f = new FormData(e.target);
-  const body = {store: f.get('store'), title: f.get('title'), note: f.get('note') || '', url: f.get('url'), image: f.get('image') || '',
-                until: f.get('until'), places: ['deals', 'stores'].filter(k => f.get(k))};
-  const r = await fetch('/api/admin/sponsored', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => null);
-  if (r && r.ok) { e.target.reset(); return loadSponsored(); }
+  const body = {store: f.get('store'), title: f.get('title') || '', note: f.get('note') || '', url: f.get('url'), image: f.get('image') || '',
+                upload: spUpload, spot: f.get('spot') || 'top', start: f.get('start') || '', until: f.get('until'),
+                places: Object.keys(SP_PLACES).filter(k => f.get('pl_' + k))};
+  if (!body.places.length) { $('#spErr').textContent = 'اختار مكان واحد على الأقل.'; return; }
+  $('#spSave').disabled = true;
+  const r = await fetch('/api/admin/sponsored' + (spEditing ? '/' + spEditing : ''), {method: spEditing ? 'PUT' : 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => null);
+  $('#spSave').disabled = false;
+  if (r && r.ok) { spReset(); return loadSponsored(); }
   const why = r ? (await r.json().catch(() => ({}))).detail : 'مفيش اتصال';
-  $('#spErr').textContent = 'متضافش: ' + (typeof why === 'string' ? why : 'اتأكد من الخانات (اللينكات لازم تبدأ بـ https://)');
+  $('#spErr').textContent = (spEditing ? 'متحفظش: ' : 'متضافش: ') + (typeof why === 'string' ? why : 'اتأكد من الخانات (اللينكات لازم تبدأ بـ https://)');
 });
 $('#spList').addEventListener('click', async e => {
-  const b = e.target.closest('[data-del]');
+  const b = e.target.closest('[data-del],[data-edit],[data-pause]');
   if (!b) return;
+  if (b.dataset.edit) return spEdit(spItems.find(c => c.id === b.dataset.edit));
   b.disabled = true;
-  await fetch('/api/admin/sponsored/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
+  if (b.dataset.pause) await fetch('/api/admin/sponsored/' + b.dataset.pause + '/pause', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                   body: JSON.stringify({paused: b.dataset.to === '1'})}).catch(() => {});
+  else {
+    await fetch('/api/admin/sponsored/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
+    if (spEditing === b.dataset.del) spReset();
+  }
   loadSponsored();
 });
+spReset();
 let ideasLoaded = false;
 const IDEA_STATE = {added: 'من عندك', made: 'اتعمل لوحده', edited: 'متعدّل', hidden: 'متشال'};
 function drawIdeas(d) {

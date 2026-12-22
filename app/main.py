@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -3320,7 +3321,8 @@ async def coupons_api():
 async def coupons_page(request: Request):
     """Store promo codes, only from a network or the store itself (app/coupons.py)."""
     got = await _db(coupons.current, default=[])
-    return Response(await asyncio.to_thread(_coupons_html, got or [], _site(request)), media_type="text/html; charset=utf-8",
+    html = await asyncio.to_thread(_coupons_html, got or [], _site(request))
+    return Response(_with_sponsored(html, await _spots("coupons")), media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
@@ -3476,13 +3478,15 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season)
     hit = _BRANDS_PAGE.get(key)
     if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return Response(hit[1], media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+        return Response(_with_sponsored(hit[1], await _spots("brands")), media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "public, max-age=600"})
     rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page)
     if len(_BRANDS_PAGE) > 400:
         _BRANDS_PAGE.clear()
     _BRANDS_PAGE[key] = (time.time(), html)
+    html = _with_sponsored(html, await _spots("brands"))
     if look:  # one shopper's photo: not a page for search engines, nor for shared caches
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})
@@ -4009,7 +4013,7 @@ async def products_page(request: Request):
     key = (tuple((p["slug"], p.get("checked_at")) for p in got), site, id(index))
     if _PRODUCTS_PAGE.get("key") != key:  # the pages change every couple of hours: made once per change, off the loop
         _PRODUCTS_PAGE.update(key=key, html=await asyncio.to_thread(_products_html, got, site, index))
-    return Response(_PRODUCTS_PAGE["html"], media_type="text/html; charset=utf-8",
+    return Response(_with_sponsored(_PRODUCTS_PAGE["html"], await _spots("prices")), media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
@@ -4057,8 +4061,8 @@ async def price_index_page(request: Request, section: str = UrlPart(..., max_len
 async def guides_home(request: Request):
     """Every buying guide that has enough checked products now (app/guides.py)."""
     index = await _price_index(await _db(pages.listed, default=[]) or [])
-    return Response(await asyncio.to_thread(_guides_html, index, None, _site(request)),
-                    media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+    html = await asyncio.to_thread(_guides_html, index, None, _site(request))
+    return Response(_with_sponsored(html, await _spots("guides")), media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
 @app.get("/guides/{slug}")
@@ -4068,8 +4072,8 @@ async def guide_page(request: Request, slug: str = UrlPart(..., max_length=80, p
     if not guide:
         raise HTTPException(404, "مفيش دليل بالاسم ده")
     index = await _price_index(await _db(pages.listed, default=[]) or [])
-    return Response(await asyncio.to_thread(_guides_html, index, guide, _site(request)),
-                    media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+    html = await asyncio.to_thread(_guides_html, index, guide, _site(request))
+    return Response(_with_sponsored(html, await _spots("guides")), media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
 # ---------- store pages (app/storepages.py): what our own checks say about each store ----------
@@ -4264,77 +4268,200 @@ async def _stores_response(request: Request, slug: str | None, cat: str | None =
     return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
 
 
-def _with_sponsored(html: str, items: list[dict]) -> str:
-    """A page with its paid spots (app/sponsored.py) in their own box under the lead: each says "إعلان", links
-    rel="sponsored", and shows no price (only prices we checked are shown as prices)."""
+def _spot_pic(i: dict) -> str:
+    """A spot's picture: the one the owner gave or uploaded, or the brand's own (a logo is right here, unlike on a
+    product card); our copy when the store's server refuses, then the shop icon."""
     from html import escape as e
+    from urllib.parse import quote
+    url = str(i.get("image") or "")
+    if url.startswith("/sp-img/"):
+        return f'<img src="{e(url)}" alt="" loading="lazy" decoding="async" data-ph="🏪" onerror="picFail(this)">'
+    if not url.startswith("https://"):
+        return '<span class="ph" aria-hidden="true">🏪</span>'
+    copy = f"/img?u={quote(url, safe='')}"
+    return (f'<img src="{e(url)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
+            f'data-alt="{e(copy)}" data-ph="🏪" onerror="picFail(this)">')
+
+
+SPONSORED_STYLE = (
+    '<style>.spbox{margin:4px 0 14px}.spbox.b{margin:14px 0}.spbox>p{margin:0 0 6px;font-size:12.5px;color:var(--muted)}'
+    '.splist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}'
+    '.spc{display:flex;gap:10px;align-items:center;background:var(--card);border:1px dashed var(--border2);'
+    'border-radius:14px;padding:8px;color:inherit;text-decoration:none}.spp{flex:none;width:64px;height:64px;'
+    'background:#fff;border-radius:10px;overflow:hidden;display:grid;place-items:center}.spp img{width:100%;'
+    'height:100%;object-fit:contain}.spp .ph{font-size:28px}.spt{display:flex;flex-direction:column;min-width:0}'
+    '.spt small{color:var(--muted);font-size:12px}.spt span{font-size:13px;color:var(--muted)}</style>')
+
+
+def _sponsored_cards(items: list[dict]) -> str:
+    from html import escape as e
+    out = ""
+    for i in items:
+        title, note, store = i.get("title") or "", i.get("note") or "", i.get("store") or ""
+        head = f'<b dir="auto">{e(title or store)}</b>'  # no title: the shop's name is the heading
+        out += (f'<a class="spc" {_store_href(i["url"], sponsored.click_src(i))} rel="sponsored noopener" target="_blank">'
+                f'<span class="spp">{_spot_pic(i)}</span><span class="spt"><small>إعلان'
+                + (f' · {e(store)}' if title else "") + f'</small>{head}'
+                + (f'<span dir="auto">{e(note)}</span>' if note else "") + '</span></a>')
+    return out
+
+
+def _with_sponsored(html: str, items: list[dict]) -> str:
+    """A page with its paid spots (app/sponsored.py), each part in its own box: under the lead (spot "top", marker
+    <!--sp-->) or under the page's list (spot "bottom", marker <!--spb-->, else the top). Each says "إعلان", links
+    rel="sponsored", and shows no price (only prices we checked are shown as prices)."""
     if not items:
         return html
     _remember_links(items)  # the owner added these links: /go opens them at once (and counts the click)
-    cards = "".join(
-        f'<a class="spc" {_store_href(i["url"], "sponsored")} rel="sponsored noopener" target="_blank">'
-        f'<span class="spp">{_pic(i.get("image"), i.get("title") or "")}</span><span class="spt"><small>إعلان · '
-        f'{e(i.get("store") or "")}</small><b dir="auto">{e(i.get("title") or "")}</b>'
-        f'<span dir="auto">{e(i.get("note") or "")}</span></span></a>' for i in items)
-    box = ('<style>.spbox{margin:4px 0 14px}.spbox>p{margin:0 0 6px;font-size:12.5px;color:var(--muted)}'
-           '.splist{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:8px}'
-           '.spc{display:flex;gap:10px;align-items:center;background:var(--card);border:1px dashed var(--border2);'
-           'border-radius:14px;padding:8px;color:inherit;text-decoration:none}.spp{flex:none;width:64px;height:64px;'
-           'background:#fff;border-radius:10px;overflow:hidden;display:grid;place-items:center}.spp img{width:100%;'
-           'height:100%;object-fit:contain}.spp .ph{font-size:28px}.spt{display:flex;flex-direction:column;min-width:0}'
-           '.spt small{color:var(--muted);font-size:12px}.spt span{font-size:13px;color:var(--muted)}</style>'
-           f'<section class="spbox" aria-label="إعلانات"><p>إعلانات مدفوعة، مش من ترتيبنا ولا أسعارنا المتأكدة</p>'
-           f'<div class="splist">{cards}</div></section>')
-    return html.replace("<!--sp-->", box, 1)
+    tops = [i for i in items if (i.get("spot") or "top") != "bottom"]
+    bottoms = [i for i in items if i.get("spot") == "bottom"]
+    if "<!--spb-->" not in html:
+        tops, bottoms = tops + bottoms, []
+    style = SPONSORED_STYLE
+    for marker, part, cls in (("<!--sp-->", tops, "spbox"), ("<!--spb-->", bottoms, "spbox b")):
+        if part and marker in html:
+            box = (f'{style}<section class="{cls}" aria-label="إعلانات"><p>إعلانات مدفوعة، مش من ترتيبنا ولا '
+                   f'أسعارنا المتأكدة</p><div class="splist">{_sponsored_cards(part)}</div></section>')
+            html = html.replace(marker, box, 1)
+            style = ""
+    return html
 
 
 async def _spots(place: str) -> list[dict]:
     try:
-        return await asyncio.to_thread(sponsored.shown, place)
+        got = await asyncio.to_thread(sponsored.shown, place)
+        if got:
+            _later(asyncio.to_thread(sponsored.seen, got))
+        return got
     except Exception as e:  # never a page without its list because of an ad
         log.warning("sponsored spots: %s", type(e).__name__)
         return []
 
 
+SPONSORED_PLACES = "^(" + "|".join(sponsored.PLACES) + ")$"
+
+
 @app.get("/api/sponsored")
-async def sponsored_api(place: str = Query("deals", pattern="^(deals|stores)$")):
+async def sponsored_api(place: str = Query("deals", pattern=SPONSORED_PLACES)):
     """The paid spots running now on a page (the app shows them the same way: marked "إعلان", no price)."""
     items = await _spots(place)
     _remember_links(items)
-    return {"items": [{k: i.get(k) for k in ("id", "title", "url", "store", "note", "image")} for i in items]}
+    return {"items": [{k: i.get(k) or "" for k in ("id", "title", "url", "store", "note", "image")}
+                      | {"spot": i.get("spot") or "top", "src": sponsored.click_src(i)} for i in items]}
+
+
+@app.get("/sp-img/{item_id}")
+async def sponsored_image(item_id: str = UrlPart(..., pattern="^[0-9a-f]{8}$")):
+    """A spot's photo the owner uploaded from their phone or computer (its address changes with the photo)."""
+    got = await _db(sponsored.image, item_id)
+    if not got:
+        raise HTTPException(404, headers={"Cache-Control": "no-store"})
+    return Response(got[1], media_type=got[0], headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
 class SponsoredIn(BaseModel):
-    title: str = Field(min_length=2, max_length=120)
-    url: str = Field(max_length=1000)
     store: str = Field(min_length=2, max_length=60)
-    note: str = Field("", max_length=160)
-    image: str = Field("", max_length=1000)
-    places: list[str] = Field(default_factory=lambda: list(sponsored.PLACES), max_length=4)
+    title: str = Field("", max_length=120)   # optional: with none, the shop's name is the heading
+    note: str = Field("", max_length=160)    # optional small line
+    url: str = Field(max_length=1000)
+    image: str = Field("", max_length=1000)  # a picture's https link (or the spot's own uploaded one, kept)
+    upload: str = Field("", max_length=900_000)  # a photo from the owner's phone/computer, as a data: URL
+    places: list[str] = Field(default_factory=lambda: ["deals", "stores"], max_length=len(sponsored.PLACES))
+    spot: str = Field("top", pattern="^(top|bottom)$")
+    start: str = Field("", pattern=r"^(\d{4}-\d{2}-\d{2})?$")
     until: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _cairo_day(day: str, end: bool) -> float:
+    """A date the owner picked, as the start (or end) of that day in Cairo."""
+    try:
+        start = calendar.timegm(time.strptime(day, "%Y-%m-%d")) - 2 * 3600
+    except ValueError:
+        raise HTTPException(400, "التاريخ لازم يكون YYYY-MM-DD")
+    return start + 86400 if end else start
+
+
+async def _spot_fields(body: SponsoredIn, item_id: str, old: dict | None = None) -> dict:
+    """The checked fields of an added or edited spot, its picture settled: the uploaded photo, else the link given,
+    else the brand's own picture read from its link."""
+    for link in (body.url, body.image):
+        if link and not (old and link == old.get("image")) and (
+                not link.startswith("https://") or not urlparse(link).hostname):
+            raise HTTPException(400, "اللينكات لازم تبدأ بـ https://")
+    ends = _cairo_day(body.until, end=True)
+    if ends <= time.time():
+        raise HTTPException(400, "آخر يوم عدّى خلاص")
+    start = _cairo_day(body.start, end=False) if body.start else 0
+    if start and start >= ends:
+        raise HTTPException(400, "أول يوم لازم يكون قبل آخر يوم")
+    places = [p for p in body.places if p in sponsored.PLACES]
+    if not places:
+        raise HTTPException(400, "اختار مكان واحد على الأقل يظهر فيه الإعلان")
+    url = body.url.strip()
+    image, image_from = body.image.strip(), "link"
+    if body.upload:
+        try:
+            mime, raw = sponsored.read_upload(body.upload)
+        except sponsored.BadImage as e:
+            raise HTTPException(400, str(e))
+        image, image_from = await asyncio.to_thread(sponsored.save_image, item_id, mime, raw), "upload"
+    elif old and image and image == old.get("image"):
+        image_from = old.get("image_from") or "link"
+        if image_from == "auto" and urlparse(old.get("url") or "").hostname != urlparse(url).hostname:
+            image = ""  # the brand's picture of another site: read again from the new link
+    if not image:
+        image, image_from = await sponsored.find_picture(url), "auto"
+    if old and old.get("image_from") == "upload" and image_from != "upload":
+        await asyncio.to_thread(sponsored.drop_image, item_id)
+    return {"title": " ".join(body.title.split()), "url": url, "store": " ".join(body.store.split()),
+            "note": " ".join(body.note.split()), "image": image, "image_from": image_from if image else "",
+            "places": places, "spot": body.spot, "start": start, "until": ends}
 
 
 @app.get("/api/admin/sponsored")
 def admin_sponsored(request: Request):
     _need_admin(request)
-    return JSONResponse({"items": sponsored.items(), "now": time.time()}, headers=NO_INDEX)
+    every = sponsored.items()
+    seen = sponsored.views()
+    clicks = db.sponsored_clicks([sponsored.click_src(i) for i in every]) if every else {}
+    for i in every:
+        i["views"] = seen.get(i["id"], 0)
+        i["clicks"], i["clickers"] = clicks.get(sponsored.click_src(i), (0, 0))
+    return JSONResponse({"items": every, "now": time.time(), "places": sponsored.PLACE_NAMES}, headers=NO_INDEX)
 
 
 @app.post("/api/admin/sponsored")
-def admin_add_sponsored(body: SponsoredIn, request: Request):
-    """The owner adds a paid spot after the store or brand paid (shown marked "إعلان" until the end date)."""
+async def admin_add_sponsored(body: SponsoredIn, request: Request):
+    """The owner adds a paid spot after the store or brand paid (shown marked "إعلان" from its first day to its last)."""
     _need_admin(request)
-    for link in (body.url, body.image):
-        if link and (not link.startswith("https://") or not urlparse(link).hostname):
-            raise HTTPException(400, "links must start with https://")
-    try:
-        ends = calendar.timegm(time.strptime(body.until, "%Y-%m-%d")) + 86400 - 2 * 3600  # end of that day in Cairo
-    except ValueError:
-        raise HTTPException(400, "until: YYYY-MM-DD")
-    if ends <= time.time():
-        raise HTTPException(400, "that date has passed")
-    return sponsored.add(" ".join(body.title.split()), body.url.strip(), " ".join(body.store.split()),
-                         " ".join(body.note.split()), body.image.strip(), body.places, ends)
+    item_id = secrets.token_hex(4)
+    fields = await _spot_fields(body, item_id)
+    item = await asyncio.to_thread(lambda: sponsored.add(item_id=item_id, **fields))
+    return item
+
+
+@app.put("/api/admin/sponsored/{item_id}")
+async def admin_edit_sponsored(item_id: str, body: SponsoredIn, request: Request):
+    """The owner edits a spot after it went up: words, link, picture, places, place in the page, dates."""
+    _need_admin(request)
+    old = next((i for i in await asyncio.to_thread(sponsored.items) if i.get("id") == item_id), None)
+    if not re.fullmatch(r"[0-9a-f]{8}", item_id) or old is None:
+        raise HTTPException(404)
+    return await asyncio.to_thread(sponsored.update, item_id, **await _spot_fields(body, item_id, old))
+
+
+class SponsoredPause(BaseModel):
+    paused: bool
+
+
+@app.post("/api/admin/sponsored/{item_id}/pause")
+def admin_pause_sponsored(item_id: str, body: SponsoredPause, request: Request):
+    """Stops a spot for a while (or starts it again) without losing it."""
+    _need_admin(request)
+    got = sponsored.update(item_id, paused=body.paused) if re.fullmatch(r"[0-9a-f]{8}", item_id) else None
+    if got is None:
+        raise HTTPException(404)
+    return got
 
 
 @app.delete("/api/admin/sponsored/{item_id}")
@@ -4647,7 +4774,7 @@ async def _index_response(request: Request, index: dict, path: str | None) -> Re
     cache = _PRICE_INDEX.setdefault("html", {})
     if (path, site) not in cache:
         cache[(path, site)] = await asyncio.to_thread(_index_html, index, path, site)
-    return Response(cache[(path, site)], media_type="text/html; charset=utf-8",
+    return Response(_with_sponsored(cache[(path, site)], await _spots("prices")), media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
@@ -4793,8 +4920,8 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     index = _PRICE_INDEX.get("index") or {}  # (the last one made: linking needs no fresh one)
     links = priceindex.for_product(index, page)
     deals_n = _deals_in(await _deals_now(), page.get("category"))
-    return Response(await asyncio.to_thread(_product_html, page, _site(request), hist or {}, links, deals_n),
-                    media_type="text/html; charset=utf-8",
+    html = await asyncio.to_thread(_product_html, page, _site(request), hist or {}, links, deals_n)
+    return Response(_with_sponsored(html, await _spots("product")), media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": "public, max-age=600"})
 
 
@@ -5472,7 +5599,7 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 <header><a href="/"><img src="/logo.svg?v=2" width="34" height="34" alt="">Catchna</a><nav class="tabs" aria-label="أقسام الموقع">{TABS}</nav>{THEME_TOGGLE}</header>
 <h1>{H1}</h1><p class="lead">{LEAD}</p><!--sp-->
 {BODY}
-<a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
+<!--spb--><a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
 <footer class="sf"><a href="/about">عن Catchna</a><a href="/for-stores">عندك متجر؟</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
 </main><script>
 document.querySelectorAll('[data-ts]').forEach(function(el){var d=new Date(el.dataset.ts*1000);
