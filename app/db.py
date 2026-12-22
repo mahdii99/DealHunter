@@ -532,24 +532,33 @@ def recent_requests(market: str, days: int = 14, limit: int = 80) -> list[str]:
             if k.startswith(prefix) and k != cache_key(TRENDING_KEY, market)][:limit]
 
 
-def top_searches(days: int = 14, limit: int = 40) -> list[tuple[str, int]]:
-    """What real people searched on the site lately, most searched first: (request, how many people). Only people
-    (db.real_clients): our own live checks and warm-up searches call the API too, and once filled the search-box
-    ideas with their phone models ("موبايل Nubia Z70 Ultra سعر", live 2026-12-22)."""
+SEARCH_TOPIC_PEOPLE = 3  # a kind or brand reaches the search-box ideas only once this many different people searched it
+
+
+def search_topics(days: int = 14, min_people: int = SEARCH_TOPIC_PEOPLE, limit: int = 30) -> list[tuple[str, int]]:
+    """What real people searched on the site lately, as product kinds and brands only ("phone", "apple",
+    "washing machine toshiba"), each with how many different people searched it, most searched first, and only
+    those at least min_people different people searched. No shopper's own words leave this function: they feed the
+    search-box ideas, which go to an outside LLM, and one person's request (even with a count of 1) must never reach
+    it (outside review 2026-12-22). Only people (db.real_clients): our own live checks and warm-up searches call the
+    API too, and once filled the ideas with their phone models ("موبايل Nubia Z70 Ultra سعر", live 2026-12-22)."""
+    from . import query
     now = time.time()
     people = set(real_clients(now - days * 86400, now))
     rows = _db.run("SELECT request, client FROM events WHERE kind = 'turn' AND action = 'search' AND at > ? "
                    "AND request <> ''", (now - days * 86400,))
     who: dict[str, set] = {}
-    shown: dict[str, str] = {}
     for request, client in rows:
         if client not in people:
             continue
-        k = " ".join(str(request).lower().split())
-        shown.setdefault(k, " ".join(str(request).split()))
-        who.setdefault(k, set()).add(client)
-    top = sorted(who, key=lambda k: -len(who[k]))[:limit]
-    return [(shown[k], len(who[k])) for k in top]
+        eng = query.english_words(str(request))
+        kinds = query.kinds_in(str(request)) | query.kinds_in(eng)
+        brands = [w for w in dict.fromkeys(eng.split()) if w in query.BRANDS]
+        topics = set(kinds) | set(brands) | {f"{k} {b}" for k in kinds for b in brands}
+        for t in topics:
+            who.setdefault(t, set()).add(client)
+    top = sorted((t for t in who if len(who[t]) >= min_people), key=lambda t: (-len(who[t]), t))[:limit]
+    return [(t, len(who[t])) for t in top]
 
 
 def get_setting(key: str) -> dict | None:
