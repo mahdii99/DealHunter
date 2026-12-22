@@ -10,6 +10,7 @@ import 'screens/prices.dart';
 import 'screens/search.dart';
 import 'notify.dart';
 import 'saved.dart';
+import 'shoplist.dart';
 import 'session.dart';
 import 'theme.dart';
 import 'updates.dart';
@@ -22,6 +23,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ThemeChoice.instance.load(); // light/dark as the shopper left it, before the first frame
   Saved.instance.load();
+  ShopList.instance.load();
   PhoneAlerts.init().catchError((_) {});
   Session.instance.start();
   runApp(const ScoutApp());

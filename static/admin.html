@@ -306,6 +306,25 @@
         <div class="scroll" id="couponList"></div>
       </div>
     </details>
+      <details class="sec" id="sponsoredCard" data-lazy="sponsored">
+      <summary><span class="t">أماكن الإعلان المدفوعة (فوق <a href="/deals" target="_blank">/deals</a> وصفحات <a href="/stores" target="_blank">المتاجر</a>)</span><span class="h"></span><span class="arrow" aria-hidden="true">▾</span></summary>
+      <div class="body">
+        <p class="muted">ضيف هنا بس متجر أو براند دفع فعلًا. كل مكان بيطلع عليه كلمة "إعلان" في صندوق لوحده، ومش بيغير ترتيب ولا أسعار حاجة تانية، وبيقف لوحده في آخر يوم. متكتبش سعر في الوصف (الأسعار عندنا بس اللي اتأكدنا منها). أقصى 3 في نفس الوقت. طلبات المتاجر بتوصل في "الشكاوى والمقترحات" باسم "متجر عايز ينضم" من صفحة <a href="/for-stores" target="_blank">/for-stores</a>.</p>
+        <form id="spForm" class="cform">
+          <input name="store" placeholder="اسم المتجر أو البراند" required maxlength="60">
+          <input name="title" placeholder="العنوان (تشكيلة الشتا الجديدة)" required maxlength="120" class="w2">
+          <input name="note" placeholder="سطر صغير من غير أسعار (شحن مجاني لكل مصر)" maxlength="160" class="w2">
+          <input name="url" placeholder="اللينك https://..." required maxlength="1000" dir="ltr" class="w2">
+          <input name="image" placeholder="صورة (اختياري) https://..." maxlength="1000" dir="ltr" class="w2">
+          <label class="muted"><input type="checkbox" name="deals" checked> العروض</label>
+          <label class="muted"><input type="checkbox" name="stores" checked> المتاجر</label>
+          <label class="muted">آخر يوم <input name="until" type="date" required></label>
+          <button class="btn primary" type="submit">ضيف الإعلان</button>
+        </form>
+        <p class="err" id="spErr"></p>
+        <div class="scroll" id="spList"></div>
+      </div>
+    </details>
       <details class="sec" id="ideasCard" data-lazy="ideas">
       <summary><span class="t">اقتراحات البحث (تحت خانة البحث في الموقع والأبلكيشن)</span><span class="h" id="ideasHead"></span><span class="arrow" aria-hidden="true">▾</span></summary>
       <div class="body">
@@ -360,7 +379,7 @@ const when = at => new Date(at * 1000).toLocaleString('ar-EG', {day: 'numeric', 
 const safeUrl = u => /^https?:\/\//i.test(u || '') ? esc(u) : '#';
 const ACTIONS = {search: 'بحث عن أسعار', ask: 'سأل سؤال يفهم بيه', recommend: 'رشّح منتجات', answer: 'جاوب على سؤال', limit: 'وصل للحد اليومي'};
 const PRODUCT_KINDS = {click: 'فتح لينك', follow: 'تابع السعر', save: 'حفظ منتج', share: 'شارك منتج'};
-const KINDS = {complaint: 'شكوى', suggestion: 'اقتراح', result: 'مشكلة في نتيجة', question: 'سؤال'};
+const KINDS = {complaint: 'شكوى', suggestion: 'اقتراح', result: 'مشكلة في نتيجة', question: 'سؤال', store: 'متجر عايز ينضم'};
 const PROBLEMS = {llm_busy: 'كل موديلات الـ LLM مشغولة أو بطيئة', llm_quota: 'موديل خلص الحد اليومي المجاني',
                   search_error: 'مشكلة في خدمة البحث', server_error: 'خطأ في السيرفر',
                   llm_budget: 'كل الموديلات وصلت حصتها اليومية (أو حصة شغل الخلفية)'};
@@ -825,7 +844,7 @@ async function loadHealth() {
 }
 const lazy = {visitors: () => visitorsData || loadVisitors(), traffic: () => trafficLoaded || loadTraffic(),
               coupons: () => couponsLoaded || loadCoupons(), brands: () => brandsLoaded || loadBrands(),
-              ideas: () => ideasLoaded || loadIdeas()};
+              ideas: () => ideasLoaded || loadIdeas(), sponsored: () => spLoaded || loadSponsored()};
 
 let traffic = null, trafficLoaded = false;
 async function loadTraffic() {
@@ -900,6 +919,37 @@ $('#couponList').addEventListener('click', async e => {
   b.disabled = true;
   await fetch('/api/admin/coupons/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
   loadCoupons();
+});
+let spLoaded = false;
+async function loadSponsored() {
+  spLoaded = true;
+  const r = await fetch('/api/admin/sponsored').catch(() => null);
+  if (!r || !r.ok) return;
+  const {items, now} = await r.json();
+  $('#spList').innerHTML = table(items, [
+    ['المتجر', c => `<td>${esc(c.store)}</td>`],
+    ['الإعلان', c => `<td class="t" dir="auto"><a href="${safeUrl(c.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(c.title)}</a><div class="muted">${esc(c.note)}</div></td>`],
+    ['فين', c => `<td>${(c.places || []).map(p => p === 'deals' ? 'العروض' : 'المتاجر').join('، ')}</td>`],
+    ['لحد', c => `<td class="n">${c.until < now ? '<span class="pill warn">خلص</span>' : when(c.until)}</td>`],
+    ['', c => `<td><button class="btn" type="button" data-del="${esc(c.id)}">امسح</button></td>`]], 'مفيش إعلانات لسه.');
+}
+$('#spForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  $('#spErr').textContent = '';
+  const f = new FormData(e.target);
+  const body = {store: f.get('store'), title: f.get('title'), note: f.get('note') || '', url: f.get('url'), image: f.get('image') || '',
+                until: f.get('until'), places: ['deals', 'stores'].filter(k => f.get(k))};
+  const r = await fetch('/api/admin/sponsored', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}).catch(() => null);
+  if (r && r.ok) { e.target.reset(); return loadSponsored(); }
+  const why = r ? (await r.json().catch(() => ({}))).detail : 'مفيش اتصال';
+  $('#spErr').textContent = 'متضافش: ' + (typeof why === 'string' ? why : 'اتأكد من الخانات (اللينكات لازم تبدأ بـ https://)');
+});
+$('#spList').addEventListener('click', async e => {
+  const b = e.target.closest('[data-del]');
+  if (!b) return;
+  b.disabled = true;
+  await fetch('/api/admin/sponsored/' + b.dataset.del, {method: 'DELETE'}).catch(() => {});
+  loadSponsored();
 });
 let ideasLoaded = false;
 const IDEA_STATE = {added: 'من عندك', made: 'اتعمل لوحده', edited: 'متعدّل', hidden: 'متشال'};
