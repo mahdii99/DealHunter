@@ -304,3 +304,17 @@ def test_perfume_testers_go_unless_asked_for():
     fresh = [P(p.store, p.title, p.price, p.url) for p in offers]
     got, _ = agent._perfume_line_up(fresh, "برفان ديور سوفاج تستر 100 ملي")
     assert [p.price for p in got] == [7150, 8180]
+
+
+def test_dr_dawood_and_feel22_are_read_and_searched():
+    """mahdy 2026-12-22: Dr.Dawood (cosmetics shop with low prices) on the deals page and in beauty searches, Feel22
+    too: their sale collections in the price list, their search in beauty requests, named, not in the famous group."""
+    beauty = catalog.CATEGORIES["beauty"]["stores"]
+    assert any("drdawoodstore.com/collections/on-sale" in u for u in beauty["drdawoodstore.com"])
+    assert "feel22.com/collections/clearance" in beauty["eg.feel22.com"]
+    assert {"drdawoodstore.com", "eg.feel22.com"} <= set(catalog.STORES)
+    searches = " ".join(agent.BEAUTY_SEARCHES["EG"])
+    assert "drdawoodstore.com/search/suggest.json" in searches and "eg.feel22.com/search/suggest.json" in searches
+    assert trust.store_name("https://drdawoodstore.com/products/x") == "Dr.Dawood"
+    assert trust.store_name("https://eg.feel22.com/products/x") == "Feel22"
+    assert "drdawoodstore.com" not in trust.FAMOUS_SITES and "feel22.com" not in trust.FAMOUS_SITES

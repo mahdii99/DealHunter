@@ -38,7 +38,7 @@ STORE_NAMES = {"amazon.eg": "أمازون", "noon.com": "نون", "jumia.com.eg"
                "2b.com.eg": "2B", "shein.com": "شي إن", "namshi.com": "نمشي", "carrefouregypt.com": "كارفور",
                "kimostore.net": "كيمو ستور", "compumarts.com": "كمبيومارتس", "cairosales.com": "كايرو سيلز",
                "dreamstores-eg.com": "دريم ستورز", "tradelinestores.com": "تريدلاين", "sourcebeauty.com": "سورس بيوتي",
-               "bloompharmacy.com": "بلوم فارمسي"}
+               "bloompharmacy.com": "بلوم فارمسي", "drdawoodstore.com": "دكتور داوود", "eg.feel22.com": "فيل 22"}
 
 
 def store_name(domain: str) -> str:
@@ -135,7 +135,8 @@ async def refresh() -> dict:
 # The stores whose own pages we read for the codes they publish: the stores of our price list (app/catalog.py).
 STORE_HOMES = ["https://btech.com/en/", "https://kimostore.net/", "https://www.compumarts.com/",
                "https://cairosales.com/en/", "https://dreamstores-eg.com/", "https://tradelinestores.com/",
-               "https://sourcebeauty.com/", "https://bloompharmacy.com/", "https://www.jumia.com.eg/",
+               "https://sourcebeauty.com/", "https://bloompharmacy.com/", "https://drdawoodstore.com/",
+               "https://eg.feel22.com/", "https://www.jumia.com.eg/",
                "https://www.amazon.eg/"]
 SITE_SOURCE = "site:"       # + the store's domain
 STORE_CODE_HOURS = 30       # a code is shown this long after its page last showed it (runs are twice a day)
