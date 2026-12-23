@@ -5,6 +5,7 @@ import 'package:share_plus/share_plus.dart';
 import '../api.dart';
 import '../theme.dart';
 import '../format.dart';
+import '../revisit.dart';
 import '../saved.dart';
 import '../session.dart';
 import 'common.dart';
@@ -46,6 +47,7 @@ class OfferCard extends StatelessWidget {
     final alt = p['alternative'] == true;
     final url = p['url']?.toString() ?? '';
     final hist = historyLine(p);
+    final since = Revisit.line(p);
     final score = asNum(p['trust_score']) ?? 0;
     final badges = <Widget>[
       Badge2(p['store']?.toString() ?? ''),
@@ -121,6 +123,12 @@ class OfferCard extends StatelessWidget {
                   if (p['checked_at'] != null)
                     Text('✓ اتشيّك ${ago(asNum(p['checked_at']))}',
                         style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+                  if (since != null)
+                    Text(since,
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: since.startsWith('نزل') ? Brand.of(context).deal : cs.onSurfaceVariant,
+                            fontWeight: since.startsWith('نزل') ? FontWeight.w600 : null)),
                   if (hist != null) Text(hist, style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
                   if (asNum(p['other_sellers_from']) != null)
                     Text('بياعين تانيين على نفس الصفحة من ${money(asNum(p['other_sellers_from']))}',
