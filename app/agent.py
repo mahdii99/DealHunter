@@ -5312,6 +5312,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
                                        plan.get("request") or raw) or []
     compare = await compare_task if compare_task else None
+    if compare_task:  # the comparison ordered the models strongest first: the list and its first line follow it
+        picks = _show_order(picks)
+        if (m := _LEAD.match(summary or "")) is not None:
+            summary = f"{_honest_summary('', picks)} {summary[m.end():]}".strip()
     used = llm.usage()
     _funnel("shown", [p.url for p in picks])
     return {
@@ -5357,15 +5361,21 @@ SHELF_MAX = 8  # offers of our checked product pages added to an answer with a b
 SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when a model can)
 
 COMPARE_MAX = 4  # models side by side in a "best of a kind" answer's comparison
+COMPARE_POOL = 7  # models of the list the comparison call orders (strongest first) before the top ones are compared
 COMPARE_PROMPT = """A shopper in Egypt asked: {request}
 We found these products in the stores (prices already checked, shown to the shopper by us):
 {items}
-Compare them for THIS shopper from your knowledge of these exact models. Choose 3-5 rows that matter most for this kind
-of product and this request (for a phone e.g. المعالج / الكاميرا / البطارية والشحن / الشاشة / مناسب لـ), each cell
-very short Egyptian Arabic (a few words: a spec and what it means, e.g. "Snapdragon 7s Gen 3، سريع في الألعاب").
-NEVER write a price, a price range, a discount or a store: we add the checked prices ourselves. If you don't know a
-model's spec, write "؟". Reply JSON: {{"rows": [["row name", "cell for product 1", "cell for product 2", ...]],
-"pick": "one short Egyptian Arabic sentence: which one to get for what use, by name, no prices"}}"""
+1. "order": the product numbers, best for THIS shopper first: for "the best X" that is the strongest product the money
+buys (newer generation, faster chip, better camera, screen, battery and build), never the cheapest or the oldest
+first. Use your knowledge of these exact models; a newer model you don't know well goes by its line and generation
+(a "Pro+"/"Max" above a "Pro", this year's model above last year's).
+2. "rows": compare the first {n} products of your order. 3-5 rows that matter most for this kind of product and request
+(for a phone e.g. "المعالج", "الكاميرا", "البطارية والشحن", "الشاشة", "مناسب لـ"). Each row is a list: the row name, then
+one very short Egyptian Arabic cell (a few words) per product, in YOUR order. If you don't know a spec, write "؟".
+NEVER write a price, a price range, a discount or a store: we add the checked prices ourselves.
+3. "pick": one short Egyptian Arabic sentence: which one to get for what use, by name, no prices.
+Reply JSON exactly like: {{"order": [3, 1, 2], "rows": [["المعالج", "cell for product 3", "cell for product 1"]],
+"pick": "..."}}"""
 
 
 _GB = re.compile(r"(\d{1,4})\s*(?:GB|جيجابايت|جيجا بايت|جيجا|TB|تيرا)", re.I)
@@ -5385,51 +5395,82 @@ def _memory(title: str) -> str:
     return f"{ram[0]} جيجا رام / {store}" if ram else store
 
 
+def _model_keys(p: Product, plan: dict) -> set[str]:
+    """Which model an offer is, whatever language its title is in ("Samsung Galaxy A56" / "سامسونج جالكسي A56")."""
+    code = next((w for w in re.findall(r"[a-z0-9]+", english_words(p.title).lower())
+                 if re.search(r"[a-z]", w) and re.search(r"\d", w) and not re.fullmatch(r"\d+(?:gb|tb|g|mah|w|hz)", w)),
+                "")
+    return {_model_key(p.title, plan)} | ({_brand(p.title) + code} if code else set())
+
+
+def _order_index(got: dict, n: int) -> list[int]:
+    """The model's order as 0-based places of the products it was sent, each once; the ones it left out after."""
+    out: list[int] = []
+    for x in got.get("order") or []:
+        try:
+            i = int(x) - 1
+        except (TypeError, ValueError):
+            continue
+        if 0 <= i < n and i not in out:
+            out.append(i)
+    return out + [i for i in range(n) if i not in out]
+
+
 async def best_compare(picks: list[Product], plan: dict) -> dict | None:
-    """For "أحسن موبايل من 20 لـ 40 ألف": the top few models of the list side by side (mahdy, 2026-12-23: "يدور على
-    الموبايلات الكويسة في الفئة دي ويعملي مقارنة بينهم"). One model per column, in the list's order; the rows are a
-    model's knowledge of the models (never a price: the page adds each column's checked price and store from its card,
-    so a saved answer checked again shows today's price). None with fewer than 2 models or no model to ask."""
-    cols: list[Product] = []
-    keys: set[str] = set()
+    """For "أحسن موبايل من 20 لـ 40 ألف": the strongest models of the list first and the top few side by side (mahdy,
+    2026-12-23: "يدور على الموبايلات الكويسة في الفئة دي ويعملي مقارنة بينهم"). The judge ranks in batches, so its order
+    across them isn't a ranking of strength (live 2026-12-23: a Galaxy A35 first, a Xiaomi 17T last): one call orders up
+    to COMPARE_POOL models best first, and every offer's fit_rank follows its model's place (the caller re-sorts).
+    The rows are the model's knowledge (never a price: the page adds each column's checked price and store from its
+    card, so a saved answer checked again shows today's price); with no usable rows, what the cards say. None with
+    fewer than 2 models."""
+    pool: list[Product] = []
+    keys: list[set[str]] = []
     for p in picks:
         if p.alternative or _doubtful(p) or p.fit_rank is None:
             continue
-        # one column per model, whatever language its title is in ("Samsung Galaxy A56" / "سامسونج جالكسي A56")
-        code = next((w for w in re.findall(r"[a-z0-9]+", english_words(p.title).lower())
-                     if re.search(r"[a-z]", w) and re.search(r"\d", w) and not re.fullmatch(r"\d+(?:gb|tb|g|mah|w|hz)", w)),
-                    "")
-        k = {_model_key(p.title, plan)} | ({_brand(p.title) + code} if code else set())
-        if not k & keys:
-            keys |= k
-            cols.append(p)
-        if len(cols) >= COMPARE_MAX:
+        k = _model_keys(p, plan)
+        if not any(k & seen for seen in keys):
+            keys.append(k)
+            pool.append(p)
+        if len(pool) >= COMPARE_POOL:
             break
-    if len(cols) < 2:
+    if len(pool) < 2:
         return None
-    rows: list[list[str]] = []
-    pick = ""
     got: dict = {}
+    n = min(COMPARE_MAX, len(pool))
     if llm.available():
-        items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(cols, 1))
+        items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(pool, 1))
         try:
-            got = await llm.ask_json(COMPARE_PROMPT.format(request=plan.get("request") or "", items=items),
-                                     timeout=15, prefer="bulk", step="compare")
-        except Exception as e:  # (llm.LLMError, a time-out) the rows we can read ourselves still compare them
+            got = await llm.ask_json(COMPARE_PROMPT.format(request=plan.get("request") or "", items=items, n=n),
+                                     timeout=15, prefer="strong", step="compare")
+        except Exception as e:  # (llm.LLMError, a time-out) the judge's order and what the cards say
             log.info("agent: comparison failed: %s", e)
     got = got if isinstance(got, dict) else {}
+    order = _order_index(got, len(pool)) if got.get("order") else list(range(len(pool)))
+    if got.get("order"):  # every offer goes where its model is in that order (the others after, as they were)
+        place = {i: r for r, i in enumerate(order)}
+        for p in picks:
+            if p.fit_rank is None or p.alternative:
+                continue
+            k = _model_keys(p, plan)
+            at = next((place[i] for i, seen in enumerate(keys) if k & seen), len(pool))
+            p.fit_rank = at * 10_000 + p.fit_rank
+    cols = [pool[i] for i in order[:n]]
     table = got.get("table") if isinstance(got.get("table"), dict) else got
     answered = table.get("rows") if isinstance(table.get("rows"), list) else []
+    rows: list[list[str]] = []
     for r in answered:
         if isinstance(r, dict):  # ({"name": ..., "cells": [...]}, a shape some models answer in)
             r = [r.get("name") or r.get("label") or ""] + list(r.get("cells") or r.get("values") or [])
         if not isinstance(r, list) or len(r) < 2:
             continue
-        cells = [str(c).strip()[:90] for c in r[:len(cols) + 1]]
-        cells += ["؟"] * (len(cols) + 1 - len(cells))
+        cells = [str(c).strip()[:90] for c in r[:n + 1]]
+        cells += ["؟"] * (n + 1 - len(cells))
         if not cells[0] or any(_money_amounts(c) for c in cells):  # (a price nobody checked never shows)
             continue
         rows.append(cells)
+    pick = ""
     if rows:
         pick = str(got.get("pick") or "").strip()[:200]
         pick = "" if _money_amounts(pick) else shopper_text(pick, [])
