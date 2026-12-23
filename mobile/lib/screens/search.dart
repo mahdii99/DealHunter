@@ -993,9 +993,9 @@ class _SearchScreenState extends State<SearchScreen> {
       for (var r = 0; r < ordered.length; r++)
         OfferCard(offer: ordered[r].$2, index: ordered[r].$1, rank: r, query: q),
       if ((d['summary'] ?? '').toString().isNotEmpty) _sum(d['summary'].toString()),
-      if (!pending && compareTable(d) != null) ...[
-        _hint('مقارنة بين أحسن ${(compareTable(d)!['columns'] as List).length - 1}'),
-        _table(compareTable(d)!),
+      if (!pending && ChatController.compareTable(d) != null) ...[
+        _hint('مقارنة بين أحسن ${(ChatController.compareTable(d)!['columns'] as List).length - 1}'),
+        _table(ChatController.compareTable(d)!),
         if ((d['compare']['pick'] ?? '').toString().isNotEmpty) _hint(d['compare']['pick'].toString()),
       ],
       if (pending) ...[
