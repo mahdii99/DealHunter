@@ -142,3 +142,55 @@ def svg(points: list[dict], now: float | None = None, days: int = 90, width: int
                          f'<title>{_day(p["seen_at"])}: {_money(p["price"])} ج.م</title></circle>')
     parts.append(f'<circle class="dt" cx="{x(t1):.1f}" cy="{y(last["price"]):.1f}" r="{3 if compact else 4.5}"/></svg>')
     return "".join(parts)
+
+
+def market(hists: list[list[dict]], price: float | None, now: float | None = None, days: int = DAYS) -> dict | None:
+    """Is today's cheapest price low, usual or high for this product? (like Google Shopping's price insights): the
+    cheapest price across the stores we check now, day by day over the last `days` days, against today's cheapest.
+    {"kind": "lowest" | "low" | "usual" | "high", "low", "high" (the usual band: the middle half of the daily
+    cheapest prices), "min", "days", "points" (one per day, for the chart)}, or None with under MIN_DAYS of history."""
+    now = now or time.time()
+    if not price:
+        return None
+    start = now - days * 86400
+    lows: list[tuple[float, float]] = []
+    for d in range(days):
+        t = start + (d + 1) * 86400
+        held = []
+        for pts in hists:
+            before = [p for p in pts if p.get("price") and p["seen_at"] <= t]
+            if before:
+                held.append(before[-1]["price"])
+        if held:
+            lows.append((t, min(held)))
+    first = min((p["seen_at"] for pts in hists for p in pts if p.get("price")), default=now)
+    known = int((now - max(first, start)) // 86400)
+    if known < MIN_DAYS or len(lows) < MIN_DAYS:
+        return None
+    vals = sorted(v for _, v in lows)
+    q1, q3 = vals[len(vals) // 4], vals[min(len(vals) - 1, (3 * len(vals)) // 4)]
+    if price <= vals[0] * 1.005:
+        kind = "lowest"
+    elif price < q1:
+        kind = "low"
+    elif price > q3 * 1.01:
+        kind = "high"
+    else:
+        kind = "usual"
+    return {"kind": kind, "low": q1, "high": q3, "min": vals[0], "days": min(known, days),
+            "points": [{"price": v, "seen_at": t} for t, v in lows]}
+
+
+def market_text(m: dict, en: bool = False) -> str:
+    band = (f"{_money(m['low'])}–{_money(m['high'])}" if m["high"] > m["low"] else _money(m["low"]))
+    if en:
+        return {"lowest": f"Today's price is the lowest we've seen in the last {m['days']} days",
+                "low": f"Today's price is lower than usual (usually {band} EGP over the last {m['days']} days)",
+                "usual": f"Today's price is usual for this product ({band} EGP over the last {m['days']} days)",
+                "high": f"Today's price is higher than usual: it was {band} EGP over the last {m['days']} days, "
+                        "following the price may pay"}[m["kind"]]
+    return {"lowest": f"أقل سعر شفناه للمنتج ده في آخر {m['days']} يوم",
+            "low": f"السعر النهارده أقل من المعتاد (كان بين {band} ج.م في آخر {m['days']} يوم)",
+            "usual": f"السعر النهارده هو المعتاد للمنتج ده ({band} ج.م في آخر {m['days']} يوم)",
+            "high": f"السعر النهارده أعلى من المعتاد: كان بين {band} ج.م في آخر {m['days']} يوم، "
+                    "تابع السعر ونقولك لما ينزل"}[m["kind"]]

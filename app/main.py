@@ -4767,6 +4767,9 @@ async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9
     return {"slug": page["slug"], "name": page["name"], "brand": page.get("brand") or "",
             "category": page["category"], "category_name": pages.category_name(page["category"]),
             "offers": out, "index": [_index_group(g) for g in priceindex.for_product(index, page)],
+            "market": ({k: v for k, v in m.items() if k != "points"} | {"text": pricechart.market_text(m)}
+                       if (m := _market(offers, hist)) else None),
+            "cheaper": [_index_item(i) for i in _cheaper(page, offers[0]["price"] if offers else None, index)],
             "deals": _deals_in(await _deals_now(), page.get("category"))}
 
 
@@ -5045,6 +5048,65 @@ def _deals_link(category: str | None, n: int, en: bool = False) -> str:
     return (f'<a class="dlink" href="{href}">🔥 <b>{e(what)}</b>: كل سعر فيها شفناه بعينا في صفحة المتجر ←</a>')
 
 
+MARKET_STYLE = """<style>
+.mkt{border:1px solid var(--border);border-radius:14px;padding:10px 12px;margin:0 0 12px;background:var(--card)}
+.mkt b{display:block;font-size:15px;line-height:1.5}.mkt small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.mkt.lowest,.mkt.low{border-color:var(--ok,#16a34a)}.mkt.high{border-color:#f59e0b}
+</style>"""
+_MARKET_ICON = {"lowest": "🟢", "low": "🟢", "usual": "⚪", "high": "🟠"}
+
+
+def _market(offers: list[dict], hist: dict) -> dict | None:
+    """Today's cheapest price against this product's usual cheapest price (pricechart.market)."""
+    if len(offers) < 1:
+        return None
+    return pricechart.market([(hist or {}).get(o["url"]) or [] for o in offers], offers[0]["price"])
+
+
+def _market_html(m: dict | None, en: bool = False) -> str:
+    from html import escape as e
+    if not m:
+        return ""
+    chart = pricechart.svg(m["points"], days=pricechart.DAYS, height=80, style=False,
+                           title="Cheapest price in the market each day" if en else "أقل سعر في السوق كل يوم")
+    chart = english.chart(chart) if en else chart
+    note = ("The cheapest price among the stores we check, day by day" if en
+            else "أرخص سعر بين المتاجر اللي بنشيّكها، يوم بيوم")
+    return (f'<div class="mkt {m["kind"]}"><b>{_MARKET_ICON[m["kind"]]} {e(pricechart.market_text(m, en))}</b>'
+            f'<small>{note}</small>{chart}</div>')
+
+
+def _cheaper(page: dict, price: float | None, index: dict, n: int = 4) -> list[dict]:
+    """Cheaper products of the same kind (same size first, then brand, then the section), closest in price first:
+    the "similar products" box comparison sites put beside an offer list."""
+    if not price:
+        return []
+    order = {"size": 0, "brand": 1, None: 2}
+    out, seen = [], {page.get("slug")}
+    for g in sorted(priceindex.for_product(index, page), key=lambda g: order.get(g["facet"], 3)):
+        got = sorted((i for i in g["items"] if i["slug"] not in seen and price * 0.6 <= i["price"] < price * 0.97),
+                     key=lambda i: -i["price"])
+        for i in got[: n - len(out)]:
+            out.append(i)
+            seen.add(i["slug"])
+        if len(out) >= n:
+            break
+    return out
+
+
+def _cheaper_html(items: list[dict], en: bool = False) -> str:
+    from html import escape as e
+    if not items:
+        return ""
+    if en:
+        return ('<h2>Cheaper alternatives</h2><ul class="plist">' + "".join(
+            f'<li><a href="/en/p/{e(i["slug"])}"><span>{e(i["name"])}<small>at {e(english.store(i["url"], i["store"]))}'
+            f'</small></span><b>{_money_en(i["price"])}</b></a></li>' for i in items) + "</ul>")
+    return ('<h2>بدايل أرخص</h2><ul class="plist">' + "".join(
+        f'<li><a href="/p/{e(i["slug"])}"><span>{e(i["name"])}<small>في {e(_store_name(i))}</small></span>'
+        f'<b>{_money(i["price"])}</b></a></li>' for i in items) + "</ul>")
+
+
 def _product_html(page: dict, site: str, hist: dict | None = None, index_links: list[dict] | None = None,
                   deals_n: int = 0) -> str:
     from html import escape as e
@@ -5088,7 +5150,8 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
                 + (f"، من {len(offers)} عروض في {len(stores)} متاجر." if len(offers) > 1 else "."))
-        body = (f'<ul class="offers">{"".join(rows)}</ul>' + _list_button(page["slug"], name)
+        body = (_market_html(_market(offers, hist)) + f'<ul class="offers">{"".join(rows)}</ul>'
+                + _list_button(page["slug"], name)
                 + '<p class="when">فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة '
                 'المتجر قبل ما تطلب. دوس "تابع السعر" ونقولك لما السعر ينزل.</p>')
         ld = {"@context": "https://schema.org", "@type": "Product", "name": name,
@@ -5102,7 +5165,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
                                      "https://schema.org/NewCondition", "seller": {"@type": "Organization",
                                                                                     "name": o["store"]}}
                                     for o in offers]}}
-        head = ('<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
+        head = (MARKET_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
                 + "</script>")
         desc = (f"✓ السعر {VERIFIED_AR}. سعر {name} في مصر النهارده: أرخص سعر {_money(lo)} في {shop(offers[0])}"
                 + (f"، من {len(offers)} عروض في {len(stores)} متاجر" if len(offers) > 1 else "")
@@ -5113,7 +5176,8 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
                 f'المتجر. ارجع كمان شوية أو <a href="{e(search)}">دوّر عليه دلوقتي في كل المتاجر</a>.</p>')
         head = '<meta name="robots" content="noindex">'  # listed again once a check confirms an offer
         desc = f"سعر {name} في مصر في أمازون وجوميا ونون وغيرهم."
-    body = (crumbs + body + _deals_link(page.get("category"), deals_n)
+    cheaper = _cheaper(page, offers[0]["price"] if offers else None, _PRICE_INDEX.get("index") or {})
+    body = (crumbs + body + _cheaper_html(cheaper) + _deals_link(page.get("category"), deals_n)
             + (f'<h2>قارن بأسعار السوق</h2><ul class="plist">{more}</ul>' if more else "")
             + f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
     return (_shell(f"p/{page['slug']}", site, head)
@@ -6039,7 +6103,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"Cheapest checked price: {_money_en(lo)} at {e(shop(offers[0]))}"
                 + (f", from {len(offers)} offers in {len(stores)} stores." if len(offers) > 1 else "."))
-        body = (f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
+        body = (_market_html(_market(offers, hist), en=True) + f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
                 'read the price there. Prices change, so check the store\'s page before you order. Tap "Follow the price" '
                 'and we\'ll tell you when it drops.</p>')
         ld = {"@context": "https://schema.org", "@type": "Product", "name": name,
@@ -6052,7 +6116,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
                                      "availability": "https://schema.org/InStock",
                                      "itemCondition": "https://schema.org/NewCondition",
                                      "seller": {"@type": "Organization", "name": o["store"]}} for o in offers]}}
-        head = '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
+        head = MARKET_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
         desc = (f"✓ Price {VERIFIED_EN}. {name} price in Egypt today: cheapest {_money_en(lo)} at {shop(offers[0])}"
                 + (f", from {len(offers)} offers in {len(stores)} stores" if len(offers) > 1 else "")
                 + ". We opened each offer's page and read the price there.")
@@ -6062,7 +6126,8 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
                 f'there. Come back soon or <a href="{e(search)}">search for it in every store now</a>.</p>')
         head = '<meta name="robots" content="noindex">'
         desc = f"{name} price in Egypt on Amazon, Jumia, noon and more."
-    body = (crumbs + body + _deals_link(page.get("category"), deals_n, en=True)
+    cheaper = _cheaper(page, offers[0]["price"] if offers else None, _PRICE_INDEX.get("index") or {})
+    body = (crumbs + body + _cheaper_html(cheaper, en=True) + _deals_link(page.get("category"), deals_n, en=True)
             + (f'<h2>Compare with market prices</h2><ul class="plist">{more}</ul>' if more else "")
             + f'<a class="cta" href="{e(search)}">Search {e(name)} in every store now →</a>'
             + english.translate(FOLLOW_JS, english.FOLLOW))

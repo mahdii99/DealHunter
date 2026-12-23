@@ -375,10 +375,24 @@ async def _recheck(page: dict) -> dict:
         _rechecking.discard(page["slug"])
 
 
+# An offer this far from the middle price of the same product's other offers is a placeholder, not a price (a Jumia
+# seller listed a Galaxy A16 at 100,000 EGP beside four stores at 11-13k, live 2026-12-22). Price-comparison sites
+# drop such offers (European study, 2026-12-23); needs 3+ offers to know the middle.
+WILD = 2.5
+
+
+def sane(offers: list[dict]) -> list[dict]:
+    prices = sorted(o["price"] for o in offers if o.get("price"))
+    if len(prices) < 3:
+        return offers
+    mid = prices[len(prices) // 2] if len(prices) % 2 else (prices[len(prices) // 2 - 1] + prices[len(prices) // 2]) / 2
+    return [o for o in offers if not o.get("price") or mid / WILD <= o["price"] <= mid * WILD]
+
+
 def fresh_offers(page: dict, now: float | None = None) -> list[dict]:
-    """The page's offers whose check is recent enough to show their price."""
+    """The page's offers whose check is recent enough to show their price (wild prices left out: sane)."""
     since = (now or time.time()) - SHOW_HOURS * 3600
-    return [o for o in page.get("offers") or [] if (o.get("checked_at") or 0) >= since]
+    return sane([o for o in page.get("offers") or [] if (o.get("checked_at") or 0) >= since])
 
 
 def get(slug: str) -> dict | None:

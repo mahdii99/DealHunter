@@ -455,11 +455,26 @@ class _ProductScreenState extends State<ProductScreen> {
               : 'أرخص سعر اتأكدنا منه: ${money(asNum(offers.first['price']))} في ${offers.first['store_name']}'
                   '${offers.length > 1 ? '، من ${countAr(offers.length, 'عرض')} في ${countAr(stores, 'متجر')}.' : '.'}',
           style: TextStyle(color: cs.onSurfaceVariant, height: 1.5)),
+      if (d['market'] is Map) ...[const SizedBox(height: 12), _MarketBox(Map<String, dynamic>.from(d['market'] as Map))],
       const SizedBox(height: 14),
       for (var n = 0; n < offers.length; n++) ...[_OfferBox(offers[n], best: n == 0 && offers.length > 1), const SizedBox(height: 10)],
       if (offers.isNotEmpty)
         Text('فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.',
             style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant, height: 1.5)),
+      if (_maps(d['cheaper']).isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Text('بدايل أرخص', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+        for (final i in _maps(d['cheaper']))
+          Card(
+            child: ListTile(
+              title: Text(i['name']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: Text('في ${i['store_name'] ?? ''}'),
+              trailing: Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, color: cs.primary)),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(
+                  builder: (_) => ProductScreen(i['slug'].toString(), i['name']?.toString() ?? ''))),
+            ),
+          ),
+      ],
       for (final g in _maps(d['index'])) ...[
         const SizedBox(height: 8),
         Card(
@@ -499,6 +514,30 @@ class _ProductScreenState extends State<ProductScreen> {
       ),
       const SponsoredBox('product', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
     ]);
+  }
+}
+
+/// Today's cheapest price against this product's usual one (low / usual / high), like Google Shopping's price insights.
+class _MarketBox extends StatelessWidget {
+  const _MarketBox(this.m);
+  final Map<String, dynamic> m;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final kind = m['kind']?.toString() ?? 'usual';
+    final good = kind == 'lowest' || kind == 'low';
+    final color = good ? Brand.of(context).ok : (kind == 'high' ? Colors.orange : cs.outline);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(borderRadius: BorderRadius.circular(14), border: Border.all(color: color, width: 1.4)),
+      child: Row(children: [
+        Icon(good ? Icons.trending_down_rounded : (kind == 'high' ? Icons.trending_up_rounded : Icons.trending_flat_rounded),
+            color: color),
+        const SizedBox(width: 10),
+        Expanded(child: Text(m['text']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w700, height: 1.45))),
+      ]),
+    );
   }
 }
 
