@@ -44,7 +44,8 @@ def test_used_goods_get_a_page_of_their_own():
 
 
 def test_a_model_that_is_a_bare_number_is_listed():
-    for name, ok in {"Apple iPhone 16 128GB": True, "Xiaomi Redmi 15 256GB": True, "Apple iPhone 128GB": False,
+    for name, ok in {"Apple iPhone 16 128GB": True, "Xiaomi Redmi 15 256GB": True, "Apple iPhone 16 Single 128GB": True,
+                     "Apple iPhone 16 Dual SIM 128GB": True, "Apple iPhone 128GB": False,
                      "Samsung Galaxy 8/128GB": False, "Samsung Galaxy A56 8/128GB": True}.items():
         line = pages._named_line({"name": name, "brand": name.split()[0]})
         assert pages.specific(line) == ok, (name, line)
