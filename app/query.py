@@ -35,6 +35,9 @@ _OVER = r"فوق|اكتر من|أكتر من|اكثر من|أكثر من|over|ab
 _AROUND = r"في حدود|فى حدود|حدود|حوالي|حوالى|تقريبا|تقريبًا|around|about|approximately|~"
 _FROM_TO = re.compile(rf"(?:من|بين|between|from)\s*{_AMOUNT}\s*(?:-|–|لحد|لـ|ل|الى|إلى|و|to|and)\s*{_AMOUNT}", re.I)
 _DASHED = re.compile(rf"(?<![\w.]){_AMOUNT}\s*(?:-|–)\s*{_AMOUNT}", re.I)
+# "20 الف ل 40 الف" with no "من": a range when the first amount says it is money itself ("ايفون 15 ل 20 الف" isn't)
+_THOUSANDS_TO = re.compile(rf"(?<![\w.])(?=\d[\d,.]*\s*(?:الف|ألف|آلاف|الاف|k(?![a-z])|جنيه)|\d{{4,}}|\d+,\d{{3}}){_AMOUNT}\s*"
+                           rf"(?:لحد|لـ|ل|الى|إلى|to)\s*{_AMOUNT}", re.I)
 _LIMITED = re.compile(rf"(?:(?P<u>{_UNDER})|(?P<o>{_OVER})|(?P<a>{_AROUND}))\s*{_AMOUNT}", re.I)
 # an amount alone counts only with a money word next to it ("موبايل 15 ألف", "بـ 9000 جنيه"): "ايفون 15" is a model
 _BARE = re.compile(r"(?:(?<![\w])بـ?\s*)?(\d[\d,]*(?:\.\d+)?)\s*(?:(الف|ألف|آلاف|الاف|k(?![a-z]))\s*(?:جنيه|جنية|جنيهات|ج\.?\s?م|egp)?"
@@ -52,8 +55,8 @@ def _money(num: str, thousands: str | None) -> float | None:
 
 
 _MONEY_WORD = re.compile(r"الف|ألف|آلاف|الاف|\dk|جنيه|جنية|ج\.?\s?م|egp|le\b|pound", re.I)
-_UNIT_AFTER = re.compile(r"\s*(?:بوصه|بوصة|انش|inch|قدم|كيلو|kg|لتر|liter|مل|ml|مللي|ملي|جيجا|gb|tb|تيرا|وات|w\b|"
-                         r"حصان|hp|mah|امبير|hz|mp|سم|cm)", re.I)
+_UNIT_AFTER = re.compile(r"\s*(?:بوصه|بوصة|انش|inch|قدم|كيلو|kg|لتر|liter|مل(?![\u0600-\u06ff])|ml|مللي|ملي|جيجا|gb|tb|تيرا|وات|w\b|"
+                         r"حصان|hp|mah|امبير|hz|mp|سم(?![\u0600-\u06ff])|cm)", re.I)
 
 
 def _is_price(text: str, m: re.Match, *amounts: float) -> bool:
@@ -143,7 +146,7 @@ def budget_in(text: str) -> tuple[float | None, float | None, list[str]]:
     A bare number with no price word ("ايفون 15", "شاشة 55") is never a budget. Amounts in words count too
     ("من الف لالفين": money_words)."""
     text = money_words(normalize(text or ""))
-    if m := _FROM_TO.search(text) or _DASHED.search(text):
+    if m := _FROM_TO.search(text) or _DASHED.search(text) or _THOUSANDS_TO.search(text):
         thousands = m.group(2) or m.group(4)  # "من 9 لـ 12 ألف": the first end takes the second's thousands word
         lo, hi = _money(m.group(1), thousands), _money(m.group(3), m.group(4) or thousands)
         if lo and hi and _is_price(text, m, lo, hi):

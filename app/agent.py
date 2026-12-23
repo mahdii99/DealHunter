@@ -7883,15 +7883,20 @@ _DIACRITICS = re.compile(r"[\u064b-\u0652\u0640]")  # tashkeel and tatweel: "د�
 
 def plain_request(texts: list[str]) -> str:
     """What the shopper asked for, without a model: their messages in order (each once), without filler words
-    like 'دورلي على طول' (often a tapped option), so a web search finds the product itself."""
+    like 'دورلي على طول' (often a tapped option), so a web search finds the product itself. The newest budget they
+    wrote stays whole at the end: taken word by word, "من 20 الف ل 40 الف جنيه" was left as "20 الف ل 40" and read as
+    14,000-21,000 (live 2026-12-23)."""
     from .query import STOPWORDS
     seen, words = set(), []
+    budget = latest_budget(" | ".join(texts))[2]
     for text in texts:
+        text = _without_budget(text) if budget and budget_in(text)[2] else text
         for w in phrased(_DIACRITICS.sub("", text or "")).split():  # "جي بي ال" kept as one word, "jbl"
             k = w.strip(".,!?؟،").lower()
             if k and k not in FILLER and k not in STOPWORDS and k not in seen:
                 seen.add(k)
                 words.append(w.strip(".,!?؟،"))
+    words = " ".join(words)[:200].split() + [b.strip() for b in budget]
     return " ".join(words)[:300] or " ".join(texts)[:300]
 
 
@@ -8323,6 +8328,11 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         picks = [_mark_other_size(p, got, eng) for p in near if fits(p) and (got := _storage_alternative(p.title, eng))]
         picks += [_mark_other_model(p) for p in near if not p.other_size and other_variant(p.title, eng) and fits(p)
                   and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX - len(picks)]
+    # "أحسن موبايل من 20 لـ 40 ألف": the strongest class of our price pages in the budget, compared, not the first word
+    # matches; no model is needed for it (best_compare orders by class then)
+    best = wants_best(raw) and bool(lo or hi) and not named_model(eng)
+    if best:
+        picks = []
     shown, unchecked, gone = await checked_only(picks, quick=True) if picks else ([], [], 0)
     # the price on its page just now, not the one in our list, must be in the budget
     shown, over = _keep_budget([p for p in shown if not (lo and _paid(p) < lo)], lo, hi)
@@ -8339,8 +8349,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         want = {"kind": " ".join(sorted(kinds_in(eng))), "brand": next((w for w in words if w in BRANDS), None),
                 "model": model}
         have_urls = {p.url for p in shown}
-        on_pages = [p for p in await asyncio.to_thread(budget_shelf, {"product": want, "need_based": True}, raw, lo,
-                                                       hi) if p.url not in have_urls][:SHELF_MAX - len(shown)]
+        on_pages = [p for p in await asyncio.to_thread(budget_shelf, {"product": want, "need_based": True,
+                                                                      "wants_best": best}, raw, lo, hi) if p.url not in have_urls][:SHELF_MAX - len(shown)]
         shown = _keep_budget(shown + on_pages, lo, hi)[0]
     if len(shown) < MIN_RESULTS and eng:
         # still thin (no budget, or the budget's pages gave few): our price pages of the very thing they wrote,
@@ -8353,6 +8363,15 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
             p.unconfirmed = True  # no model compared them to the request either: "check the model"
         on_pages += more
         shown += more
+    compare = None
+    if best and len(shown) >= 2:
+        plan = {"request": raw, "need_based": True, "wants_best": True}
+        try:
+            cheaper, twins = await _cheapest_of_models(shown, found, lo)
+            shown = _keep_budget(shown + cheaper, lo, hi)[0]
+            compare = await best_compare(shown, plan, twins)
+        except Exception as e:  # never costs the answer
+            log.warning("agent: comparison with no model: %s: %s", type(e).__name__, e)
     # how many offers each step kept, for the live check: where a request with no model ends with too few
     funnel = {"understood": eng, "price_list": len(shelf), "store_search": len(found), "store_fitting": len(fitting),
               "matched": len(picks), "checked": len(shown), "sold_out": gone, "budget": [lo, hi],
@@ -8360,7 +8379,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
               "left_out": [f"{why[p.url]}: {p.title[:60]}" for p in pool if why[p.url]][:6]}
     later = _wait_text(wait)
     budget = _budget_text(lo, hi)
-    wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))]
+    wishes = [w for w in _without_budget(raw).split() if describes(w.strip(".,!?؟،()"))
+              and not (compare and wants_best(w))]
     if shown and all(p.other_model or p.other_size for p in shown):
         what = ("نفس الموديل بسعة تانية" if all(p.other_size for p in shown) else "موديلات تانية من نفس الماركة"
                 if not any(p.other_size for p in shown) else "نفس الموديل بسعة تانية وموديلات قريبة")
@@ -8370,6 +8390,9 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     elif shown:
         summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي عروض {budget + ' ' if budget else ''}من فهرس الأسعار بتاعنا "
                    f"اتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً، بس اتأكد إن الموديل هو اللي عايزه.")
+        if compare:
+            summary = (f"الموديلات الذكية مشغولة دلوقتي، فدي أعلى فئة {budget + ' ' if budget else ''}من صفحات الأسعار "
+                       f"بتاعتنا، من الأعلى فئة للأقل، ومواصفاتهم جنب بعض تحت.")
         if any(p.alternative and not p.other_model for p in shown):
             summary += " اللي عليها \"بديل\" نفس الماركة والنوع بس المقاس مش مكتوب في اسمها، فاتأكد منه."
         if wishes:  # "كاميرته حلوة": no rule can compare that, only a model
@@ -8393,7 +8416,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         "max_price": hi, "min_price": lo, "summary": summary + _budget_line(shown), "over_budget": over[:4],
         "candidates_checked": len(picks),
         "sold_out_dropped": gone, "results": [p.to_dict() for p in _ordered(shown, "")], "unchecked": unchecked,
-        "store_errors": errors or {}, "no_llm_funnel": funnel,
+        "store_errors": errors or {}, "no_llm_funnel": funnel, "compare": compare,
     }
 
 
