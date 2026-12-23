@@ -3690,7 +3690,45 @@ _DELIVERY_KEPT: OrderedDict = OrderedDict()
 
 
 def delivery_of(url: str) -> dict:
-    return _DELIVERY_KEPT.get(url) or {}
+    return _DELIVERY_KEPT.get(url) or _shop_delivery(url)
+
+
+# A Shopify shop's price check reads its small product data, never the page that says when it arrives (Kimo Store
+# writes the same days on every product). So two of its product pages are opened a day: what both say alike is the
+# shop's own delivery, for all its products; when they differ it's per product and nothing is said.
+_SHOP_DELIVERY: dict[str, dict] = {}  # host -> {"day", "pages": {address: what it said}}
+SHOP_DELIVERY_PAGES = 2
+
+
+def _shop_day() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 2 * 3600))
+
+
+def _shop_delivery(url: str) -> dict:
+    kept = _SHOP_DELIVERY.get(trust.domain(url)) or {}
+    said = list((kept.get("pages") or {}).values())
+    if kept.get("day") != _shop_day() or len(said) < SHOP_DELIVERY_PAGES or any(s != said[0] for s in said):
+        return {}
+    return said[0]
+
+
+async def _sample_shop_delivery(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str) -> None:
+    """Opens this product's page for its delivery words, when today's sample of its shop still needs one."""
+    kept = _SHOP_DELIVERY.get(trust.domain(url))
+    if not kept or kept["day"] != _shop_day():
+        kept = _SHOP_DELIVERY[trust.domain(url)] = {"day": _shop_day(), "pages": {}}
+    if url in kept["pages"] or len(kept["pages"]) >= SHOP_DELIVERY_PAGES:
+        return
+    kept["pages"][url] = {}  # (taken now: the shop's other products checked at the same time don't open theirs too)
+    try:
+        if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
+            return
+        async with _host_sem(url), sem:
+            r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
+        if r.status_code == 200:
+            kept["pages"][url] = await asyncio.to_thread(delivery.read, r.text)
+    except Exception as e:  # never costs the price check
+        log.info("agent: delivery of %s: %s", trust.domain(url), type(e).__name__)
 
 
 def _delivery_on_page(url: str, html: str) -> None:
@@ -6569,9 +6607,12 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             return (got, shopify.live_html(r.text)) if got else None
 
         async def fetch(i: int, p: Product):
+            known_shop = shopify.known(p.url)
             if (shopify.known(p.url) and (res := await shop_data(p)) is not None
                     or shopify.maybe(p.url) and (res := await shop_data(p, trying=True)) is not None):
                 checks[i] = asyncio.ensure_future(check(p, res))
+                if known_shop and not use_llm:  # (our own price pages' checks, never a shopper's search)
+                    await _sample_shop_delivery(client, sem, p.url)
                 return res
             if woo.known(p.url):  # a WooCommerce shop's product: its own live data (price, stock), not its page
                 async with _host_sem(p.url), sem:
