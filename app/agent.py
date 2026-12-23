@@ -5253,7 +5253,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                     based += _more_models(based, shelf_fits(), plan)
                 twins = await asyncio.to_thread(_twins, based, list(pool) + list(products), devices)
                 if devices and not options and _wants_variety(plan):
-                    picks, spare = _spares(shown_first, picks)
+                    picks, spare = _spares(shown_first, picks, _per_device(plan))
                 tried = [_replace(p) for p in _cheaper_twins(based, twins, minp, devices, strict)
                          ][:max(0, min(TWINS_WITH, VERIFY_MAX - len(picks)))]
             except Exception as e:  # never costs the answer
@@ -5898,11 +5898,16 @@ async def _cheapest_of_models(picks: list[Product], found: list[Product], lo=Non
 
 
 PER_DEVICE = 3     # offers of one phone checked for a request that is a choice of phones: its cheapest ones
+PER_DEVICE_BEST = 2  # ... and for "أحسن موبايل", which compares many phones (a cheaper offer elsewhere is still opened)
 TWINS_WITH = 6     # cheaper offers opened together with the results, the rest after them
 
 
-def _spares(shown: list[Product], picks: list[Product]) -> tuple[list[Product], list[Product]]:
-    """(the offers to check, the dearer offers of a phone that has PER_DEVICE cheaper ones): opening ten pages of one
+def _per_device(plan: dict) -> int:
+    return PER_DEVICE_BEST if plan.get("wants_best") else PER_DEVICE
+
+
+def _spares(shown: list[Product], picks: list[Product], per: int = PER_DEVICE) -> tuple[list[Product], list[Product]]:
+    """(the offers to check, the dearer offers of a phone that has `per` cheaper ones): opening ten pages of one
     Galaxy A56 cost the small server half a minute and gave the shopper nothing. A spare is checked after all when none
     of its phone's cheaper ones was confirmed, or the answer is short (_check_spares)."""
     count: dict[str, int] = {}
@@ -5910,7 +5915,7 @@ def _spares(shown: list[Product], picks: list[Product]) -> tuple[list[Product], 
     for p in shown + sorted(picks, key=_paid):
         if (d := device_model(p.title)) and not p.alternative:
             count[d] = count.get(d, 0) + 1
-            if count[d] > PER_DEVICE and not any(p is q for q in shown):
+            if count[d] > per and not any(p is q for q in shown):
                 spare.add(id(p))
     return [p for p in picks if id(p) not in spare], sorted((p for p in picks if id(p) in spare), key=_paid)
 
@@ -6379,6 +6384,7 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
     then, side by side with this round's page checks, instead of waiting for them too."""
     t = time.monotonic()
     pool, picks, typical = [], [], None
+    spare: list[Product] = []
     try:
         info: dict = {}
         pool, picks, _, typical, _ = await _judge(stocked, plan, raw, minp, maxp, codes, web_queries, vkey, info=info,
@@ -6400,12 +6406,17 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
         # the full check (not a quick one whose unfinished pages were opened again with the answer, live 2026-12-02:
         # Samsung A56's Amazon and B.TECH offers judged at 18 s, shown only with the answer at 65 s): each offer
         # appears the moment its page confirms it, side by side with the other stores' search
+        # (one phone's dearer offers wait for the answer, which opens them only if it needs them: live 2026-12-23,
+        # eight Galaxy A56 pages in a 94 s search)
+        if not options and _open_budget(plan) and not set_kinds(plan) and _wants_variety(plan) \
+                and _is_device_request(plan, raw):
+            picks, spare = _spares([], picks, _per_device(plan))
         shown, unchecked, gone = await checked_only(picks, options, on_checked=show) if picks else ([], [], 0)
     except Exception as e:  # the full search still runs
         log.warning("agent: first results failed: %s: %s", type(e).__name__, e)
         if handoff is not None and handoff.done() and handoff.result() is not None:
             # judged already (the web offers' judge counts on that): its picks are checked with the full answer
-            return {"pool": pool, "shown": [], "later": picks, "gone": 0, "typical": typical, "unchecked": []}
+            return {"pool": pool, "shown": [], "later": picks + spare, "gone": 0, "typical": typical, "unchecked": []}
         _hand(handoff, None)
         return None
     finally:
@@ -6419,7 +6430,7 @@ async def _first_results(stocked: list[Product], plan: dict, raw: str, minp, max
         _preview(shown, plan, raw, options, FIRST_NOTE, grow=False)
     # an offer its page didn't confirm in the full check isn't checked a second time with the answer (it rarely
     # confirms then, and the shopper waited for it): never shown, like any other
-    return {"pool": pool, "shown": shown, "later": [], "gone": gone, "typical": typical, "unchecked": unchecked}
+    return {"pool": pool, "shown": shown, "later": spare, "gone": gone, "typical": typical, "unchecked": unchecked}
 
 
 FIRST_NOTE = "دي أول عروض من المتاجر الكبيرة واتأكدنا من سعرها، ولسه بدور في باقي المتاجر..."
