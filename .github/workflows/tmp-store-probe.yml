@@ -1,0 +1,14 @@
+name: tmp store probe
+on:
+  push:
+    branches: [feature/kaza-store]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m scripts.store_probe "https://kaza.com.eg/en/mobile-tablet/mobile-phones.html" "https://kaza.com.eg/en/mobile-tablet/mobile-phones.html?p=2" "https://kaza.com.eg/en/computers/laptops.html" "https://kaza.com.eg/en/home-appliances/large-home-appliances.html"
