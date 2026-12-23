@@ -78,3 +78,22 @@ def test_best_compare(monkeypatch):
     assert got["rows"] == [["المعالج", "Exynos 1580", "Dimensity 8400"], ["الكاميرا", "50MP OIS", "؟"]]  # no prices
     assert "Poco" in got["pick"] and "Copy" not in asked[0]
     assert asyncio.run(agent.best_compare(picks[:2], {})) is None  # one model: nothing to compare
+
+
+def test_compare_from_the_cards_when_no_model_answers(monkeypatch):
+    picks = [P(24769, "Xiaomi Redmi Note 15 Pro , 256 GB , 12 GB , 5G , Dual-SIM - Black", rank=0),
+             P(25999, "Samsung Galaxy A56 5G 8GB RAM 1TB", rank=1)]
+    picks[0].note = "قيمة عالية في الفئة دي"
+
+    async def fail(prompt, **kw):
+        raise TimeoutError
+    monkeypatch.setattr(agent.llm, "ask_json", fail)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    got = asyncio.run(agent.best_compare(picks, {}))
+    assert got["rows"][0] == ["الرام والمساحة", "12 جيجا رام / 256 جيجا", "8 جيجا رام / 1 تيرا"]
+    assert got["rows"][1] == ["ليه يناسبك", "قيمة عالية في الفئة دي", "؟"] and got["pick"] == ""
+
+    async def other_shape(prompt, **kw):
+        return {"table": {"rows": [{"name": "المعالج", "cells": ["Snapdragon 7s Gen 4", "Exynos 1580"]}]}}
+    monkeypatch.setattr(agent.llm, "ask_json", other_shape)
+    assert asyncio.run(agent.best_compare(picks, {}))["rows"] == [["المعالج", "Snapdragon 7s Gen 4", "Exynos 1580"]]
