@@ -239,6 +239,7 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
   Map<String, dynamic>? _d;
   String? _error;
   late String _path = widget.path;
+  RangeValues? _range; // the price band the shopper picked (null: every price)
 
   @override
   void initState() {
@@ -261,6 +262,7 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
     setState(() {
       _path = path;
       _d = null;
+      _range = null;
     });
     _load();
   }
@@ -276,7 +278,13 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
 
   Widget _body(Map<String, dynamic> d) {
     final cs = Theme.of(context).colorScheme;
-    final items = _maps(d['items']);
+    final all = _maps(d['items']);
+    final lo = (asNum(d['low']) ?? 0).floorToDouble(), hi = (asNum(d['high']) ?? 0).ceilToDouble();
+    // a refresh can move the section's lowest and highest price: the picked band stays inside them
+    final range = RangeValues((_range?.start ?? lo).clamp(lo, hi).toDouble(), (_range?.end ?? hi).clamp(lo, hi).toDouble());
+    final items = _range == null
+        ? all
+        : all.where((i) => (asNum(i['price']) ?? 0) >= range.start && (asNum(i['price']) ?? 0) <= range.end).toList();
     final ch = (d['children'] as Map?)?.cast<String, dynamic>() ?? {};
     final section = d['section']?.toString() ?? '';
     final brands = _maps(ch['brand']), sizes = _maps(ch['size']);
@@ -322,6 +330,20 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
       if (d['advice'] is Map) ...[const SizedBox(height: 12), _Advice((d['advice'] as Map).cast<String, dynamic>())],
       chips('البراند', brands),
       chips('المقاس', sizes),
+      if (all.length > 2 && hi > lo) ...[
+        const SizedBox(height: 12),
+        Text('السعر من ${money(range.start)} لـ ${money(range.end)}',
+            style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
+        RangeSlider(
+          values: range,
+          min: lo,
+          max: hi,
+          divisions: 40,
+          labels: RangeLabels(money(range.start), money(range.end)),
+          onChanged: (v) => setState(() => _range = v),
+        ),
+        if (items.isEmpty) const Text('مفيش منتج في السعر ده. وسّع السعر شوية.'),
+      ],
       const SizedBox(height: 14),
       for (final i in items) ...[ProductRow(i), const SizedBox(height: 8)],
       const SponsoredBox('prices', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
@@ -457,6 +479,21 @@ class _ProductScreenState extends State<ProductScreen> {
               : 'أرخص سعر اتأكدنا منه: ${money(asNum(offers.first['price']))} في ${offers.first['store_name']}'
                   '${offers.length > 1 ? '، من ${countAr(offers.length, 'عرض')} في ${countAr(stores, 'متجر')}.' : '.'}',
           style: TextStyle(color: cs.onSurfaceVariant, height: 1.5)),
+      if (_maps(d['sizes']).isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final z in _maps(d['sizes']))
+            ChoiceChip(
+              label: Text('${z['label']} · ${money(asNum(z['price']))}'),
+              selected: z['slug'] == d['slug'],
+              onSelected: (_) {
+                if (z['slug'] == d['slug']) return;
+                Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+                    builder: (_) => ProductScreen(z['slug'].toString(), z['name']?.toString() ?? '')));
+              },
+            ),
+        ]),
+      ],
       if (d['market'] is Map) ...[const SizedBox(height: 12), _MarketBox(Map<String, dynamic>.from(d['market'] as Map))],
       const SizedBox(height: 14),
       for (var n = 0; n < offers.length; n++) ...[_OfferBox(offers[n], best: n == 0 && offers.length > 1), const SizedBox(height: 10)],
