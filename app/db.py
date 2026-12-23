@@ -1809,8 +1809,10 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     # brands in turn (each brand's newest first): newest-first alone filled the page with the brand read last, so
     # every filter seemed to show the same products (live 2026-12-13). Within a turn the brands read last come first
     # (the shops are read in no fixed order): by name, the brands starting with A led every page
-    return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY seen_at DESC, url) "
-                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY {said}turn, seen_at DESC, domain "
+    # products the shop gave no picture last (an empty box among photos looks broken, live 2026-12-23)
+    bare = "CASE WHEN COALESCE(image, '') = '' THEN 1 ELSE 0 END"
+    return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY {bare}, seen_at DESC, url) "
+                 f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY {bare}, {said}turn, seen_at DESC, domain "
                  "LIMIT ? OFFSET ?", (*args, limit, skip), _BP_COLS)
 
 

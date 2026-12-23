@@ -124,7 +124,7 @@ def test_the_app_tab_has_the_same_and_doesnt_call_browsing_a_search_limit():
     tab = (ROOT / "mobile/lib/screens/brands.dart").read_text(encoding="utf-8")
     assert "_pick('season'" in tab and "resizeToAvoidBottomInset: false" in tab and "ارجع لفوق" in tab
     # shop's card-sized picture first, then our copy; brand name on the picture
-    assert "_try == 0 ? u : imgUrl(u)" in tab and "p['brand'].toString()" in tab
+    assert "[u, imgUrl(u)]" in tab and "p['brand'].toString()" in tab
     assert "cacheWidth" in (ROOT / "mobile/lib/widgets/common.dart").read_text(encoding="utf-8")
 
 

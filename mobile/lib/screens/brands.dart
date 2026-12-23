@@ -1,6 +1,8 @@
 // Egyptian local clothing brands in one place, like the site's /brands page (GET /api/brands): every product with its
 // price and the sizes for sale, read from the brand's own shop. Filters, a search box that understands "هودي حريمي XL",
 // a photo button for look-alike products, and the Instagram-only brands as links without a price.
+import 'dart:async';
+
 import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -667,8 +669,10 @@ class _BrandCard extends StatelessWidget {
   }
 }
 
-/// A product photo filling its box (clothes look best cropped to the frame); the store's picture first, then our
-/// copy, then an icon.
+/// A product photo filling its box (clothes look best cropped to the frame). Shopify pictures come at card size from
+/// the shop; other shops' pictures through the free wsrv.nl resizer, which sometimes takes 20 s or more and never
+/// fails (live 2026-12-23: blank cards). So: the given picture, and for a resized one after [_wait] without a
+/// picture the shop's own one straight from the shop, then our copy (our server's bandwidth is small), then an icon.
 class _Photo extends StatefulWidget {
   const _Photo(this.url);
   final String? url;
@@ -677,25 +681,72 @@ class _Photo extends StatefulWidget {
   State<_Photo> createState() => _PhotoState();
 }
 
+const _resizer = 'https://wsrv.nl/?url=';
+const _wait = Duration(seconds: 6);
+
+/// The shop's own picture behind a resized address (as app/brands.original_image).
+String shopImage(String u) {
+  if (!u.startsWith(_resizer)) return u;
+  return Uri.parse(u).queryParameters['url'] ?? u;
+}
+
 class _PhotoState extends State<_Photo> {
   int _try = 0;
+  Timer? _timer;
+  bool _shown = false;
+
+  List<String> _steps(String u) {
+    final shop = shopImage(u);
+    return shop == u ? [u, imgUrl(u)] : [u, shop, imgUrl(shop)];
+  }
+
+  void _next() {
+    _timer?.cancel();
+    _timer = null;
+    if (mounted) setState(() => _try++);
+  }
+
+  @override
+  void didUpdateWidget(_Photo old) {
+    super.didUpdateWidget(old);
+    if (old.url != widget.url) {
+      _timer?.cancel();
+      _timer = null;
+      _try = 0;
+      _shown = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final u = widget.url ?? '';
     final icon = Center(child: Icon(Icons.checkroom_outlined, size: 40, color: Theme.of(context).colorScheme.onSurfaceVariant));
-    if (!u.startsWith('http') || _try > 1) return icon;
-    final src = _try == 0 ? u : imgUrl(u);
+    final steps = _steps(u);
+    if (!u.startsWith('http') || _try >= steps.length) return icon;
+    final src = steps[_try];
+    if (src.startsWith(_resizer) && !_shown && _timer == null) _timer = Timer(_wait, _next);
     return LayoutBuilder(
       builder: (context, box) => Image.network(
         src,
         key: ValueKey(src),
         fit: BoxFit.cover,
         cacheWidth: (box.maxWidth * MediaQuery.devicePixelRatioOf(context)).round().clamp(120, 900),
+        frameBuilder: (context, child, frame, _) {
+          if (frame != null && !_shown) {
+            _shown = true;
+            _timer?.cancel();
+            _timer = null;
+          }
+          return child;
+        },
         errorBuilder: (_, _, _) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) setState(() => _try++);
-          });
+          WidgetsBinding.instance.addPostFrameCallback((_) => _next());
           return icon;
         },
       ),

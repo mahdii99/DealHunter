@@ -5375,14 +5375,23 @@ def _pic(url: str | None, alt: str = "", icon: str = "🛍️", ours: bool = Fal
     from urllib.parse import quote
     if not str(url or "").startswith("https://") or extract.site_wide_image(url):  # (a store's logo: the icon)
         return f'<span class="ph" aria-hidden="true">{icon}</span>'
-    copy = f"/img?u={quote(url, safe='')}"
+    shop = brands.original_image(url)  # a brand picture resized by wsrv.nl: the shop's own picture behind it
+    copy = f"/img?u={quote(shop, safe='')}"
     store = url.replace(" ", "%20")  # the fallbacks are listed with spaces between them
     first, alts = (copy, [store, copy + "&r=1"]) if ours else (store, [copy, copy + "&r=1"])
+    slow = ""
+    if shop != url and not ours:
+        # The free resizer sometimes takes 20 s or more for a picture (live 2026-12-23: brand cards stayed blank, no
+        # error to fall back on). Next comes the shop's own picture straight from the shop, then our copy (our server's
+        # monthly bandwidth is small); data-slow: PIC_JS moves on when the resizer hasn't answered in a few seconds.
+        alts = [shop.replace(" ", "%20"), copy, copy + "&r=1"]
+        slow = ' data-slow="1"'
     return (f'<img src="{e(first)}" alt="{e(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" '
-            f'data-alt="{e(" ".join(alts))}" data-ph="{icon}" onerror="picFail(this)" onload="picOk(this)">')
+            f'data-alt="{e(" ".join(alts))}" data-ph="{icon}"{slow} onerror="picFail(this)" onload="picOk(this)">')
 
 
-# picFail/picOk for _pic: in the head of every page, so they're there before any picture loads or fails
+# picFail/picOk for _pic: in the head of every page, so they're there before any picture loads or fails; data-slow
+# pictures (the free resizer) that show no picture after PIC_WAIT ms in view move on to the next address
 def _aff_note() -> str:
     """The commission disclosure under every page with store links, once any store link carries our code. Amazon
     Associates asks for its own sentence wherever its links are, and that its price at checkout is the one that counts."""
@@ -5418,7 +5427,11 @@ fetch('/api/event',{method:'POST',body:b,headers:{'Content-Type':'application/js
 PIC_JS = """<script>function picFail(i){var n=+(i.dataset.n||0),a=(i.dataset.alt||'').split(' ').filter(Boolean);
 i.dataset.n=n+1;if(n<a.length){if(n)setTimeout(function(){i.src=a[n]},2500);else i.src=a[0];return}
 var b=i.parentNode;if(b)i.insertAdjacentHTML('afterend','<span class="ph" aria-hidden="true">'+(i.dataset.ph||'🛍️')+'</span>');i.remove()}
-function picOk(i){if(i.naturalWidth&&i.naturalWidth<16&&i.naturalHeight<16)picFail(i)}</script>"""
+function picOk(i){i.removeAttribute('data-slow');if(i.naturalWidth&&i.naturalWidth<16&&i.naturalHeight<16)picFail(i)}
+setInterval(function(){var t=Date.now(),h=innerHeight;document.querySelectorAll('img[data-slow]').forEach(function(i){
+if(i.complete&&i.naturalWidth){i.removeAttribute('data-slow');return}var r=(i.parentNode||i).getBoundingClientRect();
+if(!r.width||r.bottom<0||r.top>h)return;var s=+(i.dataset.s||0);if(!s){i.dataset.s=t;return}
+if(t-s>PIC_WAIT){i.removeAttribute('data-slow');picFail(i)}})},1000);var PIC_WAIT=6000</script>"""
 
 
 def _spec_line(sheet: dict, category: str, en: bool = False) -> str:
