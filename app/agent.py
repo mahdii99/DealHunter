@@ -6829,7 +6829,7 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         # cheapest one further down (live 2026-12-23: "cheapest 17,777" over a Galaxy A17 first for the best phone)
         best = min(ranked, key=lambda p: (_size_unsure(p), bool(p.unconfirmed), p.fit_rank, _paid(p)))
         lead = (f"{RANKED_LEAD} {_short_name(best.title)} بـ {_paid(best):,.0f} في {best.store}، "
-                f"وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي.")
+                f"بسعر اتأكدنا منه من صفحة المتجر.")  # (not "now": some come from our price pages, checked hours ago)
     else:
         best = min(sure or [p for p in exact if not _doubtful(p)] or exact, key=_paid)
         lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
@@ -6846,7 +6846,7 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
 # the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
 _LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر|مالقيناش جديد بالشروط دي) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
                    r"|(?:أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?"
-                   r"|رتبتهم من الأنسب ليك للأقل، وأولهم .+? بـ [\d,]+ في .+?، وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي"
+                   r"|رتبتهم من الأنسب ليك للأقل، وأولهم .+? بـ [\d,]+ في .+?، (?:بسعر اتأكدنا منه من صفحة المتجر|وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي)"
                    r")(?:، بس لسه اتأكد من .+? على صفحته)?\.(?=\s|$)"
                    r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
