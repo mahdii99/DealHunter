@@ -3920,7 +3920,18 @@ def _varied(products: list[Product], plan: dict | None, per_model: int) -> list[
         k = _model_key(p.title, plan)
         per[k] = per.get(k, 0) + 1
         (first if per[k] <= per_model else rest).append(p)
-    return first + rest
+    return _top_first(first, plan) + rest if plan and plan.get("wants_best") else first + rest
+
+
+def _top_first(products: list[Product], plan: dict | None) -> list[Product]:
+    """For "أحسن موبايل من 20 لـ 40 ألف": the models the market sells in the top of the budget first, each by its
+    cheapest offer (a dear storage of a cheap phone doesn't make it one). Cheapest first, the places ran out before
+    the strongest phones (live 2026-12-23: a Poco X8 Pro at 39,990 in one answer and not in the next)."""
+    low: dict[str, float] = {}
+    for p in products:
+        k = _model_key(p.title, plan)
+        low[k] = min(low.get(k, _paid(p)), _paid(p))
+    return sorted(products, key=lambda p: (-low[_model_key(p.title, plan)], _paid(p)))
 
 
 def _candidates(pool: list[Product], plan: dict | None = None) -> list[Product]:
@@ -5711,12 +5722,12 @@ def _more_models(picks: list[Product], shelf: list[Product], plan: dict) -> list
         if not p.alternative and not any(_model_keys(p, plan) & k for k in seen):
             seen.append(_model_keys(p, plan))
     out: list[Product] = []
-    tops = 0
-    for p in shelf:
-        if len(seen) >= BEST_MODELS and tops >= BEST_TOP:
+    # (the top by price, whatever the planner suggested: its picks come first in the shelf)
+    tops = {id(p) for p in _top_first(_varied(shelf, {**plan, "need_based": True}, 1), plan)[:BEST_TOP]}
+    for p in [p for p in shelf if id(p) in tops] + [p for p in shelf if id(p) not in tops]:
+        if len(seen) >= BEST_MODELS and id(p) not in tops:
             break
         k = _model_keys(p, plan)
-        tops += 1
         if not any(k & s for s in seen):
             seen.append(k)
             out.append(p)
@@ -7548,6 +7559,7 @@ _SEARCH_NOISE = {"price", "prices", "egypt", "سعر", "اسعار", "أسعار
                  "best", "buy", "online", "جنيه", "تحت", "عايز"}
 
 
+INDEX_ROWS = 300  # products of our price list read for a request
 INDEX_MAX = 12  # offers of the index shown first (checked on their pages) before any judge
 
 
@@ -7570,7 +7582,14 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     from . import pages  # (pages imports this module)
     sections = tuple(c for c, rx in pages._KIND_RE.items() if rx.search(kind))
     rows = _db_safe(db.catalog_like, words, market.current().code, time.time() - catalog.FRESH_HOURS * 3600,
-                    300, time.time() - catalog.FOUND_DAYS * 86400, sections, minp, maxp) or []
+                    INDEX_ROWS, time.time() - catalog.FOUND_DAYS * 86400, sections, minp, maxp) or []
+    best = bool(plan.get("wants_best"))
+    if best and maxp and len(rows) >= INDEX_ROWS:  # (the newest ones only: the top of the budget is read for itself)
+        have = {r["url"] for r in rows}
+        rows += [r for r in _db_safe(db.catalog_like, words, market.current().code,
+                                     time.time() - catalog.FRESH_HOURS * 3600, INDEX_ROWS,
+                                     time.time() - catalog.FOUND_DAYS * 86400, sections,
+                                     max(minp or 0, WORTH_SHARE * maxp), maxp) or [] if r["url"] not in have]
     kind_words = set(kind.split())
     want_kinds = kinds_in(kind)
     want_part = wants_accessory(kind)
@@ -7619,7 +7638,7 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     # cheapest phones of the kind (live 2026-11-26: entry phones shown for a camera request)
     # Only when the picked products give enough offers: 2 of them alone left a study laptop under 20,000 with 1
     # result while 14 other laptops in the budget waited (live 2026-12-10); the judge still decides which fit
-    fits = [p for p in out if _suggested(p.title, plan)] if plan.get("need_based") else []
+    fits = [p for p in out if _suggested(p.title, plan)] if plan.get("need_based") and not best else []
     if len(fits) >= MIN_RESULTS:
         out = fits
     elif fits:
@@ -7631,7 +7650,8 @@ def _index_offers(plan: dict, minp=None, maxp=None) -> list[Product]:
     cap = PER_STORE_FIRST // 2 if len(stores) > 1 else INDEX_MAX
     by_store: dict[str, int] = {}
     picked = []
-    for p in _varied(out, plan, PER_MODEL_SHOWN):
+    # ("أحسن موبايل": one offer a model, for more models; their cheaper offers are looked up later)
+    for p in _varied(out, plan, 1 if best else PER_MODEL_SHOWN):
         if by_store.get(p.store, 0) < cap:
             by_store[p.store] = by_store.get(p.store, 0) + 1
             picked.append(p)

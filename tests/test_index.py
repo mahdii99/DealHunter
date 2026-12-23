@@ -393,3 +393,35 @@ def test_renewed_laptops_whose_titles_name_no_kind_are_still_laptops():
     assert g("Dell OptiPlex 7010 Desktop Core i5 8GB", "laptops") is None  # a desktop on a computers page
     assert g("Lenovo ThinkCentre M70q Tiny Mini PC Core i5 8GB", "laptops") is None
     assert g("HP EliteBook 840 G3", "laptops") is None  # no kind, no specs: not sure
+
+
+def test_best_phone_checks_the_top_of_the_budget_not_its_cheapest(monkeypatch):
+    """Live 2026-12-23: "أحسن موبايل من 20 لـ 40 ألف" had a Poco X8 Pro at 39,990 in one answer and not in the next:
+    the twelve places went to the cheapest phones of the budget."""
+    cheap = [(f"Samsung Galaxy A{20 + i} 5G 256GB", 20100 + i * 100) for i in range(14)]
+    strong = [("Xiaomi Poco X8 Pro 5G 512GB", 39990), ("Samsung Galaxy S26 FE 256GB", 39865), ("Xiaomi 17T 256GB", 38800)]
+    dear_cheap = [("Samsung Galaxy A21 5G 512GB", 39000)]
+    rows = [{"url": f"https://www.jumia.com.eg/p-{i}.html" if i % 2 else f"https://btech.com/p/{i}",
+             "store": "Jumia" if i % 2 else "B.TECH", "title": t, "price": p}
+            for i, (t, p) in enumerate(cheap + strong + dear_cheap)]
+    db.save_catalog(rows, "EG", "phones")
+    db.save_understood([(r["url"], json.dumps({"kind": "smartphone"}), "موبايل") for r in rows])
+    plan = {"product": {"kind": "smartphone"}, "need_based": True, "min_price": 20000, "max_price": 40000}
+    got = [p.price for p in agent._index_offers({**plan, "wants_best": True, "suggested_products": [
+        "Samsung Galaxy A20", "Samsung Galaxy A21", "Samsung Galaxy A22", "Samsung Galaxy A23"]}, 20000, 40000)]
+    assert got[:3] == [39990, 39865, 38800] and 39000 not in got  # (a dear storage of a cheap phone isn't the top)
+    assert min(agent._index_offers(plan, 20000, 40000), key=lambda p: p.price).price == 20100  # other needs as before
+    # more products than one read brings: the top of the budget is still there
+    monkeypatch.setattr(agent, "INDEX_ROWS", 4)
+    db.save_catalog([r for r in rows if r["price"] < 24000], "EG", "phones")  # (seen last)
+    assert [p.price for p in agent._index_offers({**plan, "wants_best": True}, 20000, 40000)][:3] == [39990, 39865, 38800]
+
+
+def test_the_price_pages_top_joins_whatever_the_planner_suggested():
+    P = lambda price, title: agent.Product("Jumia", title, price, f"https://jumia.com.eg/{price}")
+    names = [f"Samsung Galaxy A{n}" for n in (31, 32, 33, 34, 35, 36)]
+    picks = [P(20000 + i, n + " 256GB") for i, n in enumerate(names)]
+    shelf = [P(21000 + i, n + " 128GB") for i, n in enumerate(names)] + [
+        P(39865, "Samsung Galaxy S26 FE 256GB"), P(38800, "Xiaomi 17T 256GB"), P(22000, "Realme C85 256GB")]
+    plan = {"wants_best": True, "suggested_products": names}
+    assert [p.price for p in agent._more_models(picks, shelf, plan)] == [39865, 38800, 22000]
