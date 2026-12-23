@@ -1073,7 +1073,16 @@ CATALOG_OVERLAP = 900  # seconds re-asked before the last read (see catalog_sinc
 
 
 def catalog_since(market: str, since: float) -> list[dict]:
-    """The big stores' products read from their category pages since then (not offers searches found).
+    """catalog_since_iter's rows as a list (see there)."""
+    return list(catalog_since_iter(market, since))
+
+
+def catalog_since_iter(market: str, since: float):
+    """Yields the rows one at a time (a dict each): a job that keeps only some of them (the price pages) never holds
+    a dict for every row of the price list at once (live 2026-12-22: the free server ran out of its 512 MB right as
+    the price pages job read the whole list).
+
+    The big stores' products read from their category pages since then (not offers searches found).
 
     Deals and product pages read this every hour or two, and reading all of it every time (~12,000 rows) was ~40% of
     what the free plan lets leave the database in a month. So the server keeps the last CATALOG_KEEP_HOURS in memory
@@ -1084,7 +1093,9 @@ def catalog_since(market: str, since: float) -> list[dict]:
     if since < now - CATALOG_KEEP_HOURS * 3600:  # an older window (a rare check): straight from the database
         rows = _db.run(f"SELECT {', '.join(_CATALOG_COLS)} FROM catalog "
                        "WHERE market = ? AND seen_at > ? AND category <> 'found'", (market, since))
-        return [dict(zip(_CATALOG_COLS, r)) for r in rows]
+        for r in rows:
+            yield dict(zip(_CATALOG_COLS, r))
+        return
     with _CATALOG_LOCK:  # one reader at a time (never taken while holding the database's own lock)
         for attempt in (1, 2):
             gen = _MEM_GEN[0]
@@ -1099,7 +1110,9 @@ def catalog_since(market: str, since: float) -> list[dict]:
         old = now - CATALOG_KEEP_HOURS * 3600
         mem["rows"] = {u: r for u, r in mem["rows"].items() if (r[at] or 0) > old}
         _CATALOG_MEM[market] = mem
-        return [dict(zip(_CATALOG_COLS, r)) for r in mem["rows"].values() if (r[at] or 0) > since]
+        picked = [r for r in mem["rows"].values() if (r[at] or 0) > since]  # (the tuples themselves: no copies)
+    for r in picked:  # (outside the lock: the caller works between rows)
+        yield dict(zip(_CATALOG_COLS, r))
 
 
 def _catalog_changes(market: str, now: float) -> tuple[dict, list]:

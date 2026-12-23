@@ -107,6 +107,29 @@ async def shopper_first() -> None:
     while _LIVE > 0 and waited < SHOPPER_FIRST_WAIT:
         await asyncio.sleep(0.5)
         waited += 0.5
+    await memory_room()
+
+
+MEMORY_SOFT_MB = float(os.getenv("MEMORY_SOFT_MB", "400"))  # the free server has 512 MB: background work waits above
+MEMORY_WAIT = 120  # seconds a piece of background work waits at most for memory to come back
+_MEM_NOTE = {"at": 0.0}
+
+
+async def memory_room() -> None:
+    """Background work waits here while the server is near its memory limit: what's already running finishes and
+    gives its memory back before the next page is opened or read (Render: "exceeded its memory limit", the
+    instance restarted, 2026-12-22). Never longer than MEMORY_WAIT: then it goes on."""
+    from .utils import give_back_memory, rss_mb
+    if not MEMORY_SOFT_MB or rss_mb() < MEMORY_SOFT_MB:
+        return
+    t = time.monotonic()
+    await asyncio.get_running_loop().run_in_executor(None, give_back_memory)
+    while (mb := rss_mb()) >= MEMORY_SOFT_MB and time.monotonic() - t < MEMORY_WAIT:
+        await asyncio.sleep(1)
+    if time.time() - _MEM_NOTE["at"] > 60:
+        _MEM_NOTE["at"] = time.time()
+        log.warning("background work waited %.0f s for memory (%.0f MB now, soft limit %.0f MB)",
+                    time.monotonic() - t, mb, MEMORY_SOFT_MB)
 
 
 BUSY_TEXT = "الموديلات المجانية مشغولة دلوقتي"

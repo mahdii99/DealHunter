@@ -7849,6 +7849,26 @@ def _probe_options(html: str) -> dict:
     return {"choices": choices[:600], "variants": extract_mod.variant_stock(html)[:15], "marks": marks}
 
 
+def _probe_read(url: str, r: httpx.Response, wanted: str) -> dict:
+    """What probe_pages tells about one answer of a page (CPU work: run in a worker thread)."""
+    page = r.text[:MAX_PAGE_CHARS]
+    robot = _is_robot_check(page)
+    out = {"status": r.status_code, "bytes": len(r.content), "robot_check": robot,
+           "products": len(extract_products(page, trust.store_name(url), str(r.url))),
+           "title": extract_mod.page_title(page)[:100] if r.status_code == 200 else ""}
+    if r.status_code == 200 and not robot:  # how the page shows its sizes/colors
+        out["options"] = _probe_options(page)
+        # what a result check's LLM read gets from this page (`wanted`: the size/color asked for), and the
+        # prices of its own product data: shows why a read found no price
+        html = _trim_page(page)
+        title = extract_mod.page_title(html)
+        text, _, _ = _main_price_text(url, html, title, wanted)
+        out["read_text"] = text[:4000]
+        out["data_prices"] = [(p.title[:60], p.price, p.in_stock) for p in
+                              extract_products(html, trust.store_name(url), str(r.url))[:6]]
+    return out
+
+
 async def probe_pages(urls: list[str], wanted: str = "") -> dict:
     """For the store pages check (main.py /api/cron/page-probe): how each page answers this server, both ways we ask
     (browser-like and our crawler name) and through the reader service, plus what we remember about its site.
@@ -7872,20 +7892,10 @@ async def probe_pages(urls: list[str], wanted: str = "") -> dict:
             if isinstance(r, Exception):
                 row[name] = {"error": type(r).__name__, "seconds": secs}
                 continue
-            row[name] = {"status": r.status_code, "seconds": secs, "bytes": len(r.content),
-                         "robot_check": _is_robot_check(r.text),
-                         "products": len(extract_products(r.text, trust.store_name(url), str(r.url))),
-                         "title": extract_mod.page_title(r.text)[:100] if r.status_code == 200 else ""}
-            if r.status_code == 200 and not _is_robot_check(r.text):  # how the page shows its sizes/colors
-                row[name]["options"] = _probe_options(r.text)
-                # what a result check's LLM read gets from this page (`wanted`: the size/color asked for), and the
-                # prices of its own product data: shows why a read found no price
-                html = _trim_page(r.text[:MAX_PAGE_CHARS])
-                title = extract_mod.page_title(html)
-                text, _, _ = await asyncio.to_thread(_main_price_text, url, html, title, wanted)
-                row[name]["read_text"] = text[:4000]
-                row[name]["data_prices"] = [(p.title[:60], p.price, p.in_stock) for p in
-                                            extract_products(html, trust.store_name(url), str(r.url))[:6]]
+            # every read of the page in a worker thread: a big home page read on the event loop held the server
+            # past Render's 5 s health check (live 2026-12-22, a new store's pages checked)
+            row[name] = await asyncio.to_thread(_probe_read, url, r, wanted)
+            row[name]["seconds"] = secs
         r, secs = await timed(fetchers._jina_response(client, url))
         row["reader"] = ({"error": type(r).__name__, "seconds": secs} if isinstance(r, Exception)
                          else {"status": r.status_code, "chars": len(r.text), "seconds": secs, "start": r.text[:200]})
