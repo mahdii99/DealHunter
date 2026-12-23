@@ -20,9 +20,9 @@ KNOWN_STORES = {
     "elboghdadystore.com": "El Boghdady", "dream2000.com": "Dream 2000",
     # beauty and personal care
     "sourcebeauty.com": "Source Beauty", "bloompharmacy.com": "Bloom Pharmacy", "drdawoodstore.com": "Dr.Dawood",
-    "feel22.com": "Feel22",
+    "feel22.com": "Feel22", "pinkngreens.com": "Pinkngreens",
 }
-BEAUTY_STORES = ("sourcebeauty.com", "bloompharmacy.com", "drdawoodstore.com", "feel22.com")
+BEAUTY_STORES = ("sourcebeauty.com", "bloompharmacy.com", "drdawoodstore.com", "feel22.com", "pinkngreens.com")
 # Well-known retail sites: the agent searches them as one group and every other shop as a second group,
 # so the big names can't crowd the smaller (often cheaper) shops out of the results.
 # (beauty shops are searched for beauty products only: agent.BEAUTY_SEARCHES, and when the LLM names them)

@@ -2764,7 +2764,8 @@ STORE_SEARCHES = {"EG": ["https://www.amazon.eg/s?k={q}&language=en_AE", "https:
 # beauty and personal-care shops searched too when the request is for one of those products (Shopify shops answer a
 # public search address with their products as data, app/stores/shopify.py)
 BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https://www.bloompharmacy.com" + shopify.SUGGEST,
-                          "https://drdawoodstore.com" + shopify.SUGGEST, "https://eg.feel22.com" + shopify.SUGGEST]}
+                          "https://drdawoodstore.com" + shopify.SUGGEST, "https://eg.feel22.com" + shopify.SUGGEST,
+                          "https://www.pinkngreens.com" + shopify.SUGGEST]}
 # electronics and appliance shops searched too when the request is for one of those (mahdy 2026-12-22: Dream 2000,
 # good prices and offers on electronics). Its English pages ("/en") name the products in English, like our searches
 ELECTRONICS_SEARCHES = {"EG": ["https://dream2000.com/en" + shopify.SUGGEST]}

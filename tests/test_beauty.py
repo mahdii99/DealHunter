@@ -328,3 +328,11 @@ def test_dream2000_is_read_and_searched_for_electronics():
     assert trust.store_name("https://dream2000.com/en/products/galaxy-a17") == "Dream 2000"
     assert agent.is_electronics("Samsung Galaxy A17") and agent.is_electronics("Sharp refrigerator")
     assert not agent.is_electronics("Dior Sauvage perfume")
+
+
+def test_pinkngreens_is_read_and_searched():
+    """mahdy 2026-12-23: Pinkngreens (cosmetics) on the deals page and in beauty searches."""
+    assert "pinkngreens.com/collections/skin-care" in catalog.CATEGORIES["skincare"]["stores"]["pinkngreens.com"]
+    assert any("pinkngreens.com/search/suggest.json" in u for u in agent.BEAUTY_SEARCHES["EG"])
+    assert trust.store_name("https://www.pinkngreens.com/products/x") == "Pinkngreens"
+    assert "pinkngreens.com" not in trust.FAMOUS_SITES
