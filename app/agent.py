@@ -5508,6 +5508,12 @@ def device_model(title: str) -> str:
     return ""
 
 
+def _device_name(title: str) -> str:
+    """"Samsung Galaxy A57" from "Samsung Galaxy A57 5G Android Smartphone, 256GB Storage, 8GB RAM": a column's name."""
+    a = catalog.guess_attrs(title or "", "phones") or catalog.guess_attrs(title or "", "tablets")
+    return f"{a['brand']} {a['line']}" if a else _short_name(title)
+
+
 def _network(title: str) -> str:
     return "5g" if re.search(r"\b5g\b", title or "", re.I) else "4g" if re.search(r"\b(?:4g|lte)\b", title or "", re.I) \
         else ""
@@ -5727,6 +5733,11 @@ async def best_compare(picks: list[Product], plan: dict, twins: list[Product] | 
             models[at].append(p)
     if len(models) < 2:
         return None
+    if not plan.get("requirements"):
+        for p in fits:
+            if device_model(p.title):  # its title says which phone it is and nothing else was asked for: nothing is
+                # left to confirm (live 2026-12-23: a Galaxy A57 the comparison put third was shown after 22 cards)
+                p.unconfirmed = False
     for offers in models:
         offers.sort(key=lambda p: (bool(p.unconfirmed), _size_unsure(p), _paid(p)))
     # the ones the judge ranked, then the dearest: past COMPARE_POOL models, those are the ones left out last
@@ -5797,7 +5808,7 @@ async def best_compare(picks: list[Product], plan: dict, twins: list[Product] | 
             rows.append(["ليه يناسبك"] + [(p.note or "؟")[:90] for p in cols])
     if not rows:
         return None
-    return {"urls": [p.url for p in cols], "names": [_short_name(p.title) for p in cols], "rows": rows[:6],
+    return {"urls": [p.url for p in cols], "names": [_device_name(p.title) for p in cols], "rows": rows[:6],
             "pick": pick, "from_pages": len(real) >= 2}
 
 
@@ -6976,7 +6987,8 @@ RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
 def _short_name(title: str) -> str:
     """A card's name short enough for a sentence: up to its first separator, at most 8 words."""
     name = re.split(r"\s+[-–|،,(]\s*|\s*[|(]", title or "")[0].strip()
-    return " ".join(name.split()[:8]) or (title or "")[:60]
+    name = re.sub(r"(?:\s+(?:with|and|for|مع|و))+$", "", " ".join(name.split()[:8]), flags=re.I)  # "... X8 Pro 5G with (gift)"
+    return name or (title or "")[:60]
 
 
 def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
