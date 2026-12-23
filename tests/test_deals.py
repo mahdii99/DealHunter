@@ -588,3 +588,33 @@ def test_an_empty_deals_page_is_not_kept_by_browsers():
     from app import main
     page = TestClient(main.app).get("/deals")
     assert "لسه مفيش عروض" in page.text and page.headers["cache-control"] == "no-store"
+
+
+def _claims(pairs, store="Shop", cat="phones"):
+    return [{"url": f"https://x/{store}/{i}", "store": store, "category": cat, "price": p, "was": w, "kind": "store"}
+            for i, (p, w) in enumerate(pairs)]
+
+
+def test_before_prices_worked_out_from_todays_price_are_found():
+    """Live 2026-12-23: a store's phones all "before" today's price x 1.2 rounded up to the next hundred."""
+    made = _claims([(19490, 23400), (9590, 11600), (13770, 16600), (13990, 16800), (9990, 12000), (20990, 25200),
+                    (12990, 15600), (16490, 19800), (36990, 44400), (14660, 18900)])
+    assert deals.made_up_before(made) == {r["url"] for r in made[:9]}
+    assert deals.made_up_before(made[:5]) == set()  # too few to tell
+
+
+def test_a_real_whole_percent_sale_and_varied_discounts_are_left_alone():
+    sale = _claims([(round(w * 0.8), w) for w in (1000, 2300, 4500, 5200, 6100, 7700, 8800, 9900, 12500)])
+    varied = _claims([(19490, 21900), (9590, 11500), (13770, 15000), (13990, 17500), (9990, 11200), (20990, 24900),
+                      (12990, 14900), (16490, 20500), (36990, 41900)], store="Other")
+    assert deals.made_up_before(sale + varied) == set()
+
+
+def test_a_made_up_before_price_is_no_candidate_unless_we_saw_it_asked():
+    import time
+    now = time.time()
+    r = {"url": "u", "price": 19490, "old_price": 23400, "made_up": True, "store": "Shop", "category": "phones"}
+    assert deals._candidate(r, [], now) is None
+    assert deals._candidate({**r, "made_up": False}, [], now)["kind"] == "store"
+    seen = [{"seen_at": now - d * 86400, "price": 23400} for d in (3, 5, 9, 12)]
+    assert deals._candidate(r, seen, now) is not None
