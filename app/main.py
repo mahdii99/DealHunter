@@ -1444,6 +1444,13 @@ async def _link_turn(link: str, turn: ChatTurn) -> dict:
         log.exception("chat: checking the shopper's link failed")
         offer, why = None, "open"
     store = agent.trust.store_name(link)
+    if not offer and why == "listing":
+        text = (f"اللينك ده صفحة فيها منتجات كتير من {store}، مش منتج واحد، فمقدرش أطلعلك منها سعر متأكد منه. "
+                "ابعتلي لينك منتج واحد أو اكتب اسمه، وأنا أدورلك عليه وأقارنه في كل المتاجر. ولو عايز خصومات "
+                f"حقيقية، صفحة العروض ({(os.getenv('SITE_URL') or 'https://catchna.com').rstrip('/')}/deals) فيها عروض أمازون وجوميا وغيرهم اتأكدنا من خصمها، "
+                "وتقدر تفلترها بالمتجر.")
+        return {"action": "answer", "answer": text, "table": None, "suggestions": [], "request": turn.request,
+                "results": [], "demo": DEMO, **budget}
     if not offer:
         log.info("chat: the shopper's link (%s) gave no checked price: %s", store, why)
         text = f"فتحت اللينك اللي بعته من {store}، بس {LINK_WHY.get(why, LINK_WHY['open'])}، فمش هقولك سعر أو ضمان أو توافر مش متأكد منهم."

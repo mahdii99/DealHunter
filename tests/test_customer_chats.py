@@ -174,3 +174,32 @@ def test_a_named_models_alternative_is_in_its_class(monkeypatch):
     assert "close\n             // rival in its class and price range" in fake_ask.prompt
     # a brand + kind (no model number) keeps a cheaper compatible item (the Oppo charger case)
     assert not agent._below_class(items[0], {"product": {"kind": "charger", "brand": "Oppo"}}, 45000)
+
+
+def test_a_link_to_a_page_of_many_products_is_answered_as_one():
+    """Live 2026-12-22: an Amazon brand portal link, "give me all products with 25% off", got "page didn't open"."""
+    portal = "https://www.amazon.eg/tez/browse/search?qcbrand=sAuWWBROaG"
+    assert agent.listing_link(portal) and agent.listing_link("https://www.amazon.eg/s?k=tv")
+    assert not agent.listing_link("https://kimostore.net/collections/phones/products/infinix-note-60")
+    assert not agent.listing_link("https://www.jumia.com.eg/infinix-note-60-133396148.html")
+    assert asyncio.run(agent.check_link(portal)) == (None, "listing")
+    turn = main.ChatTurn(messages=[{"role": "user", "text": portal}])
+    out = asyncio.run(main._link_turn(portal, turn))
+    assert out["action"] == "answer" and "/deals" in out["answer"] and "مش منتج واحد" in out["answer"]
+    assert "whole store's or section's discounts" in agent.UNDERSTAND_PROMPT
+
+
+def test_other_models_of_the_same_series_come_first(monkeypatch):
+    """Live 2026-12-22: four "Hot 60 Pro Plus" offered for "Infinix NOTE 60 Pro" before the Note series' own."""
+    hot = Product("B.TECH", "Infinix Hot 60 Pro Plus 256GB 8GB", 15951, "https://btech.com/hot-60-pro-plus.html")
+    note = Product("Jumia", "Infinix NOTE 60 256GB 8GB", 19899, "https://jumia.com.eg/note-60-1.html")
+    for p in (hot, note):
+        p.trusted = True
+
+    async def fake_checked(items, options="", **kw):
+        return list(items), [], 0
+    monkeypatch.setattr(agent, "checked_only", fake_checked)
+    monkeypatch.setattr(agent, "_shelf_offers", lambda *a, **k: [])
+    got = asyncio.run(agent._other_models_instead("Infinix NOTE 60 Pro", "Infinix NOTE 60 Pro", None, None,
+                                                   found=[hot, note]))
+    assert [p.title for p in got][:1] == ["Infinix NOTE 60 256GB 8GB"]
