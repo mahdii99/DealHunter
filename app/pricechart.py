@@ -178,19 +178,21 @@ def market(hists: list[list[dict]], price: float | None, now: float | None = Non
     else:
         kind = "usual"
     return {"kind": kind, "low": q1, "high": q3, "min": vals[0], "days": min(known, days),
-            "points": [{"price": v, "seen_at": t} for t, v in lows]}
+            "points": [{"price": v, "seen_at": t} for t, v in lows if t < now - 1] + [{"price": price, "seen_at": now}]}
 
 
 def market_text(m: dict, en: bool = False) -> str:
     band = (f"{_money(m['low'])}–{_money(m['high'])}" if m["high"] > m["low"] else _money(m["low"]))
+    one = m["high"] <= m["low"]  # the same price all along: "it was X", not "between X"
+    was_ar, was_en = (f"كان {band}", f"{band}") if one else (f"كان بين {band}", f"between {band}")
     if en:
         return {"lowest": f"Today's price is the lowest we've seen in the last {m['days']} days",
-                "low": f"Today's price is lower than usual (usually {band} EGP over the last {m['days']} days)",
+                "low": f"Today's price is lower than usual (usually {was_en} EGP over the last {m['days']} days)",
                 "usual": f"Today's price is usual for this product ({band} EGP over the last {m['days']} days)",
-                "high": f"Today's price is higher than usual: it was {band} EGP over the last {m['days']} days, "
+                "high": f"Today's price is higher than usual: it was {was_en} EGP over the last {m['days']} days, "
                         "following the price may pay"}[m["kind"]]
     return {"lowest": f"أقل سعر شفناه للمنتج ده في آخر {m['days']} يوم",
-            "low": f"السعر النهارده أقل من المعتاد (كان بين {band} ج.م في آخر {m['days']} يوم)",
+            "low": f"السعر النهارده أقل من المعتاد ({was_ar} ج.م في آخر {m['days']} يوم)",
             "usual": f"السعر النهارده هو المعتاد للمنتج ده ({band} ج.م في آخر {m['days']} يوم)",
-            "high": f"السعر النهارده أعلى من المعتاد: كان بين {band} ج.م في آخر {m['days']} يوم، "
+            "high": f"السعر النهارده أعلى من المعتاد: {was_ar} ج.م في آخر {m['days']} يوم، "
                     "تابع السعر ونقولك لما ينزل"}[m["kind"]]

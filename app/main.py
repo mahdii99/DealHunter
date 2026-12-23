@@ -4179,7 +4179,7 @@ COMPARE_STYLE = """<style>
 .cmpw{overflow-x:auto;margin:0 -4px}.cmp{border-collapse:separate;border-spacing:0;width:100%;min-width:520px;font-size:14px}
 .cmp th,.cmp td{border-bottom:1px solid var(--border);padding:8px;text-align:start;vertical-align:top}
 .cmp th{color:var(--muted);font-weight:500;width:110px;position:sticky;inset-inline-start:0;background:var(--bg,var(--card))}
-.cmp td{min-width:130px}.cmp .pic{display:block;width:96px;height:96px;margin:0 0 6px}.cmp .nm{font-weight:700;color:inherit}
+.cmp{table-layout:fixed}.cmp td{min-width:130px;overflow-wrap:anywhere}.cmp .pic{display:block;width:96px;height:96px;margin:0 0 6px}.cmp .nm{font-weight:700;color:inherit}
 .cmp .best{color:var(--ok,#16a34a);font-weight:800}.cmp .x{font-size:12.5px;color:var(--muted)}
 </style>"""
 
@@ -5141,7 +5141,7 @@ def _deals_link(category: str | None, n: int, en: bool = False) -> str:
 MARKET_STYLE = """<style>
 .mkt{border:1px solid var(--border);border-radius:14px;padding:10px 12px;margin:0 0 12px;background:var(--card)}
 .mkt b{display:block;font-size:15px;line-height:1.5}.mkt small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
-.plist .cmpl{display:inline-block;font-size:12.5px;padding:2px 12px 8px;color:var(--accent)}
+.plist li small{display:block}.plist .cmpl{display:inline-block;margin-top:4px;font-size:12.5px;padding:2px 12px 8px;color:var(--accent)}
 .mkt.lowest,.mkt.low{border-color:var(--ok,#16a34a)}.mkt.high{border-color:#f59e0b}
 </style>"""
 _MARKET_ICON = {"lowest": "🟢", "low": "🟢", "usual": "⚪", "high": "🟠"}

@@ -376,8 +376,8 @@ async def _recheck(page: dict) -> dict:
 
 
 # An offer this far from the middle price of the same product's other offers is a placeholder, not a price (a Jumia
-# seller listed a Galaxy A16 at 100,000 EGP beside four stores at 11-13k, live 2026-12-22). Price-comparison sites
-# drop such offers (European study, 2026-12-23); needs 3+ offers to know the middle.
+# seller listed a Galaxy A16 at 100,000 EGP beside four stores at 11-13k, live 2026-12-22; Google Shopping
+# still showed it the next day). Needs 3+ offers to know the middle.
 WILD = 2.5
 
 
