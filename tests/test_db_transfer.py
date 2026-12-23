@@ -84,3 +84,14 @@ def test_brand_pages_read_only_their_own_rows():
         assert [r["url"] for r in db.brand_products_find(now - 3600, limit=11, skip=20, order=order)] == \
             [r["url"] for r in every[20:31]]
     assert db.brand_facets(now - 3600)["sizes"] == {"S": 30, "M": 60}
+
+
+def test_memory_kept_across_a_reconnect_to_the_same_database(tmp_path, monkeypatch):
+    db.save_catalog(_list(3), "eg", "phones", history=False)
+    db.catalog_since("eg", time.time() - 26 * 3600)
+    db.close()  # the pooler dropped the connection
+    db._db.run("SELECT 1")
+    assert db._CATALOG_MEM
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "other.db")  # another database: nothing kept from the first
+    db._db.run("SELECT 1")
+    assert not db._CATALOG_MEM

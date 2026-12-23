@@ -380,8 +380,11 @@ class _Store:
         key = url or str(DB_PATH)
         if self._conn is not None and self._key == key:
             return self._conn
+        if self._key is not None and self._key != key:
+            # rows kept in memory came from the other database (not on a reconnect to the same one: Supabase's
+            # pooler drops idle connections all day, and each drop emptied the memory, read whole again)
+            _forget_memory()
         self.close()  # the setting changed (tests): don't leave the old connection open
-        _forget_memory()  # rows kept in memory came from the other database
         conn = None
         if url:
             try:
@@ -391,6 +394,7 @@ class _Store:
                           type(e).__name__, PG_RETRY // 60)
                 self._pg_down_until = time.time() + PG_RETRY
                 url, key = "", str(DB_PATH)
+                _forget_memory()  # the local file meanwhile: nothing kept from Postgres
         if conn is None:
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
@@ -614,8 +618,13 @@ def _last_prices(urls: list[str]) -> dict[str, tuple]:
     """{url: (price, seen_at)} of the latest saved price of each page, in one query (the database may be far away)."""
     if not urls:
         return {}
-    # only each page's latest row comes back: every row of every page (ordered, the last one kept) was ~8 million rows
-    # sent from the database in six weeks, a sixth of the free plan's monthly transfer (egress) on its own
+    # only each page's latest row comes back (every row of every page was ~8 million rows in six weeks), and on
+    # Postgres as the page's place in the list, not its address (most of each row's bytes)
+    if _on_pg():
+        rows = _db.run("SELECT u.i, p.price, p.seen_at FROM unnest(?::text[]) WITH ORDINALITY AS u(url, i) "
+                       "JOIN LATERAL (SELECT price, seen_at FROM prices WHERE prices.url = u.url ORDER BY seen_at DESC "
+                       "LIMIT 1) p ON true", (list(urls),))
+        return {urls[i - 1]: (price, at) for i, price, at in rows}
     marks = ", ".join("?" * len(urls))
     rows = _db.run(f"SELECT p.url, p.price, p.seen_at FROM prices p JOIN (SELECT url, MAX(seen_at) AS at FROM prices "
                    f"WHERE url IN ({marks}) GROUP BY url) m ON p.url = m.url AND p.seen_at = m.at", tuple(urls))
@@ -685,32 +694,49 @@ def history_chunks(urls: list[str], since: float, size: int = 400):
     urls = list(dict.fromkeys(u for u in urls if u))
     for i in range(0, len(urls), size):
         part = urls[i:i + size]
-        marks = ", ".join("?" * len(part))
-        held = _db.run(f"SELECT p.url, p.price, p.in_stock, p.seen_at FROM prices p JOIN (SELECT url, MAX(seen_at) AS at "
-                       f"FROM prices WHERE url IN ({marks}) AND seen_at < ? GROUP BY url) m "
-                       "ON p.url = m.url AND p.seen_at = m.at", (*part, since))
         out: dict[str, list[dict]] = {}
-        for url, price, stock, at in list(held) + _points_since(part, marks, since):
+        for url, price, stock, at in _held_before(part, since) + _points_since(part, since):
             out.setdefault(url, []).append({"price": price, "in_stock": None if stock is None else bool(stock),
                                             "seen_at": at})
         yield out
 
 
-def _points_since(urls: list[str], marks: str, since: float) -> list[tuple]:
+def _on_pg() -> bool:
+    """Whether the database is Postgres (connected first: which one it is is known only then)."""
+    _db._do(lambda conn: None)
+    return _db.pg
+
+
+def _held_before(urls: list[str], since: float) -> list[tuple]:
+    """(url, price, in_stock, seen_at) of each page's last reading before then: the price that held when `since`
+    began. On Postgres each row names its page by its place in the list, not its address."""
+    if _on_pg():
+        rows = _db.run("SELECT u.i, p.price, p.in_stock, p.seen_at FROM unnest(?::text[]) WITH ORDINALITY AS u(url, i) "
+                       "JOIN LATERAL (SELECT price, in_stock, seen_at FROM prices WHERE prices.url = u.url "
+                       "AND seen_at < ? ORDER BY seen_at DESC LIMIT 1) p ON true", (list(urls), since))
+        return [(urls[i - 1], price, stock, at) for i, price, stock, at in rows]
+    marks = ", ".join("?" * len(urls))
+    return list(_db.run(f"SELECT p.url, p.price, p.in_stock, p.seen_at FROM prices p JOIN (SELECT url, MAX(seen_at) AS at "
+                        f"FROM prices WHERE url IN ({marks}) AND seen_at < ? GROUP BY url) m "
+                        "ON p.url = m.url AND p.seen_at = m.at", (*urls, since)))
+
+
+def _points_since(urls: list[str], since: float) -> list[tuple]:
     """(url, price, in_stock, seen_at) of these pages since then, oldest first. On Postgres each page's points come
-    back as one text row (its address once, not on every point): the address was ~85% of every history row's bytes,
-    and the histories of deals, product and price-index pages were the free plan's biggest transfer (egress) after
-    the price list itself. Times come back in whole seconds."""
-    if not _db.pg:
+    back as one text row named by the page's place in the list (its address on every point was ~85% of the bytes,
+    and the histories of deals, product and price-index pages are read all day). Times come back in whole seconds."""
+    if not _on_pg():
+        marks = ", ".join("?" * len(urls))
         return list(_db.run(f"SELECT url, price, in_stock, seen_at FROM prices WHERE url IN ({marks}) AND seen_at >= ? "
                             "ORDER BY seen_at", (*urls, since)))
-    rows = _db.run(f"SELECT url, string_agg(CONCAT(price, ',', in_stock, ',', CAST(seen_at AS BIGINT)), ';' "
-                   f"ORDER BY seen_at) FROM prices WHERE url IN ({marks}) AND seen_at >= ? GROUP BY url", (*urls, since))
+    rows = _db.run("SELECT u.i, string_agg(CONCAT(p.price, ',', p.in_stock, ',', CAST(p.seen_at AS BIGINT)), ';' "
+                   "ORDER BY p.seen_at) FROM unnest(?::text[]) WITH ORDINALITY AS u(url, i) "
+                   "JOIN prices p ON p.url = u.url AND p.seen_at >= ? GROUP BY u.i", (list(urls), since))
     out = []
-    for url, packed in rows:
+    for i, packed in rows:
         for point in (packed or "").split(";"):
             price, stock, at = point.split(",")
-            out.append((url, float(price), int(stock) if stock else None, float(at)))
+            out.append((urls[i - 1], float(price), int(stock) if stock else None, float(at)))
     out.sort(key=lambda r: r[3])
     return out
 
@@ -1031,7 +1057,7 @@ def product_page(slug: str, market: str) -> dict | None:
     return _page_row(rows[0]) if rows else None
 
 
-PAGES_KEEP_SECONDS = 600  # product_pages() answers from memory this long (this server's own saves update it at once)
+PAGES_KEEP_SECONDS = 1800  # product_pages() answers from memory this long (this server's own saves update it at once)
 _PAGES_MEM: dict[str, dict] = {}  # market -> {"at": when read, "since": window read, "rows": {slug: row tuple}}
 
 
