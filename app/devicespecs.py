@@ -12,6 +12,7 @@ from collections import Counter
 
 from .cards import latin_digits
 
+MAIN_CAMERA_MIN = 12
 FIELDS = ("chip", "camera", "battery", "charge", "screen", "hz", "panel")
 
 _CHIP = re.compile(
@@ -22,7 +23,7 @@ _CHIP = re.compile(
     r"|core\s+(?:ultra\s+)?i?[3579][\s-]+\d{3,5}[a-z]{0,2}|ryzen\s+(?:ai\s+)?[3579]\s+(?:pro\s+)?\d{3,4}[a-z]{0,2})", re.I)
 _CHIP_LABEL = r"processor|chipset|\bcpu\b|\bsoc\b|معالج|المعالج|بروسيسور|شرائح"
 _MP = r"(?<![\d.])(\d{1,3})\s?(?:mp\b|mega\s?pixels?|ميجا\s?بكسل|ميجا\s?بيكسل)"
-_REAR = re.compile(r"(?:(?:main|primary|rear|back|triple|dual|quad)\s+(?:rear\s+)?camera|(?:الكاميرا|كاميرا)\s+"
+_REAR = re.compile(r"(?:(?:main|primary|rear|back|triple|dual|quad)\s+(?:rear\s+)?cameras?|(?:الكاميرا|كاميرا)\s+"
                    r"(?:ال)?(?:رئيسية|رئيسيه|خلفية|خلفيه|أساسية|اساسية))(.{0,90})", re.I | re.S)
 _FRONT = re.compile(r"front|selfie|أمامي|امامي|سيلفي", re.I)
 _MAH = r"(?<![\d.,])(\d{1,2}[,.]?\d{3})\s?(?:m\s?ah\b|مل+ي\s?[اأ]مبير|مل+ي?\s?[اأ]مبير)"
@@ -75,11 +76,17 @@ def _battery(text: str) -> int | None:
 
 
 def _camera(text: str) -> int | None:
+    """The main camera's megapixels: the biggest of the ones named with it ("50MP main camera with OIS + 8MP
+    ultrawide", "Rear cameras 50MP + 8MP"), never the front one's. Under MAIN_CAMERA_MIN it's a second camera whose
+    main one we didn't read: nothing is said."""
+    found = []
     for m in _REAR.finditer(text):
         near = _FRONT.split(m.group(1))[0]
-        if (mp := re.search(_MP, near, re.I)) and 5 <= int(mp.group(1)) <= 250:
-            return int(mp.group(1))
-    return None
+        found += [int(n) for n in re.findall(_MP, near, re.I)]
+        if before := re.search(_MP + r"[\s\-]*(?:\w+\s)?$", text[max(0, m.start() - 24):m.start()], re.I):
+            found.append(int(before.group(1)))
+    found = [n for n in found if MAIN_CAMERA_MIN <= n <= 250]
+    return max(found) if found else None
 
 
 def _read(text: str, own: bool) -> dict:
