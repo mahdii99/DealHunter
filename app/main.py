@@ -1233,8 +1233,17 @@ async def _track(http: Request, kind: str, **fields) -> None:
     """One usage event (db.events). The owner's own visits (signed in to /admin) and bots aren't counted."""
     if not_counted(http):
         return
-    member = bool(accounts.read_session(http.cookies.get(accounts.COOKIE)))
-    await _db(db.add_event, kind, visitor_id(http), member, **fields)
+    user_id = accounts.read_session(http.cookies.get(accounts.COOKIE))
+    client = visitor_id(http)
+    await _db(db.add_event, kind, client, bool(user_id), **fields)
+    if user_id and _LINKED.get(client) != user_id:  # /admin names a signed-in visitor (saved once per visitor)
+        _LINKED[client] = user_id
+        if len(_LINKED) > 20_000:
+            _LINKED.clear()
+        await _db(db.link_visitor, client, user_id)
+
+
+_LINKED: dict[str, str] = {}  # visitor -> account already saved (db.visitor_accounts)
 
 
 def _personalize(d: dict, user: dict) -> None:
@@ -1915,7 +1924,8 @@ async def admin_visitor(request: Request, client: str = Query(..., min_length=1,
     except Exception:
         log.exception("admin visitor failed")
         raise HTTPException(503, "database unavailable")
-    return JSONResponse({"client": client, "events": got}, headers=NO_INDEX)
+    account = await _db(db.visitor_names, default={})
+    return JSONResponse({"client": client, "events": got, "account": (account or {}).get(client)}, headers=NO_INDEX)
 
 
 class HideVisitor(BaseModel):

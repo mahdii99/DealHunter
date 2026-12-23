@@ -714,7 +714,7 @@ function draw() {
   $('#recentHead').textContent = data.recent.length ? `آخر حاجة ${ago(data.recent[0].at)}` : 'مفيش نشاط';
   $('#recent').innerHTML = table(data.recent, [
     ['الوقت', r => `<td class="n muted">${when(r.at)}</td>`],
-    ['الزائر', r => `<td class="n"><button class="mini" type="button" data-visitor="${esc(r.client)}">${esc(r.client.replace(/^v/, '').slice(0, 6))}</button>${r.member ? ' <span class="pill search">بحساب</span>' : ''}</td>`],
+    ['الزائر', r => `<td class="n"><button class="mini" type="button" data-visitor="${esc(r.client)}">${esc(r.client.replace(/^v/, '').slice(0, 6))}</button>${acct(r.account, r.member)}</td>`],
     ['عمل إيه', r => r.kind !== 'turn'
       ? `<td><span class="pill search">${PRODUCT_KINDS[r.kind] || esc(r.kind)}</span> ${esc(r.store)}</td>`
       : `<td><span class="pill ${r.action === 'search' ? 'search' : r.action === 'limit' ? 'limit' : ''}">${esc(ACTIONS[r.action] || r.action)}</span>${r.cached ? ' <span class="pill">من الكاش</span>' : ''}</td>`],
@@ -769,16 +769,18 @@ function drawExcluded(autoTurns, autoClicks) {
 
 // ---------- visitors one by one, each with its whole path ----------
 const vCode = c => esc(String(c).replace(/^v/, '').slice(0, 6));
+// a signed-in visitor: the Google account's name (the email on hover), else just "بحساب"
+const acct = (a, member) => a ? ` <span class="pill search" title="${esc(a.email)}">👤 ${esc(a.name || a.email)}</span>` : member ? ' <span class="pill search">بحساب</span>' : '';
 function drawVisitors() {
   if (!visitorsData) return;
   const q = $('#vsearch').value.trim().toLowerCase();
-  const list = visitorsData.visitors.filter(v => !q || [v.client, v.source, v.landing, v.browser, country(v.tz), ...v.asked].join(' ').toLowerCase().includes(q));
+  const list = visitorsData.visitors.filter(v => !q || [v.client, v.source, v.landing, v.browser, country(v.tz), v.account ? v.account.name + ' ' + v.account.email : '', ...v.asked].join(' ').toLowerCase().includes(q));
   $('#vcount').textContent = `${num(list.length)} من ${num(visitorsData.total)}` + (visitorsData.total > visitorsData.visitors.length ? ` (بيظهر آخر ${num(visitorsData.visitors.length)})` : '');
   $('#visitors').innerHTML = !list.length ? '<p class="empty">مفيش زوار في المدة دي.</p>' :
     `<table><thead><tr><th>آخر مرة</th><th>الزائر</th><th>جه منين</th><th>على إيه</th><th>عمل إيه</th><th>دوّر على</th><th></th></tr></thead><tbody>` +
     list.map(v => `<tr class="vrow" data-c="${esc(v.client)}">
       <td class="n muted">${when(v.last)}${v.visits > 1 ? `<div>${num(v.visits)} زيارات</div>` : ''}</td>
-      <td class="n"><span class="pill">${vCode(v.client)}</span>${v.member ? ' <span class="pill search">بحساب</span>' : ''}${v.hidden ? ` <span class="pill warn">${esc(v.hidden)}</span>` : v.auto ? ' <span class="pill warn">آلي</span>' : ''}</td>
+      <td class="n"><span class="pill">${vCode(v.client)}</span>${acct(v.account, v.member)}${v.hidden ? ` <span class="pill warn">${esc(v.hidden)}</span>` : v.auto ? ' <span class="pill warn">آلي</span>' : ''}</td>
       <td class="t">${esc(sourceName(v.source))}${v.landing ? `<div class="muted" dir="auto">أول صفحة: ${esc(pageName(v.landing))}</div>` : ''}</td>
       <td>${v.device === 'mobile' ? '📱 موبايل' : v.device ? '💻 كمبيوتر' : '<span class="muted">؟</span>'}<div class="muted">${esc(v.browser)}${v.tz ? ' · ' + esc(country(v.tz)) : ''}</div></td>
       <td class="n">${[v.pages && `${num(v.pages)} صفحة`, v.searches && `${num(v.searches)} بحث`, v.messages - v.searches > 0 && `${num(v.messages - v.searches)} رسالة`, v.clicks && `${num(v.clicks)} ضغطة`, v.follows && `${num(v.follows)} متابعة`].filter(Boolean).join(' · ') || '<span class="muted">—</span>'}</td>
@@ -800,7 +802,7 @@ async function openPath(client, after) {
   const td = row.firstElementChild;
   if (!got) { td.innerHTML = '<span class="err">مقدرناش نجيب خطواته.</span>'; return; }
   let prev = 0;
-  td.innerHTML = got.events.length ? `<b>كل اللي عمله الزائر ${vCode(client)} (آخر ٦ شهور):</b><ol>` + got.events.map(e => {
+  td.innerHTML = got.events.length ? `<b>كل اللي عمله الزائر ${vCode(client)}${got.account ? ` (${esc(got.account.name)} · ${esc(got.account.email)})` : ''} (آخر ٦ شهور):</b><ol>` + got.events.map(e => {
     const gap = prev && e.at - prev > 1800 ? `<li class="muted" style="list-style:none;margin:8px 0 2px">— زيارة تانية —</li>` : '';
     prev = e.at;
     return `${gap}<li><span class="muted">${when(e.at)}</span> · ${STEP_TEXT(e)}</li>`;

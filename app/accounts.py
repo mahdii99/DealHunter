@@ -175,7 +175,7 @@ def update_user(user_id: str, market: str | None = None, email_alerts: bool | No
 def delete_user(user_id: str) -> None:
     """Everything we keep about a shopper goes (the "delete my account" button)."""
     for table, col in (("notifications", "user_id"), ("watches", "user_id"), ("chats", "user_id"),
-                       ("push_tokens", "user_id"), ("users", "id")):
+                       ("push_tokens", "user_id"), ("visitor_accounts", "user_id"), ("users", "id")):
         _db.run(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
 
 
