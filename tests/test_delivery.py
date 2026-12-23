@@ -53,3 +53,32 @@ def test_kept_with_the_offer_and_shown(tmp_path, monkeypatch):
     c = TestClient(main.app, base_url="https://example.test")
     assert "القاهرة والجيزة تاني يوم" in c.get("/p/a17").text and "cash on delivery" in c.get("/en/p/a17").text
     assert "الدفع عند الاستلام" in c.get("/api/products/a17").json()["offers"][0]["delivery"]
+
+
+def test_a_shopify_shops_days_come_from_two_of_its_pages(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(agent, "_SHOP_DELIVERY", {})
+    monkeypatch.setattr(agent, "_DELIVERY_KEPT", agent.OrderedDict())
+
+    async def allowed(client, url):
+        return True
+    monkeypatch.setattr(agent.fetchers, "robots_allows", allowed)
+    opened = []
+
+    class Client:
+        async def get(self, url, **kw):
+            opened.append(url)
+            days = "2 - 9 days" if "odd" in url else "3 - 5 days"
+            return type("R", (), {"status_code": 200, "text": f"<b>Delivery Time</b> <i>{days}</i>"})()
+
+    async def sample(*urls):
+        for u in urls:
+            await agent._sample_shop_delivery(Client(), asyncio.Semaphore(2), u)
+    asyncio.run(sample("https://shop.eg/products/a"))
+    assert agent.delivery_of("https://shop.eg/products/c") == {}  # one page isn't the shop
+    asyncio.run(sample("https://shop.eg/products/b", "https://shop.eg/products/c"))
+    assert agent.delivery_of("https://shop.eg/products/c") == {"days": [3, 5]} and len(opened) == 2
+    asyncio.run(sample("https://other.eg/products/a", "https://other.eg/products/odd"))
+    assert agent.delivery_of("https://other.eg/products/a") == {}  # they differ: it's per product
+    monkeypatch.setattr(agent, "_shop_day", lambda: "2030-01-01")
+    assert agent.delivery_of("https://shop.eg/products/c") == {}  # yesterday's days aren't today's
