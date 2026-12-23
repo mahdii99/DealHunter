@@ -10,6 +10,4 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12", cache: pip}
       - run: pip install -q -r requirements.txt
-      - run: xargs -a tmp_probe.txt -P 6 -I{} sh -c 'python -m scripts.store_probe "$1" > "/tmp/p-$(echo "$1" | md5sum | cut -c1-8)" 2>&1' _ {} || true
-      - run: |
-          for u in $(cat tmp_probe.txt); do cat "/tmp/p-$(echo "$u" | md5sum | cut -c1-8)"; done
+      - run: PYTHONPATH=. python tmp_probe.py
