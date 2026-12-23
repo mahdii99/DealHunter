@@ -115,3 +115,23 @@ def test_one_column_per_model_and_each_named_model_searched(monkeypatch):
             "suggested_products": ["Samsung Galaxy A56 5G", "Xiaomi Poco X7 Pro", "Honor 200"]}
     agent._best_request(plan, "رشحلي احسن موبايل من 20 الف لحد 40 الف")
     assert "Xiaomi Poco X7 Pro" in plan["web_queries"]  # (up to MAX_WEB_QUERIES)
+
+
+def test_comparison_orders_the_list_strongest_first(monkeypatch):
+    picks = [P(22048, "Samsung Galaxy A35 , 128 GB , 8 GB , 5G", rank=0),
+             P(22500, "Samsung Galaxy A35 , 256 GB , 8 GB , 5G", rank=1),
+             P(24769, "Xiaomi Redmi Note 15 Pro , 256 GB , 12 GB , 5G", rank=2),
+             P(38800, "Xiaomi 17T Dual Sim 5G 12GB / 256GB", rank=3)]
+
+    async def fake_ask(prompt, **kw):
+        assert kw.get("prefer") == "strong" and "\n3. Xiaomi 17T" in prompt
+        return {"order": [3, 2, 1], "rows": [["المعالج", "Dimensity 8500", "Dimensity 7400", "Exynos 1380"]],
+                "pick": "خد 17T لو عايز الأقوى"}
+    monkeypatch.setattr(agent.llm, "ask_json", fake_ask)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    got = asyncio.run(agent.best_compare(picks, {}))
+    assert got["urls"] == [picks[3].url, picks[2].url, picks[0].url]
+    assert got["rows"] == [["المعالج", "Dimensity 8500", "Dimensity 7400", "Exynos 1380"]]
+    ordered = agent._show_order(picks)
+    assert [p.price for p in ordered] == [38800, 24769, 22048, 22500]  # both A35 offers go with their model
+    assert "Xiaomi 17T" in agent._honest_summary("", ordered)
