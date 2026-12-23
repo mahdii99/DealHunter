@@ -39,7 +39,7 @@ STORE_NAMES = {"amazon.eg": "أمازون", "noon.com": "نون", "jumia.com.eg"
                "kimostore.net": "كيمو ستور", "compumarts.com": "كمبيومارتس", "cairosales.com": "كايرو سيلز",
                "dreamstores-eg.com": "دريم ستورز", "tradelinestores.com": "تريدلاين", "sourcebeauty.com": "سورس بيوتي",
                "bloompharmacy.com": "بلوم فارمسي", "drdawoodstore.com": "دكتور داوود", "eg.feel22.com": "فيل 22",
-               "dream2000.com": "دريم 2000"}
+               "dream2000.com": "دريم 2000", "pinkngreens.com": "بينك آند جرينز"}
 
 
 def store_name(domain: str) -> str:
@@ -137,7 +137,8 @@ async def refresh() -> dict:
 STORE_HOMES = ["https://btech.com/en/", "https://kimostore.net/", "https://www.compumarts.com/",
                "https://cairosales.com/en/", "https://dreamstores-eg.com/", "https://tradelinestores.com/",
                "https://sourcebeauty.com/", "https://bloompharmacy.com/", "https://drdawoodstore.com/",
-               "https://eg.feel22.com/", "https://dream2000.com/", "https://www.jumia.com.eg/",
+               "https://eg.feel22.com/", "https://dream2000.com/",
+               "https://www.pinkngreens.com/", "https://www.jumia.com.eg/",
                "https://www.amazon.eg/"]
 SITE_SOURCE = "site:"       # + the store's domain
 STORE_CODE_HOURS = 30       # a code is shown this long after its page last showed it (runs are twice a day)
