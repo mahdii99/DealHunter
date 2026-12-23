@@ -1,12 +1,11 @@
-"""Temporary: rows per query family since the start of the stats, and the database size."""
+"""Temporary: per statement on catalog / product_pages / prices since the stats began."""
 import os, psycopg
 with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as c:
     cur = c.cursor()
-    cur.execute("SELECT now(), pg_size_pretty(pg_database_size(current_database()))")
-    print("NOW", cur.fetchone())
-    cur.execute("""SELECT sum(calls), sum(rows), left(regexp_replace(regexp_replace(query, '\\s+', ' ', 'g'), '\\$[0-9]+', '$', 'g'), 110) AS q
+    cur.execute("""SELECT calls, rows, round(mean_exec_time)::int, left(regexp_replace(query, '\\s+', ' ', 'g'), 330)
                    FROM pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
-                   AND query ~* '^\\s*(SELECT|WITH)' GROUP BY q ORDER BY 2 DESC LIMIT 30""")
-    for r in cur.fetchall(): print("FAM", r)
-    cur.execute("SELECT relname, pg_size_pretty(pg_total_relation_size(relid)) FROM pg_stat_user_tables ORDER BY pg_total_relation_size(relid) DESC LIMIT 6")
-    print("TABLES", cur.fetchall())
+                   AND query ~* '^\\s*SELECT' AND (query ILIKE '%FROM catalog%' OR query ILIKE '%FROM product_pages%' OR query ILIKE '%string_agg%')
+                   ORDER BY rows DESC LIMIT 25""")
+    for r in cur.fetchall(): print("ST", r)
+    cur.execute("SELECT action, detail, to_timestamp(at) FROM events WHERE kind = 'job' AND at > extract(epoch from now()) - 30*3600 ORDER BY at")
+    for r in cur.fetchall(): print("JOB", r)
