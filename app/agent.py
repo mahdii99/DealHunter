@@ -3674,6 +3674,11 @@ def _keep_specs(url: str, specs: dict) -> None:
         _SPECS_KEPT.popitem(last=False)
 
 
+def specs_of(url: str) -> dict:
+    """The specs this page was read to write, {} when it wasn't read or writes none."""
+    return _SPECS_KEPT.get(url) or {}
+
+
 def _specs_on_page(url: str, title: str, html: str) -> None:
     """Keeps the specs a device's product page writes (a title with a memory size: phones, tablets, laptops)."""
     if _SPECS_KEPT.get(url) or not html or not _GB.search(title or "") \

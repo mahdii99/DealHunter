@@ -5,7 +5,7 @@ from app import compare
 def test_specs_from_names_only():
     page = {"name": "Samsung Galaxy A16 128GB", "category": "phones"}
     got = compare.specs(page, [{"title": "Samsung Galaxy A16 Dual SIM (128GB / 4GB Ram / 6.7 Inch / 4G LTE)"}])
-    assert got == {"size": "128 جيجا", "ram": "4 جيجا", "screen": "6.7 بوصة"}
+    assert got == {"size": "128 جيجا", "ram": "4 جيجا", "screen": "6.7 بوصة", "net": "4G"}
     assert compare.specs({"name": "LG UHD 55 Inch", "category": "tvs"}, []) == {"size": "55 بوصة"}
     assert compare.specs({"name": "Some Phone", "category": "phones"}, [{"title": "Some Phone 128GB/256GB"}]) == {}
 

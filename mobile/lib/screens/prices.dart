@@ -240,6 +240,7 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
   String? _error;
   late String _path = widget.path;
   RangeValues? _range; // the price band the shopper picked (null: every price)
+  final Map<String, String> _specs = {}; // the spec filters picked: filter key -> option
 
   @override
   void initState() {
@@ -263,6 +264,7 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
       _path = path;
       _d = null;
       _range = null;
+      _specs.clear();
     });
     _load();
   }
@@ -282,9 +284,17 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
     final lo = (asNum(d['low']) ?? 0).floorToDouble(), hi = (asNum(d['high']) ?? 0).ceilToDouble();
     // a refresh can move the section's lowest and highest price: the picked band stays inside them
     final range = RangeValues((_range?.start ?? lo).clamp(lo, hi).toDouble(), (_range?.end ?? hi).clamp(lo, hi).toDouble());
-    final items = _range == null
-        ? all
-        : all.where((i) => (asNum(i['price']) ?? 0) >= range.start && (asNum(i['price']) ?? 0) <= range.end).toList();
+    final filters = _maps(d['filters']);
+    // a refresh can drop an option: only the picks still offered count
+    final picked = {
+      for (final f in filters)
+        if (_maps(f['options']).any((o) => o['v'] == _specs[f['key']])) f['key'].toString(): _specs[f['key']]!
+    };
+    final items = all.where((i) {
+      final price = asNum(i['price']) ?? 0;
+      final tags = (i['tags'] as List?) ?? const [];
+      return (_range == null || (price >= range.start && price <= range.end)) && picked.values.every(tags.contains);
+    }).toList();
     final ch = (d['children'] as Map?)?.cast<String, dynamic>() ?? {};
     final section = d['section']?.toString() ?? '';
     final brands = _maps(ch['brand']), sizes = _maps(ch['size']);
@@ -342,8 +352,37 @@ class _PriceGroupScreenState extends State<PriceGroupScreen> {
           labels: RangeLabels(money(range.start), money(range.end)),
           onChanged: (v) => setState(() => _range = v),
         ),
-        if (items.isEmpty) const Text('مفيش منتج في السعر ده. وسّع السعر شوية.'),
       ],
+      if (filters.isNotEmpty) ...[
+        const SizedBox(height: 8),
+        Text('المواصفات', style: TextStyle(fontSize: 13, color: cs.onSurfaceVariant, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          for (final f in filters)
+            DropdownMenu<String>(
+              key: ValueKey('$_path/${f['key']}'),
+              width: 168,
+              label: Text(f['label']?.toString() ?? ''),
+              initialSelection: picked[f['key']] ?? '',
+              requestFocusOnTap: false,
+              textStyle: const TextStyle(fontSize: 13.5),
+              dropdownMenuEntries: [
+                const DropdownMenuEntry(value: '', label: 'الكل'),
+                for (final o in _maps(f['options']))
+                  DropdownMenuEntry(value: o['v'].toString(), label: '${o['label']} (${arNum(asNum(o['n']) ?? 0)})'),
+              ],
+              onSelected: (v) => setState(() =>
+                  (v ?? '').isEmpty ? _specs.remove(f['key']) : _specs[f['key'].toString()] = v!),
+            ),
+        ]),
+        if (picked.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('الفلتر بيسيب المنتجات اللي المتجر كاتب مواصفتها بس.',
+                style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+          ),
+      ],
+      if (items.isEmpty) const Padding(padding: EdgeInsets.only(top: 12), child: Text('مفيش منتج بالاختيارات دي. جرّب توسّعها شوية.')),
       const SizedBox(height: 14),
       for (final i in items) ...[ProductRow(i), const SizedBox(height: 8)],
       const SponsoredBox('prices', spot: 'bottom', padding: EdgeInsets.only(top: 12)),
@@ -400,6 +439,8 @@ class ProductRow extends StatelessWidget {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(i['name']?.toString() ?? '',
                     maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, height: 1.35)),
+                if ((i['line']?.toString() ?? '').isNotEmpty)
+                  Text(i['line'].toString(), style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
                 const SizedBox(height: 4),
                 Row(children: [
                   Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: cs.primary)),
@@ -500,6 +541,30 @@ class _ProductScreenState extends State<ProductScreen> {
       if (offers.isNotEmpty)
         Text('فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.',
             style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant, height: 1.5)),
+      if (_maps(d['specs']).length > 1) ...[
+        const SizedBox(height: 16),
+        Text('المواصفات', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),
+        const SizedBox(height: 6),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Column(children: [
+              for (final s in _maps(d['specs']))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 7),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    SizedBox(
+                        width: 120, child: Text(s['label']?.toString() ?? '', style: TextStyle(color: cs.onSurfaceVariant))),
+                    Expanded(child: Text(s['value']?.toString() ?? '', style: const TextStyle(fontWeight: FontWeight.w600))),
+                  ]),
+                ),
+            ]),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text('زي ما المتاجر كاتباها. بص عليها في صفحة المتجر قبل ما تطلب.',
+            style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
+      ],
       if (_maps(d['cheaper']).isNotEmpty) ...[
         const SizedBox(height: 16),
         Text('بدايل أرخص', style: Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)),

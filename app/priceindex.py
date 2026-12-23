@@ -18,7 +18,7 @@ import re
 import statistics
 import time
 
-from . import pages, pricechart
+from . import pages, pricechart, specsheet
 
 DAYS = 30            # the trend compares now with this many days ago
 MIN_DAYS = 14        # a product whose history is shorter has no trend
@@ -30,7 +30,7 @@ SANE = (0.5, 2.0)    # a product whose price moved further than this is another 
 
 # size words in a product name: (pattern, slug unit, Arabic unit). The first that matches is the product's size
 _SIZES = [
-    (re.compile(r"\b(\d{2,3})\s*(?:inch(?:es)?|in\b|\"|”|بوصة)", re.I), "inch", "بوصة"),
+    (re.compile(r"(?<![\d.])(\d{2,3})\s*(?:inch(?:es)?|in\b|\"|”|بوصة)", re.I), "inch", "بوصة"),
     (re.compile(r"\b(\d{1,2}(?:\.\d)?)\s*(?:kg|كيلو)\b", re.I), "kg", "كيلو"),
     (re.compile(r"\b(\d(?:\.\d{1,2})?)\s*(?:hp|حصان)\b", re.I), "hp", "حصان"),
     (re.compile(r"\b(\d{1,2})\s*(?:ft|feet|foot|قدم)\b", re.I), "ft", "قدم"),
@@ -86,7 +86,7 @@ def _item(page: dict, hist: dict, now: float) -> dict | None:
     item = {"slug": page["slug"], "name": page["name"], "brand": (page.get("brand") or "").strip(),
             "category": page["category"], "price": best["price"], "high": offers[-1]["price"], "store": best["store"],
             "url": best["url"], "checked_at": best.get("checked_at") or 0, "offers": len(offers), "stores": len({o["store"] for o in offers}),
-            "change": None, "at_low": None, "days": None, "image": next(
+            "specs": specsheet.sheet(page, offers), "change": None, "at_low": None, "days": None, "image": next(
                 (o["image"] for o in offers if str(o.get("image") or "").startswith("https://")), "")}
     trends = [t for o in offers if (t := product_trend(hist.get(o["url"]) or [], now))]
     if trends:
