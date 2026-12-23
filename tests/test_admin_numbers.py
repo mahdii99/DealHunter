@@ -300,3 +300,23 @@ def test_a_links_utm_source_wins_over_the_referrer():
     c = TestClient(main.app, headers={"user-agent": "Mozilla/5.0 (Windows NT 10.0) Chrome/131.0"})
     c.post("/api/event", json={"kind": "visit", "page": "/deals", "source": "fb_group", "tz": "Africa/Cairo"})
     assert db._db.run("SELECT detail FROM events WHERE kind = 'visit'")[-1][0] == "fb_group"
+
+
+def test_a_signed_in_visitor_shows_their_account_name_and_the_link_goes_with_the_account(monkeypatch):
+    """mahdy 2026-12-23: a visitor signed in with an account shows its name on /admin."""
+    from app import accounts
+    main._LINKED.clear()
+    user = accounts.upsert_user({"id": "g:123", "email": "mona@example.com", "name": "Mona Ali", "picture": ""})
+    shopper = TestClient(main.app, headers=BROWSER)
+    shopper.cookies.set(main.VISITOR_COOKIE, "abcdabcdabcdabcd")
+    shopper.cookies.set(accounts.COOKIE, accounts.make_session(user["id"]))
+    shopper.post("/api/event", json={"kind": "visit", "page": "/", "mobile": True, "tz": "Africa/Cairo"})
+    shopper.post("/api/event", json={"kind": "visit", "page": "/deals", "inner": True, "mobile": True, "tz": "Africa/Cairo"})
+    c = _admin(monkeypatch)
+    v = c.get("/api/admin/visitors?days=1").json()["visitors"]
+    assert v[0]["account"] == {"name": "Mona Ali", "email": "mona@example.com"} and v[0]["member"]
+    assert c.get("/api/admin/visitor", params={"client": "vabcdabcdabcdabcd"}).json()["account"]["name"] == "Mona Ali"
+    assert db._db.run("SELECT COUNT(*) FROM visitor_accounts")[0][0] == 1  # saved once, not on every page
+    accounts.delete_user(user["id"])
+    assert c.get("/api/admin/visitors?days=1").json()["visitors"][0]["account"] is None
+    assert db._db.run("SELECT COUNT(*) FROM visitor_accounts")[0][0] == 0

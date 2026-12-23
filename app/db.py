@@ -169,6 +169,12 @@ CREATE TABLE IF NOT EXISTS hidden_visitors (
     label TEXT NOT NULL,
     at {FLOAT} NOT NULL
 );
+-- which account a visitor was signed in to, so /admin names a signed-in visitor (deleted with the account)
+CREATE TABLE IF NOT EXISTS visitor_accounts (
+    client TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    at {FLOAT} NOT NULL
+);
 -- noon's public product sitemaps (app/noon_index.py): name and address of every product noon lists, no price. A
 -- search shows the few that fit as a "see it on noon" link. Rebuilt one sitemap file at a time (`file`, with no index on
 -- it: ~1.2M rows on the free database, a weekly delete can read the table).
@@ -1340,6 +1346,18 @@ def hide_visitor(client: str, label: str = "") -> None:
     _db.run("INSERT INTO hidden_visitors (client, label, at) VALUES (?, ?, ?)", (client[:40], label[:80], time.time()))
 
 
+def link_visitor(client: str, user_id: str) -> None:
+    """The visitor was signed in to this account (the latest account wins on a shared device)."""
+    _db.run("DELETE FROM visitor_accounts WHERE client = ?", (client,))
+    _db.run("INSERT INTO visitor_accounts (client, user_id, at) VALUES (?, ?, ?)", (client[:40], user_id, time.time()))
+
+
+def visitor_names() -> dict[str, dict]:
+    """client -> the signed-in account's name and email, for /admin."""
+    rows = _db.run("SELECT v.client, u.name, u.email FROM visitor_accounts v JOIN users u ON u.id = v.user_id")
+    return {c: {"name": n, "email": e} for c, n, e in rows}
+
+
 def unhide_visitor(client: str) -> None:
     _db.run("DELETE FROM hidden_visitors WHERE client = ?", (client,))
 
@@ -1438,6 +1456,9 @@ def usage_stats(days: int = 7, tz_minutes: int = 0, top: int = 25, *, since: flo
                    f"FROM events WHERE kind IN ('turn', 'click', 'follow', 'save', 'share') AND {W}{F} "
                    "ORDER BY at DESC LIMIT 80", A,
                    "at kind client member detail request store title price action results cached")
+    names = visitor_names()
+    for r in recent:
+        r["account"] = names.get(r["client"])
     people = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind IN {ACTS} AND {W}{F}", A)[0][0]
     no_visit = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'turn' AND {W} AND client NOT IN "
                        f"(SELECT client FROM events WHERE kind = 'visit' AND {W})", WA + WA)[0][0]
@@ -1533,6 +1554,7 @@ def visitors(since: float, until: float, auto: bool = False, egypt: bool = False
     rows = _rows(f"SELECT {', '.join(_VISITOR_COLS.split())} FROM events WHERE kind IN {ACTS} AND at > ? AND at <= ?"
                  f"{F} ORDER BY at LIMIT 30000", (since, until) + FA, _VISITOR_COLS)
     hidden = {h["client"]: h["label"] for h in hidden_visitors()}
+    names = visitor_names()
     real = set(FA) if not auto else set(real_clients(since, until))
     out: dict[str, dict] = {}
     for r in rows:
@@ -1542,6 +1564,7 @@ def visitors(since: float, until: float, auto: bool = False, egypt: bool = False
                                     "searches": 0, "messages": 0, "clicks": 0, "follows": 0, "member": False,
                                     "source": None, "landing": "", "device": "", "browser": "", "tz": "",
                                     "asked": [], "app": False, "hidden": hidden.get(r["client"]),
+                                    "account": names.get(r["client"]),
                                     "auto": r["client"] not in real}
             v["_prev"] = None
         if v["_prev"] is None or r["at"] - v["_prev"] > SESSION_GAP:
