@@ -154,7 +154,7 @@ def specific(line: str) -> bool:
 def _named_line(page: dict) -> str:
     """A saved page's line: its name without the brand and the size words. A bare number after a word is the model
     ("iPhone 16", "Redmi 15": those pages were missing from the lists until 2026-12-23), not the memory of "8/128GB"."""
-    model = re.compile(r"(?<=[a-z]\s)(\d{1,2})(?=\s+\d+(?:gb|tb)\b|$)")
+    model = re.compile(r"(?<=[a-z]\s)(\d{1,2})(?=(?:\s+(?:single|dual))?(?:\s+sim)?\s+\d+(?:gb|tb)\b|$)")
     words = [w.lstrip("#") for w in model.sub(r"#\1", _size(page["name"])).replace("/", " ").split()
              if not re.fullmatch(r"\d+(\.\d+)?(gb|tb|g|mb|kg|l|w|hp|inch|ml|rom|ram)?", w) and w not in _NOISE]
     brand = _norm(page.get("brand") or "").split()
