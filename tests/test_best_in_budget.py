@@ -55,6 +55,9 @@ def test_ranked_list_leads_with_the_first_card():
     d = {"summary": lead + " كلام تاني.", "results": [p.to_dict() for p in picks[2:]]}
     out = agent.match_cards(d)["summary"]
     assert "Poco X7 Pro" in out and "Galaxy A56" not in out and out.endswith("كلام تاني.")
+    assert "دلوقتي" not in lead  # (an offer of our price pages was checked hours ago: its card says when)
+    old = lead.replace("بسعر اتأكدنا منه من صفحة المتجر", "وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي")
+    assert agent._LEAD.match(old)  # (answers saved before)
     # an unranked list keeps the cheapest line
     assert agent._honest_summary("", [P(100, "a"), P(90, "b")]).startswith("أرخص سعر")
 
