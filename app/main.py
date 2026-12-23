@@ -2,6 +2,7 @@ import asyncio
 import faulthandler
 from concurrent.futures import ThreadPoolExecutor
 import calendar
+import contextlib
 import copy
 import base64
 import hashlib
@@ -21,7 +22,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote, quote_plus, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -2332,8 +2333,32 @@ async def _public_host(host: str) -> bool:
     return bool(infos) and all(ipaddress.ip_address(i[4][0]).is_global for i in infos)
 
 
-THUMB_MAX_PIXELS = 25_000_000  # a 5000x5000 photo; a bigger one is sent as it is, never opened (~100 MB to decode)
-_decoding = threading.BoundedSemaphore(2)  # pictures decoded at the same time: each can take tens of MB
+# Pictures are decoded within a budget of decoded pixels, not a count: two 5000x5000 PNGs at once (no draft size for
+# PNG/WebP, 100 MB each plus a converted copy) went past Render's 512 MB while /brands asked for brand photos
+# (2026-12-23 08:30 Cairo, out of memory). A picture bigger than the whole budget is shrunk by the resizer
+# (brands.RESIZER) and only its small copy is opened here.
+THUMB_MAX_PIXELS = 12_000_000   # ~48 MB decoded (RGBA): bigger ones go to the resizer
+DECODE_BUDGET_PIXELS = 12_000_000  # decoded pixels of every picture being shrunk at the same moment
+_decode_room = threading.Condition()
+_decode_used = [0]
+
+
+class PictureTooBig(ValueError):
+    """Too many pixels to open on our small server: the resizer makes the thumbnail's source instead."""
+
+
+@contextlib.contextmanager
+def _decode_budget(pixels: int):
+    with _decode_room:
+        while _decode_used[0] and _decode_used[0] + pixels > DECODE_BUDGET_PIXELS:
+            _decode_room.wait(5)
+        _decode_used[0] += pixels
+    try:
+        yield
+    finally:
+        with _decode_room:
+            _decode_used[0] -= pixels
+            _decode_room.notify_all()
 
 
 class BlankPicture(ValueError):
@@ -2346,16 +2371,20 @@ BLANK_PX = 16  # a picture this small on both sides is a placeholder
 def _thumbnail(data: bytes) -> tuple[bytes, str]:
     from PIL import Image
     Image.MAX_IMAGE_PIXELS = 50_000_000  # bigger than this is a decompression bomb, not a product photo
-    with _decoding, Image.open(io.BytesIO(data)) as im:
+    with Image.open(io.BytesIO(data)) as im:
         if im.width < BLANK_PX and im.height < BLANK_PX:
             raise BlankPicture(f"{im.width}x{im.height}")
-        if im.width * im.height > THUMB_MAX_PIXELS:
-            raise ValueError("picture too big to shrink")
         im.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # JPEGs decode straight at a smaller size: much faster
-        im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") else "RGB")
-        im.thumbnail((THUMB_PX, THUMB_PX))
-        out = io.BytesIO()
-        im.save(out, "WEBP", quality=78, method=4)
+        pixels = im.width * im.height  # (after draft: the size that is really decoded)
+        if pixels > THUMB_MAX_PIXELS:
+            raise PictureTooBig(f"{im.width}x{im.height}")
+        with _decode_budget(pixels):
+            im.load()
+            if im.mode not in ("RGB", "RGBA"):  # (convert to the same mode would only copy the whole picture)
+                im = im.convert("RGBA" if im.mode in ("LA", "P", "PA") else "RGB")
+            im.thumbnail((THUMB_PX, THUMB_PX))
+            out = io.BytesIO()
+            im.save(out, "WEBP", quality=78, method=4)
     return out.getvalue(), "image/webp"
 
 
@@ -2421,7 +2450,14 @@ async def _thumb(u: str) -> tuple[bytes, str]:
         log.warning("img %s -> %s %s", r.url, r.status_code, ctype)
         raise HTTPException(404, "image not found")
     try:
-        body, ctype = await asyncio.to_thread(_thumbnail, r.content)
+        try:
+            body, ctype = await asyncio.to_thread(_thumbnail, r.content)
+        except PictureTooBig as e:
+            log.info("img %s is %s: shrunk by the resizer", u, e)
+            small = await _get_image(f"{brands.RESIZER}{quote(u, safe='')}&w={THUMB_PX * 2}&we")
+            if small.status_code != 200 or not small.headers.get("content-type", "").startswith("image/"):
+                raise ValueError(f"resizer {small.status_code}")
+            body, ctype = await asyncio.to_thread(_thumbnail, small.content)
     except BlankPicture as e:  # the page goes on to the store's own copy or the placeholder instead of a blank box
         log.info("img %s is a placeholder (%s)", u, e)
         raise HTTPException(404, "no picture")
