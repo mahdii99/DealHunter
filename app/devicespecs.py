@@ -79,6 +79,8 @@ def _camera(text: str) -> int | None:
     """The main camera's megapixels: the biggest of the ones named with it ("50MP main camera with OIS + 8MP
     ultrawide", "Rear cameras 50MP + 8MP"), never the front one's. Under MAIN_CAMERA_MIN it's a second camera whose
     main one we didn't read: nothing is said."""
+    # "Dual rear camera 200+12 MP": the unit is each number's
+    text = re.sub(r"(?<![\d.])(\d{1,3})\s*\+\s*(?=\d{1,3}\s*(?:\+\s*\d{1,3}\s*)*(?:mp\b|mega|ميجا))", r"\1MP + ", text, flags=re.I)
     found = []
     for m in _REAR.finditer(text):
         near = _FRONT.split(m.group(1))[0]

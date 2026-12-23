@@ -5449,7 +5449,8 @@ SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when
 
 COMPARE_MAX = 4  # models side by side in a "best of a kind" answer's comparison
 BEST_MODELS = 6   # models an answer to "أحسن موبايل" has at least, when our price pages have them
-COMPARE_POOL = 10  # models of the list the comparison call orders (strongest first) before the top ones are compared
+BEST_TOP = 4      # models of the top of the range on our price pages that always join it
+COMPARE_POOL = 12  # models of the list the comparison call orders (strongest first) before the top ones are compared
 COMPARE_PROMPT = """A shopper in Egypt asked: {request}
 We found these products in the stores (prices already checked, shown to the shopper by us):
 {items}
@@ -5502,19 +5503,32 @@ def device_model(title: str) -> str:
     """Which phone or tablet a title is, the same for every store's way to write it, color and memory ("OPPO Reno16F
     Dual SIM, 256GB" / "Oppo Reno 16F" -> "opporeno16f"); '' when it doesn't say clearly. The 4G and the 5G of one
     name are two phones, so the network is part of it when the title gives it (_same_device)."""
-    for text in (title or "", english_words(title or "")):
-        for section in ("phones", "tablets"):
-            if a := catalog.guess_attrs(text, section):
-                line = re.sub(r"\s+\d+\s*(?:gb|tb)?(?:\s+(?:gb|tb))$", "", a["line"].lower())
-                name = re.sub(r"[^a-z0-9+]", "", _UMBRELLA.sub("", f"{a['brand'].lower()} {line}"))
-                if re.search(r"\d", name):
-                    return name
+    if a := _device_attrs(title):
+        name = re.sub(r"[^a-z0-9+]", "", _UMBRELLA.sub("", f"{a['brand']} {a['line']}".lower()))
+        if re.search(r"\d", name):
+            return name
     return ""
+
+
+def _device_attrs(title: str) -> dict | None:
+    """The brand and the line in a phone's or tablet's title (catalog.guess_attrs), also when it is in Arabic, gives no
+    memory ("Samsung Galaxy A57 5G": live 2026-12-23, shown at 37,770 with another store's 31,999 never looked at) or
+    says its brand twice ("Realme هاتف realme 16 Pro")."""
+    text = re.split(r"\s*(?:\bwith\b|\s\+\s|هدية|هديه)", title or "", flags=re.I)[0]  # ("... X8 Pro 5G with free gift Mi watch")
+    if re.search(r"[\u0600-\u06ff]", text):
+        text = english_words(text)
+    text = re.sub(r"(\d)\s+(gb|tb)\b", r"\1\2", text, flags=re.I)
+    for section in ("phones", "tablets"):
+        if a := catalog.guess_attrs(text, section) or catalog.guess_attrs(text + ", 256GB", section):
+            line = re.sub(rf"^(?:{re.escape(a['brand'])}\s+)+", "", a["line"], flags=re.I)
+            if re.search(r"\d", line):
+                return {**a, "line": line}
+    return None
 
 
 def _device_name(title: str) -> str:
     """"Samsung Galaxy A57" from "Samsung Galaxy A57 5G Android Smartphone, 256GB Storage, 8GB RAM": a column's name."""
-    a = catalog.guess_attrs(title or "", "phones") or catalog.guess_attrs(title or "", "tablets")
+    a = _device_attrs(title)
     return f"{a['brand']} {a['line']}" if a else _short_name(title)
 
 
@@ -5585,16 +5599,20 @@ def _order_index(got: dict, n: int) -> list[int]:
 def _more_models(picks: list[Product], shelf: list[Product], plan: dict) -> list[Product]:
     """The price pages' other models for "أحسن موبايل" when fewer than BEST_MODELS were confirmed: a comparison of two
     is no choice (live 2026-12-23: 14 offers whose pages didn't open in time left 2 phones, while our price pages had
-    13 in the budget). One offer a model, in the shelf's order (the planner's picks, then the dearest)."""
+    13 in the budget), and the pages' BEST_TOP always (live 2026-12-23: a Xiaomi 17T in one answer and not in the next,
+    the judge having enough phones without it). One offer a model, in the shelf's order (the planner's picks, then the
+    dearest)."""
     seen: list[set[str]] = []
     for p in picks:
         if not p.alternative and not any(_model_keys(p, plan) & k for k in seen):
             seen.append(_model_keys(p, plan))
     out: list[Product] = []
+    tops = 0
     for p in shelf:
-        if len(seen) >= BEST_MODELS:
+        if len(seen) >= BEST_MODELS and tops >= BEST_TOP:
             break
         k = _model_keys(p, plan)
+        tops += 1
         if not any(k & s for s in seen):
             seen.append(k)
             out.append(p)
