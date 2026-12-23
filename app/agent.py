@@ -42,7 +42,7 @@ from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
 from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
-                    kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, names_brand, other_edition, other_gender,
+                    kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, model_codes, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
                     wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, kind_from_twin, subtype_of, WEAR_KINDS, amounts_in,
@@ -5182,15 +5182,47 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             me.add_done_callback(lambda _: _drop(alts))
     else:
         alts = None
+    # each phone (or product named by its own code) at its lowest price among the stores we read, for a request that is
+    # a choice, not one exact model (its own searches cover every store already)
+    lookup = VERIFY_PICKS and _open_budget(plan) and not kinds
+    devices = _is_device_request(plan, raw)
+    strict = bool(options or plan.get("requirements"))
+    twins, tried, based = [], [], []
+
+    def shelf_fits() -> list[Product]:
+        return [p for p in shelf_all or [] if _vid(p) not in shown_ledger.refused and not shown_ledger.unfit(p.title)
+                and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)]
     # (with nothing found at all, too: the round in other stores below is the shopper's only chance of an offer)
     if (picks or shown_first or source == "web") and VERIFY_PICKS:
         if picks:
             _progress(f"بفتح صفحة كل نتيجة ({len(picks)}) وبتأكد إنها متوفرة وإن سعرها لسه زي ما هو...")
         tv = time.monotonic()
         before = list(shown_first)
+        spare: list[Product] = []
+        if lookup and (picks or shown_first):
+            # the models' cheaper offers at other stores are opened with the results, not after them, and one phone's
+            # long tail of dearer offers waits (the free server's small CPU: live 2026-12-23, 87 s)
+            try:
+                based = shown_first + picks + (_more_models(shown_first + picks, shelf_fits(), plan)
+                                               if plan.get("wants_best") else [])
+                twins = await asyncio.to_thread(_twins, based, list(pool) + list(products), devices)
+                if devices and not options and _wants_variety(plan):
+                    picks, spare = _spares(shown_first, picks)
+                tried = [_replace(p) for p in _cheaper_twins(based, twins, minp, devices, strict)
+                         ][:max(0, min(TWINS_WITH, VERIFY_MAX - len(picks)))]
+            except Exception as e:  # never costs the answer
+                log.warning("agent: other offers of the models found: %s: %s", type(e).__name__, e)
+        extra_ids = {id(p) for p in tried}
         # each web offer joins the ones on screen as soon as its own page confirms it (not after the slowest page)
         picks, more_unchecked, more_gone = await checked_only(
-            picks, options, on_checked=lambda done: _preview(before + done, plan, raw, options, MORE_NOTE))
+            picks + tried, options, on_checked=lambda done: _preview(
+                before + [p for p in done if id(p) not in extra_ids], plan, raw, options, MORE_NOTE))
+        picks = [p for p in picks if id(p) not in extra_ids]
+        extra_urls = {p.url for p in tried}
+        more_unchecked = [u for u in more_unchecked if u["url"] not in extra_urls]
+        if spare := _spares_needed(spare, shown_first + picks):
+            more_picks, un, out = await checked_only(spare[:VERIFY_MAX], options, quick=True)
+            picks, more_unchecked, more_gone = picks + more_picks, more_unchecked + un, more_gone + out
         TIMES["verify"] = round(time.monotonic() - tv, 1)
         seen_ids = {_vid(p) for p in shown_first}
         picks = shown_first + [p for p in picks if _vid(p) not in seen_ids]
@@ -5314,22 +5346,28 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None if was_empty else more
     else:
         _drop(shelf_ranked)
-    if plan.get("wants_best") and shelf_all and (add := _more_models(
-            picks, [p for p in shelf_all if _vid(p) not in shown_ledger.refused and not shown_ledger.unfit(p.title)
-                    and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)], plan)):
+    if plan.get("wants_best") and shelf_all and (add := _more_models(picks, shelf_fits(), plan)):
         summary = summary if "صفحات الأسعار" in (summary or "") else \
             (summary if picks else _honest_summary("", add)) + " " + _shelf_note(len(add), minp, maxp)
         picks = picks + add
-    twins: list[Product] = []
-    if plan.get("wants_best") and picks:
+    if lookup and picks:
         tl, times = time.monotonic(), dict(TIMES)
         try:
-            cheaper, twins = await _cheapest_of_models(picks, list(pool) + list(products), minp)
+            # (a model that joined since the first look: from our price pages, another round)
+            new = [p for p in picks if not any(_same_product(p.title, q.title, devices) for q in based)]
+            if new:
+                have = {t.url for t in twins}
+                twins = twins + [t for t in await asyncio.to_thread(_twins, new, list(pool) + list(products), devices)
+                                 if t.url not in have]
+            cheaper, twins = await _cheapest_of_models(picks, [], minp, devices, strict, options, known=twins, tried=tried)
         except Exception as e:  # never costs the answer
             log.warning("agent: cheaper offers of the models shown: %s: %s", type(e).__name__, e)
             cheaper = []
         TIMES.update(times, cheaper=round(time.monotonic() - tl, 1))
         picks = picks + [p for p in cheaper if not shown_ledger.unfit(p.title)]
+        if cheaper and not plan.get("wants_best"):  # (best_compare orders those)
+            _cheapest_takes_the_rank(picks, devices)
+            summary = _honest_summary(summary, picks)
     # every offer already on the shopper's screen stays, unless its page or the judge proved it wrong since (a judge
     # that failed or ran out of time proves nothing): live 2026-12-02, a fridge shown then "0 مناسب", earbuds at 832
     # and 999 shown then an answer without them
@@ -5537,6 +5575,12 @@ def _memory(title: str) -> str:
 _UMBRELLA = re.compile(r"\b(?:xiaomi|galaxy|apple)\b")
 
 
+_PHONE_MAKER = re.compile(r"\b(?:samsung|xiaomi|redmi|poco|oppo|realme|honor|huawei|infinix|tecno|itel|nokia|vivo|oneplus|"
+                          r"apple|iphone|ipad|motorola|google|nothing|lenovo|hmd|zte|alcatel|blackview|doogee)\b")
+_COMPUTER = re.compile(r"\b(?:core\s*(?:ultra\s*)?i?[3579]|i[3579]-\d|intel|ryzen|celeron|pentium|xeon|rtx|gtx|laptop|notebook|"
+                       r"thinkpad|ideapad|macbook|chromebook)\b|لابتوب|لاب توب", re.I)
+
+
 @functools.lru_cache(maxsize=4000)
 def device_model(title: str) -> str:
     """Which phone or tablet a title is, the same for every store's way to write it, color and memory ("OPPO Reno16F
@@ -5553,6 +5597,8 @@ def _device_attrs(title: str) -> dict | None:
     """The brand and the line in a phone's or tablet's title (catalog.guess_attrs), also when it is in Arabic, gives no
     memory ("Samsung Galaxy A57 5G": live 2026-12-23, shown at 37,770 with another store's 31,999 never looked at) or
     says its brand twice ("Realme هاتف realme 16 Pro")."""
+    if _COMPUTER.search(title or "") or not _PHONE_MAKER.search(_fold(english_words(title or "") + " " + (title or ""))):
+        return None  # (a laptop's line comes with many processors: only its own code names it, _same_product)
     text = re.split(r"\s*(?:\bwith\b|\s\+\s|هدية|هديه)", title or "", flags=re.I)[0]  # ("... X8 Pro 5G with free gift Mi watch")
     if re.search(r"[\u0600-\u06ff]", text):
         text = english_words(text)
@@ -5580,6 +5626,25 @@ def _same_device(a: str, b: str) -> bool:
     """Two titles of one phone or tablet, whatever the color and the memory."""
     na, nb = _network(a), _network(b)
     return bool(device_model(a)) and device_model(a) == device_model(b) and not (na and nb and na != nb)
+
+
+def _same_product(a: str, b: str, devices: bool = True) -> bool:
+    """Two titles of one product at two stores: the same phone or tablet (`devices`), or anything else both titles name by
+    the same long model code ("RDSG420M20SXBEG", a laptop's "15-fd0231ne": one code, one set of parts). A used one is
+    never the new one's cheaper offer."""
+    (ua, ca, ma), (ub, cb, mb) = _identity(a), _identity(b)
+    if ua != ub:
+        return False
+    if devices and (device_model(a) or device_model(b)):
+        return _same_device(a, b)
+    return bool(ca & cb) and not (ma and mb and ma != mb)
+
+
+@functools.lru_cache(maxsize=4000)
+def _identity(title: str) -> tuple[bool, frozenset[str], str]:
+    """(it says it's used, its long model codes, its memory), read once a title: hundreds are compared in a search."""
+    from . import pages  # (pages imports this module)
+    return pages.said_used(title), frozenset(model_codes(title or "")), _memory(title)
 
 
 def _model_keys(p: Product, plan: dict) -> set[str]:
@@ -5692,6 +5757,9 @@ CHEAPER_SANE = 0.6      # a listing under this share of the model's price is ano
 def _model_words(title: str) -> str:
     """What finds a model's other offers in our price list: its number with the word before it when it's digits only
     ("note 17"), alone when it has letters ("a57", "16f" for "Reno16F" and "Reno 16F")."""
+    if not device_model(title or ""):  # its long code, as the title writes it
+        codes = model_codes(title or "")
+        return next((w for w in re.findall(r"[a-z0-9-]{7,}", (title or "").lower()) if w.replace("-", "") in codes), "")
     words = re.findall(r"[a-z0-9]+", english_words(title or "").lower())
     for i, w in enumerate(words):
         if re.search(r"\d", w) and w not in ("5g", "4g") and not re.fullmatch(r"\d+(?:gb|tb|g|mah|mp|w|hz)", w):
@@ -5701,11 +5769,12 @@ def _model_words(title: str) -> str:
     return ""
 
 
-def _twins(picks: list[Product], found: list[Product]) -> list[Product]:
-    """Every other offer we know of the phones and tablets shown, in any store: this search's own and our price
+def _twins(picks: list[Product], found: list[Product], devices: bool = True) -> list[Product]:
+    """Every other offer we know of the products shown (_same_product), in any store: this search's own and our price
     list's, one database read. Listed prices, not checked: never shown as they are."""
-    models = [p for p in picks if not p.alternative and device_model(p.title)]
-    words = list(dict.fromkeys(w for p in models if (w := _model_words(p.title))))
+    models = [t for t in dict.fromkeys(p.title for p in picks if not p.alternative)
+              if (devices and device_model(t)) or model_codes(t)]
+    words = list(dict.fromkeys(w for t in models if (w := _model_words(t))))
     listed: list[Product] = []
     now = time.time()
     for i in range(0, min(len(words), 16), 8):
@@ -5719,43 +5788,100 @@ def _twins(picks: list[Product], found: list[Product]) -> list[Product]:
                 p.trusted, p.trust_score = trust.is_known(r["url"]), r.get("trust")
             listed.append(p)
     have, out = {p.url for p in picks}, {}
+    names = {d for t in models if devices and (d := device_model(t))}
+    codes = frozenset().union(*(_identity(t)[1] for t in models))
     for p in listed + found:
+        if not (device_model(p.title) in names or _identity(p.title)[1] & codes):
+            continue  # (most rows: no need to compare them with each model)
         if p.url and p.url not in have and p.price and p.in_stock is not False and not p.condition \
                 and (p.trusted or (p.trust_score or 0) >= MIN_TRUST) and not is_accessory(p.title) \
-                and any(_same_device(p.title, m.title) for m in models):
+                and any(_same_product(p.title, t, devices) for t in models):
             if p.url not in out or _paid(p) < _paid(out[p.url]):
                 out[p.url] = p
     return list(out.values())
 
 
-def _cheaper_twins(picks: list[Product], twins: list[Product], lo=None) -> list[Product]:
+def _cheaper_twins(picks: list[Product], twins: list[Product], lo=None, devices: bool = True,
+                   strict: bool = False) -> list[Product]:
     """The twins listed under what we'd show their model at, the cheapest of each model first. Under the shopper's
-    floor (`lo`) only with the same memory: a smaller one there is another class, the same phone cheaper is not."""
+    floor (`lo`), or when the shopper named conditions (`strict`), only with the same memory: a smaller one there is
+    another class, the same phone cheaper is not."""
     out, done = [], []
     for p in sorted((p for p in picks if not p.alternative and not _doubtful(p)), key=_paid):
-        if not device_model(p.title) or any(_same_device(p.title, d) for d in done):
+        if any(_same_product(p.title, d, devices) for d in done):
             continue
         done.append(p.title)
-        better = [t for t in twins if _same_device(t.title, p.title) and CHEAPER_SANE * _paid(p) <= _paid(t) < _paid(p) - 1
-                  and not refusing(t.url) and (lo is None or _paid(t) >= lo or _memory(t.title) == _memory(p.title) != "")]
+        better = [t for t in twins if CHEAPER_SANE * _paid(p) <= _paid(t) < _paid(p) - 1 and not refusing(t.url)
+                  and _same_product(t.title, p.title, devices)
+                  and (not (devices and device_model(p.title)) or _memory(t.title) == _memory(p.title) != ""
+                       or not strict and (lo is None or _paid(t) >= lo))]
         out.append(sorted(better, key=_paid)[:CHEAPER_PER_MODEL])
     return [b[n] for n in range(CHEAPER_PER_MODEL) for b in out if len(b) > n][:CHEAPER_MAX]
 
 
-async def _cheapest_of_models(picks: list[Product], found: list[Product], lo=None) -> tuple[list[Product], list[Product]]:
-    """Each model of "أحسن موبايل" at its lowest price among the stores we read (mahdy, 2026-12-23: a model we show
-    must not be cheaper at another store without us showing it): the offers listed for less are opened, and the ones
-    whose page confirms a lower price join the answer (best_compare then puts each model's cheapest first). Returns
-    (the offers to add, every known offer of those models, for their specs)."""
-    twins = await asyncio.to_thread(_twins, picks, found)
-    ask = _cheaper_twins(picks, twins, lo)
-    log.info("agent: %d other offers of the models shown, %d listed cheaper", len(twins), len(ask))
-    if not ask:
-        return [], twins
-    got, _, _ = await checked_only([_replace(p) for p in ask], "", quick=True)
-    good = _cheaper_twins(picks, got, lo)  # (against the price their page shows now)
+async def _cheapest_of_models(picks: list[Product], found: list[Product], lo=None, devices: bool = True,
+                              strict: bool = False, options: str = "", known: list[Product] | None = None,
+                              tried: list[Product] | None = None) -> tuple[list[Product], list[Product]]:
+    """Each model shown at its lowest price among the stores we read (mahdy, 2026-12-23: a model we show must not be
+    cheaper at another store without us showing it): the offers listed for less are opened, and the ones whose page
+    confirms a lower price join the answer. `known`: the other offers looked up already (_twins), `tried`: the ones of
+    them already opened with the results, as their page showed them (one with no confirmed price is not asked again).
+    Returns (the offers to add, every known offer of those models, for their specs)."""
+    twins = known if known is not None else await asyncio.to_thread(_twins, picks, found, devices)
+    tried = tried or []
+    good = _cheaper_twins(picks, [p for p in tried if p.verified], lo, devices, strict)
+    opened = {p.url for p in tried}
+    ask = _cheaper_twins(picks + good, [t for t in twins if t.url not in opened], lo, devices, strict)
+    log.info("agent: %d other offers of the models shown, %d opened with the results, %d more listed cheaper",
+             len(twins), len(opened), len(ask))
+    if ask:
+        got, _, _ = await checked_only([_replace(p) for p in ask], options, quick=True)
+        good += _cheaper_twins(picks + good, got, lo, devices, strict)  # (against the price their page shows now)
     log.info("agent: cheaper and confirmed: %s", [(p.store, _paid(p), p.title[:40]) for p in good])
     return good, twins
+
+
+PER_DEVICE = 3     # offers of one phone checked for a request that is a choice of phones: its cheapest ones
+TWINS_WITH = 6     # cheaper offers opened together with the results, the rest after them
+
+
+def _spares(shown: list[Product], picks: list[Product]) -> tuple[list[Product], list[Product]]:
+    """(the offers to check, the dearer offers of a phone that has PER_DEVICE cheaper ones): opening ten pages of one
+    Galaxy A56 cost the small server half a minute and gave the shopper nothing. A spare is checked after all when none
+    of its phone's cheaper ones was confirmed, or the answer is short (_check_spares)."""
+    count: dict[str, int] = {}
+    spare: set[int] = set()
+    for p in shown + sorted(picks, key=_paid):
+        if (d := device_model(p.title)) and not p.alternative:
+            count[d] = count.get(d, 0) + 1
+            if count[d] > PER_DEVICE and not any(p is q for q in shown):
+                spare.add(id(p))
+    return [p for p in picks if id(p) not in spare], sorted((p for p in picks if id(p) in spare), key=_paid)
+
+
+def _spares_needed(spare: list[Product], confirmed: list[Product]) -> list[Product]:
+    if len(confirmed) < MIN_RESULTS:
+        return spare
+    have = {device_model(p.title) for p in confirmed}
+    return [p for p in spare if device_model(p.title) not in have]
+
+
+def _cheapest_takes_the_rank(picks: list[Product], devices: bool = True) -> None:
+    """In a list ranked by fit, each model stands where its best offer was ranked, with its cheapest sure offer there
+    and its others after (one that had no rank after every model): the rank is the model's, not the store's."""
+    groups: list[list[Product]] = []
+    for p in picks:
+        if p.alternative or _doubtful(p):
+            continue
+        g = next((g for g in groups if _same_product(g[0].title, p.title, devices)), None)
+        g.append(p) if g else groups.append([p])
+    last = max((p.fit_rank for p in picks if p.fit_rank is not None), default=0)
+    for g in groups:
+        ranks = sorted(p.fit_rank for p in g if p.fit_rank is not None)
+        if len(g) < 2 or not ranks:
+            continue
+        for i, p in enumerate(sorted(g, key=lambda p: (_size_unsure(p), bool(p.unconfirmed), _paid(p)))):
+            p.fit_rank = ranks[i] if i < len(ranks) else last + i
 
 
 def _notes_match_specs(offers: list[Product], specs: dict) -> None:
@@ -5996,7 +6122,11 @@ def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
     for page in rows:
         if brand and brand not in f"{page.get('brand') or ''} {page.get('name') or ''}".lower():
             continue
-        offers = [o for o in pages.fresh_offers(page) if isinstance(o.get("price"), (int, float))
+        listed = pages.fresh_offers(page)
+        for o in listed:  # what its page was read to write at its last check: not read again for the comparison
+            if plan.get("wants_best") and o.get("specs") and o.get("url") and not _SPECS_KEPT.get(o["url"]):
+                _keep_specs(o["url"], o["specs"])
+        offers = [o for o in listed if isinstance(o.get("price"), (int, float))
                   and (maxp is None or o["price"] <= maxp) and (minp is None or o["price"] >= minp)]
         if not offers:
             continue
@@ -6024,6 +6154,14 @@ def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
         firsts.sort(key=lambda p: (not _suggested(p.title, plan), -_paid(p)))
         out = firsts + [p for p in out if id(p) not in ids]
     return out[:SHELF_POOL]
+
+
+def _is_device_request(plan: dict, raw: str) -> bool:
+    """The request is for a phone or a tablet: their names alone tell which one a title is (device_model)."""
+    from . import pages  # (pages imports this module)
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    kind = " ".join([str(want.get("kind") or ""), *kinds_in(english_words(_without_budget(raw or "")))]).lower()
+    return any(pages._KIND_RE[c].search(kind) for c in ("phones", "tablets")) and not is_accessory(kind)
 
 
 def _need_fit(plan: dict) -> bool:
@@ -6494,7 +6632,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             _feature_on_page(p, html)
             _specs_on_page(p.url, p.title, html)
             _delivery_on_page(p.url, html)
-            coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
+            coupons.note_page(html, p.url, often=not use_llm)  # a code the store prints on its own page, for /coupons
             pid = _page_id(p.url)
             by_link = [q for q in products if _page_id(q.url) == pid]
             same = by_link or (products if len(products) == 1 else [])

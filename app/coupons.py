@@ -231,9 +231,21 @@ _PAGE_HINT = re.compile(r"(?i)(?:use|promo|discount|coupon|voucher)\s*code|كو�
 _NOTED: dict[str, dict[str, dict]] = {}
 
 
-def note_page(page: str, url: str) -> None:
-    """Called for each store page opened to check a price (in a worker thread): remembers the codes it shows."""
-    if not page or not _PAGE_HINT.search(page):
+_NOTED_AT: dict[str, float] = {}  # when a search last read a store's page for codes
+NOTE_AGAIN = 30 * 60
+
+
+def note_page(page: str, url: str, often: bool = True) -> None:
+    """Called for each store page opened to check a price (in a worker thread): remembers the codes it shows.
+    `often` False: (a shopper is waiting) one page of a store each half hour: a store prints its codes on all its
+    pages, and reading them cost as much CPU as half the price check. The background checks read every page."""
+    if not page:
+        return
+    store = domain_of(url)
+    if not often and time.time() - _NOTED_AT.get(store, 0) < NOTE_AGAIN:
+        return
+    _NOTED_AT[store] = time.time()
+    if not _PAGE_HINT.search(page):
         return
     try:
         home = "https://" + (urlsplit(url).hostname or "") + "/"  # a store-wide code: its link is the store
