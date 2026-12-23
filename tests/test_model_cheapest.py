@@ -20,12 +20,18 @@ def test_one_phone_whatever_the_store_writes():
             ("Samsung Galaxy A56 5G 256GB", "سامسونج جالكسي A56 ، سعة 256 جيجا بايت ، رام 12 جيجا"),
             ("Xiaomi Redmi Note 17 Pro Dual SIM 5G 12GB - 256GB - Sky Blue + Buds 8 Active", "Redmi Note 17 Pro 5G 512GB"),
             ("Samsung Galaxy A57 5G Android Smartphone, 256GB Storage", "Samsung Galaxy A57 , 128 GB , 8 GB")]
+    same += [("Samsung Galaxy A57 5G", "Samsung Galaxy A57 5G Android Smartphone, 256GB Storage"),
+             ("Realme هاتف realme 16 Pro ثنائي الشريحة، سعة تخزين 256 جيجابايت", "Realme 16 Pro 5G 256GB"),
+             ("OPPO Reno15 F Dual SIM - 5G", "OPPO Reno 15f Dual SIM 5G 8GB - 256GB")]
+    same += [("Xiaomi POCO X8 Pro 5G with (free gift Mi watch 5 active )", "Xiaomi شاومي بوكو X8 برو – شريحتين 5G")]
     other = [("Samsung Galaxy A57 256GB", "Samsung Galaxy A56 256GB"), ("Xiaomi 17T 256GB", "Xiaomi 17T Pro 256GB"),
              ("Redmi Note 17 Pro 256GB", "Redmi Note 17 Pro+ 256GB"), ("Redmi Note 17 256GB", "Redmi 17 256GB"),
              ("OPPO A6 5G 256GB", "OPPO A6 256GB 4G LTE"), ("Samsung Galaxy A57 256GB", "Case for Samsung Galaxy A57"),
              ("Lenovo IdeaPad 1 Laptop 8GB 256GB", "Lenovo IdeaPad 1 Laptop 16GB 512GB")]
     for a, b in same:
         assert agent._same_device(a, b), (a, b)
+    assert agent._device_name("Honor 600 5G Dual SIM") == "Honor 600"
+    other += [("Samsung Galaxy A57 5G", "Samsung 55 inch QLED Smart TV"), ("Samsung Galaxy A57 5G", "Samsung Galaxy A57 Cover")]
     for a, b in other:
         assert not agent._same_device(a, b), (a, b)
 
@@ -183,3 +189,13 @@ def test_every_model_busy_still_brings_the_strong_class(monkeypatch):
     assert [r["price"] for r in out["results"]] == [38800, 30000, 21000, 32000]
     assert out["compare"]["rows"][0] == ["المعالج", "Dimensity 8500 Ultra", "Exynos 1680", "Dimensity 6300"]
     assert "أعلى فئة" in out["summary"] and "مقدرتش أقارن" not in out["summary"]
+
+
+def test_the_top_of_our_price_pages_always_joins():
+    from app import devicespecs
+    picks = [P(25000 + i, f"{n} 256GB 5G", rank=i) for i, n in enumerate(
+        ("Samsung Galaxy A56", "Honor X9d", "Oppo Reno 15f", "Realme 16 Pro", "Honor 600", "Samsung Galaxy A37", "Oppo A6"))]
+    shelf = [P(39000 - i, f"{n} 256GB") for i, n in enumerate(
+        ("Xiaomi Poco X8 Pro", "Xiaomi 17T", "Honor 600", "Samsung Galaxy A57", "Tecno Camon 40 Pro"))]
+    assert [p.price for p in agent._more_models(picks, shelf, {})] == [39000, 38999, 38997]
+    assert devicespecs.read("Back Camera: Dual rear camera 200+12 MP Front Camera: 50 MP")["camera"] == 200
