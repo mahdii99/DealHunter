@@ -4021,6 +4021,7 @@ async def products_page(request: Request):
 
 _PRODUCTS_PAGE: dict = {}
 _PRICE_INDEX: dict = {}
+INDEX_STALE_SECONDS = 3 * 3600  # product pages only link from the index: they have it made again this rarely
 INDEX_REBUILD_SECONDS = 600  # a product page checked again changes the list: the index is made again at most this often
 
 
@@ -4036,6 +4037,23 @@ async def _price_index(listed: list[dict]) -> dict:
     index = await asyncio.to_thread(priceindex.build, listed, hist or {})
     _PRICE_INDEX.update(key=key, index=index, at=time.time(), html={})
     return index
+
+
+def _kept_index() -> dict:
+    """The last price index made, for a product page (its sizes, cheaper alternatives and market links): never
+    waited for. A server just started has none until someone opens /prices, so the boxes were missing after every
+    deploy (live 2026-12-23): none yet, or a stale one, is made in the background for the next visitor."""
+    if (not _PRICE_INDEX.get("making")
+            and ("index" not in _PRICE_INDEX or time.time() - _PRICE_INDEX.get("at", 0) > INDEX_STALE_SECONDS)):
+        _PRICE_INDEX["making"] = True
+
+        async def make():
+            try:
+                await _price_index(await _db(pages.listed, default=[]) or [])
+            finally:
+                _PRICE_INDEX.pop("making", None)
+        _later(_quiet(make()))
+    return _PRICE_INDEX.get("index") or {}
 
 
 @app.get("/prices")
@@ -4845,7 +4863,7 @@ async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9
     page = await pages.refresh(page)  # checked over an hour ago: its store pages are opened again, like the site
     offers = pages.fresh_offers(page)
     hist = await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}
-    index = _PRICE_INDEX.get("index") or {}
+    index = _kept_index()
     out = []
     for o in offers:
         points = (hist or {}).get(o["url"]) or []
@@ -5089,7 +5107,7 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
     page = await pages.refresh(page, wait=not is_bot(request))  # checked over an hour ago: its store pages are opened again
     urls = [o["url"] for o in pages.fresh_offers(page)]
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
-    index = _PRICE_INDEX.get("index") or {}  # (the last one made: linking needs no fresh one)
+    index = _kept_index()
     links = priceindex.for_product(index, page)
     deals_n = _deals_in(await _deals_now(), page.get("category"))
     html = await asyncio.to_thread(_product_html, page, _site(request), hist or {}, links, deals_n)
@@ -5307,7 +5325,7 @@ PRODUCTS_STYLE = """<style>
 .prod .cmp{margin-top:auto;padding-top:6px;font-size:13px;font-weight:600;color:var(--accent)}
 .psec h2 small{font-size:13px;color:var(--muted);font-weight:400;margin-inline-start:6px}
 .ptools{display:flex;flex-direction:column;gap:2px;margin-bottom:4px}.ptools .more{margin-top:2px}
-.prange{font-size:14px;color:var(--muted);white-space:nowrap}.prange input{width:84px;height:36px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--text);font:inherit;font-size:16px;padding:0 10px;text-align:center}
+.prange{font-size:14px;color:var(--muted);white-space:nowrap}.prange input{width:84px;margin:0 4px;height:36px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--text);font:inherit;font-size:16px;padding:0 10px;text-align:center}
 </style>"""
 
 _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges": "🧊", "laptops": "💻", "acs": "❄️",
@@ -6181,7 +6199,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
     offers = pages.fresh_offers(page)
     hist = (await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}) or {}
     site, name = _site(request), page["name"]
-    links = priceindex.for_product(_PRICE_INDEX.get("index") or {}, page)
+    links = priceindex.for_product(_kept_index(), page)
     deals_n = _deals_in(await _deals_now(), page.get("category"))
 
     def shop(o: dict) -> str:

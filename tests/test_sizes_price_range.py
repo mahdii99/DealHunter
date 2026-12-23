@@ -45,3 +45,33 @@ def test_pages_show_sizes_and_range(tmp_path, monkeypatch):
             assert 'id="pmin"' in c.get(path).text and 'id="pmax"' in c.get(path).text
     finally:
         main._PRICE_INDEX.clear()
+
+
+def test_product_page_makes_a_missing_index(tmp_path, monkeypatch):
+    """After a deploy the memory is empty: the first product page has the index made for the next one."""
+    from fastapi.testclient import TestClient
+
+    from app import db, llm, main
+    from tests.test_price_index import _tv
+    monkeypatch.setattr(llm, "STATE_FILE", tmp_path / "llm_state.json")
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "prices.db")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    for slug, name, brand, price in (("samsung-55", "Samsung Crystal 55 Inch", "Samsung", 18000),
+                                     ("lg-55", "LG UHD 55 Inch", "LG", 17000), ("tcl-55", "TCL P7 55 Inch", "TCL", 15000)):
+        _tv(slug, name, brand, price)
+    main._PRICE_INDEX.clear()
+    made = []
+    monkeypatch.setattr(main, "_later", made.append)
+    try:
+        c = TestClient(main.app, base_url="https://example.test")
+        assert "بدايل أرخص" not in c.get("/p/samsung-55").text
+        c.get("/p/samsung-55")
+        jobs = [j for j in made if j.__name__ == "_quiet"]
+        assert len(jobs) == 1  # asked once, however many visitors come meanwhile
+        import asyncio
+        asyncio.run(jobs[0])
+        assert "بدايل أرخص" in c.get("/p/samsung-55").text and "making" not in main._PRICE_INDEX
+    finally:
+        for j in made:
+            j.close()
+        main._PRICE_INDEX.clear()
