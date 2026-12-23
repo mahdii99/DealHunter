@@ -5243,6 +5243,12 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None if was_empty else more
     else:
         _drop(shelf_ranked)
+    if plan.get("wants_best") and shelf_all and (add := _more_models(
+            picks, [p for p in shelf_all if _vid(p) not in shown_ledger.refused and not shown_ledger.unfit(p.title)
+                    and (maxp is None or _paid(p) <= maxp) and (minp is None or _paid(p) >= minp)], plan)):
+        summary = summary if "صفحات الأسعار" in (summary or "") else \
+            (summary if picks else _honest_summary("", add)) + " " + _shelf_note(len(add), minp, maxp)
+        picks = picks + add
     # every offer already on the shopper's screen stays, unless its page or the judge proved it wrong since (a judge
     # that failed or ran out of time proves nothing): live 2026-12-02, a fridge shown then "0 مناسب", earbuds at 832
     # and 999 shown then an answer without them
@@ -5400,6 +5406,7 @@ SHELF_MAX = 8  # offers of our checked product pages added to an answer with a b
 SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when a model can)
 
 COMPARE_MAX = 4  # models side by side in a "best of a kind" answer's comparison
+BEST_MODELS = 6   # models an answer to "أحسن موبايل" has at least, when our price pages have them
 COMPARE_POOL = 10  # models of the list the comparison call orders (strongest first) before the top ones are compared
 COMPARE_PROMPT = """A shopper in Egypt asked: {request}
 We found these products in the stores (prices already checked, shown to the shopper by us):
@@ -5461,6 +5468,25 @@ def _order_index(got: dict, n: int) -> list[int]:
         if 0 <= i < n and i not in out:
             out.append(i)
     return out + [i for i in range(n) if i not in out]
+
+
+def _more_models(picks: list[Product], shelf: list[Product], plan: dict) -> list[Product]:
+    """The price pages' other models for "أحسن موبايل" when fewer than BEST_MODELS were confirmed: a comparison of two
+    is no choice (live 2026-12-23: 14 offers whose pages didn't open in time left 2 phones, while our price pages had
+    13 in the budget). One offer a model, in the shelf's order (the planner's picks, then the dearest)."""
+    seen: list[set[str]] = []
+    for p in picks:
+        if not p.alternative and not any(_model_keys(p, plan) & k for k in seen):
+            seen.append(_model_keys(p, plan))
+    out: list[Product] = []
+    for p in shelf:
+        if len(seen) >= BEST_MODELS:
+            break
+        k = _model_keys(p, plan)
+        if not any(k & s for s in seen):
+            seen.append(k)
+            out.append(p)
+    return out
 
 
 async def _model_specs(models: list[list[Product]]) -> list[dict]:

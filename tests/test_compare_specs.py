@@ -128,3 +128,18 @@ def test_models_busy_still_compares_with_one_card_each_first(monkeypatch):
     assert [p.price for p in agent._show_order(picks)] == [38800, 25500, 23999, 26000]
     assert got["rows"][0] == ["المعالج", "Dimensity 8500 Ultra", "Exynos 1580", "مش مكتوب"] and got["from_pages"]
     assert picks[3].note is None  # (its page says 50 MP)
+
+
+def test_main_camera_is_not_the_ultrawide():
+    """Live 2026-12-23: a Poco X7 Pro (50 + 8 MP) shown with an 8 MP main camera."""
+    assert devicespecs.read("50MP main camera with OIS + 8MP ultrawide; 20MP selfie camera")["camera"] == 50
+    assert devicespecs.read("Rear cameras 50MP OIS + 8MP ultrawide Front camera 20MP")["camera"] == 50
+    assert "camera" not in devicespecs.read("20MP front camera, rear camera 8MP ultrawide")
+
+
+def test_price_pages_fill_a_thin_best_answer():
+    picks = [P(38800, "Xiaomi 17T 5G 12GB / 256GB", 0), P(22499, "Xiaomi Poco X7 Pro 5G", 1)]
+    shelf = [P(39000 - i, f"{b} 256GB", None) for i, b in enumerate(
+        ("Xiaomi 17T Black", "Samsung Galaxy A57", "Oppo Reno16F", "Samsung Galaxy A56", "Honor X9d", "Tecno Z50"))]
+    add = agent._more_models(picks, shelf, {})
+    assert [p.title.split(" 256")[0] for p in add] == ["Samsung Galaxy A57", "Oppo Reno16F", "Samsung Galaxy A56", "Honor X9d"]
