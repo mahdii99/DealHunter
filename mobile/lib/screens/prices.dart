@@ -737,6 +737,17 @@ class _OfferBoxState extends State<_OfferBox> {
               ]),
             ),
           ]),
+          if ((o['delivery']?.toString() ?? '').isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Icon(Icons.local_shipping_outlined, size: 16, color: Theme.of(context).colorScheme.onSurfaceVariant),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(o['delivery'].toString(),
+                    style: TextStyle(fontSize: 12.5, height: 1.45, color: Theme.of(context).colorScheme.onSurfaceVariant)),
+              ),
+            ]),
+          ],
           if (o['verdict'] is Map) ...[const SizedBox(height: 8), VerdictLine((o['verdict'] as Map).cast<String, dynamic>())],
           const SizedBox(height: 10),
           Row(children: [

@@ -315,10 +315,12 @@ async def build(limit: int = MAX_PAGES) -> dict:
 
 
 def _offer(p: Product, now: float) -> dict:
-    """A confirmed offer as its page keeps it, with the specs its store page writes (read by the same check)."""
-    specs = agent.specs_of(p.url)
+    """A confirmed offer as its page keeps it, with the specs and delivery its store page writes (read by the same
+    check)."""
+    specs, sent = agent.specs_of(p.url), agent.delivery_of(p.url)
     return {"title": p.title, "store": p.store, "url": p.url, "price": p.price, "old_price": p.old_price,
-            "image": p.image or "", "checked_at": now, **({"specs": specs} if specs else {})}
+            "image": p.image or "", "checked_at": now, **({"specs": specs} if specs else {}),
+            **({"delivery": sent} if sent else {})}
 
 
 _rechecking: set[str] = set()

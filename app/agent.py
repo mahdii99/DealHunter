@@ -29,7 +29,7 @@ from urllib.parse import quote_plus, unquote, urlparse
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from . import answer_lang, buybox, devicespecs, netguard, pricemodel
+from . import answer_lang, buybox, delivery, devicespecs, netguard, pricemodel
 from . import cards as cards_mod
 from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
 from . import extract as extract_mod
@@ -3679,6 +3679,28 @@ def specs_of(url: str) -> dict:
     return _SPECS_KEPT.get(url) or {}
 
 
+# What each store page last said about its delivery (app/delivery.py): read again with every price check, since the
+# days move; a page that no longer says loses it.
+_DELIVERY_KEPT: OrderedDict = OrderedDict()
+
+
+def delivery_of(url: str) -> dict:
+    return _DELIVERY_KEPT.get(url) or {}
+
+
+def _delivery_on_page(url: str, html: str) -> None:
+    try:
+        got = delivery.read(html) if html else {}
+    except Exception as e:  # never costs the price check
+        log.warning("agent: delivery of %s: %s: %s", url, type(e).__name__, e)
+        return
+    _DELIVERY_KEPT.pop(url, None)
+    if got:
+        _DELIVERY_KEPT[url] = got
+        while len(_DELIVERY_KEPT) > SPECS_KEPT_MAX:
+            _DELIVERY_KEPT.popitem(last=False)
+
+
 def _specs_on_page(url: str, title: str, html: str) -> None:
     """Keeps the specs a device's product page writes (a title with a memory size: phones, tablets, laptops)."""
     if _SPECS_KEPT.get(url) or not html or not _GB.search(title or "") \
@@ -6227,6 +6249,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
             products, html = res
             _feature_on_page(p, html)
             _specs_on_page(p.url, p.title, html)
+            _delivery_on_page(p.url, html)
             coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
             pid = _page_id(p.url)
             by_link = [q for q in products if _page_id(q.url) == pid]
