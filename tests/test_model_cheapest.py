@@ -140,3 +140,46 @@ def test_a_phone_its_title_names_keeps_its_place(monkeypatch):
     assert [p.price for p in agent._show_order(picks)] == [38800, 31999, 25099]
     assert got["names"] == ["Xiaomi 17T", "Samsung Galaxy A57", "Honor X9d"]
     assert agent._short_name("Xiaomi POCO X8 Pro 5G with (free gift)") == "Xiaomi POCO X8 Pro 5G"
+
+
+def test_a_range_written_with_repeated_words_stays_a_range():
+    """Live 2026-12-23, every model busy: "من 20 الف ل 40 الف جنيه" became "20 الف ل 40", read as 14,000-21,000, and
+    six 14,000 phones were shown."""
+    from app.query import budget_in
+    raw = agent.plain_request(["رشحلي احسن موبايل من 20 الف ل 40 الف جنيه"])
+    assert budget_in(raw)[:2] == (20000, 40000) and raw.startswith("رشحلي احسن موبايل")
+    assert budget_in("موبايل 20 الف ل 40 الف")[:2] == (20000, 40000)
+    assert budget_in("ايفون 15 ل 20 الف")[:2] == (14000, 21000)  # (15 is the model)
+    assert budget_in("باور 20000 ل 30000 مللي")[2] == []
+    assert budget_in("من الف لالفين سماعة")[:2] == (1000, 2000)  # ("سماعة" isn't "سم")
+    later = agent.plain_request(["موبايل في حدود 15 الف", "لا تحت 20 الف"])
+    assert budget_in(later)[:2] == (None, 20000) and later.startswith("موبايل")  # the newest budget only
+
+
+def test_every_model_busy_still_brings_the_strong_class(monkeypatch):
+    from app import pages
+    names = [("Xiaomi 17T 5G 256GB", 38800), ("Samsung Galaxy A57 256GB", 32000), ("Oppo A6 256GB", 21000)]
+    rows = [{"category": "phones", "name": n, "brand": n.split()[0], "offers": [
+        {"store": "Jumia", "title": n, "price": p, "url": f"https://jumia.com.eg/{i}"}]} for i, (n, p) in enumerate(names)]
+    monkeypatch.setattr(pages, "listed", lambda: rows)
+    monkeypatch.setattr(pages, "distinct", lambda r: r)
+    monkeypatch.setattr(pages, "fresh_offers", lambda page: page["offers"])
+    monkeypatch.setattr(agent, "_SPECS_KEPT", agent.OrderedDict({f"https://jumia.com.eg/{i}": {
+        "chip": c, "battery": 5000} for i, c in enumerate(("Dimensity 8500 Ultra", "Exynos 1680", "Dimensity 6300"))}))
+    cheaper = P(30000, "Samsung Galaxy A57 5G 256GB", "Raya")
+
+    async def stores(queries, *a, **kw):
+        return [cheaper], {}
+
+    async def checked(offers, *a, **kw):
+        for p in offers:
+            p.verified = True
+        return offers, [], 0
+    monkeypatch.setattr(agent, "_store_search", stores)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent.llm, "available", lambda: False)
+    raw = agent.plain_request(["احسن موبايل من 20 الف ل 40 الف"])
+    out = asyncio.run(agent._outage_answer(raw, agent.plain_request([agent._without_budget(raw)]), None, ""))
+    assert [r["price"] for r in out["results"]] == [38800, 30000, 21000, 32000]
+    assert out["compare"]["rows"][0] == ["المعالج", "Dimensity 8500 Ultra", "Exynos 1680", "Dimensity 6300"]
+    assert "أعلى فئة" in out["summary"] and "مقدرتش أقارن" not in out["summary"]
