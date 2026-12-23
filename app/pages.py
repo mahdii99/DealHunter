@@ -152,8 +152,10 @@ def specific(line: str) -> bool:
 
 
 def _named_line(page: dict) -> str:
-    """A saved page's line: its name without the brand and the size words."""
-    words = [w for w in _size(page["name"]).replace("/", " ").split()
+    """A saved page's line: its name without the brand and the size words. A bare number after a word is the model
+    ("iPhone 16", "Redmi 15": those pages were missing from the lists until 2026-12-23), not the memory of "8/128GB"."""
+    model = re.compile(r"(?<=[a-z]\s)(\d{1,2})(?=\s+\d+(?:gb|tb)\b|$)")
+    words = [w.lstrip("#") for w in model.sub(r"#\1", _size(page["name"])).replace("/", " ").split()
              if not re.fullmatch(r"\d+(\.\d+)?(gb|tb|g|mb|kg|l|w|hp|inch|ml|rom|ram)?", w) and w not in _NOISE]
     brand = _norm(page.get("brand") or "").split()
     if brand and words[:len(brand)] == brand:
@@ -161,6 +163,22 @@ def _named_line(page: dict) -> str:
     elif words and not brand:
         words = words[1:]  # pages saved before the brand was kept: the first word is the brand
     return " ".join(words)
+
+
+# A second-hand product is another product at another price: it has a page of its own, so its price is never the
+# "cheapest" beside new ones and never counted in the price index (idealo's new / used, European study 2026-12-23)
+_USED = re.compile(r"\b(?:renewed|refurb\w*|pre[\s-]?owned|second[\s-]?hand|open[\s-]box)\b|(?:^|[\s(\[-])used(?=$|[\s)\],-])(?!\s+(?:for|to|in|with|by|as)\b)"
+                   r"|مستعمل|(?<![\u0600-\u06ff])مجدد|متجدد|ريفربش|كسر\s*(?:ال)?زيرو|استعمال\s+(?:خارج|بره|برا)|[اأ]وبن\s*بوكس", re.I)
+USED_END = "-used"
+
+
+def said_used(title: str) -> bool:
+    """Does the store's own title say it isn't new ("RENEWED Pre-owned HP...", "مستعمل")?"""
+    return bool(_USED.search(title or ""))
+
+
+def is_used(page: dict) -> bool:
+    return str(page.get("slug") or "").endswith(USED_END)
 
 
 def groups(rows) -> list[dict]:
@@ -178,6 +196,8 @@ def groups(rows) -> list[dict]:
         # (after the key: only products that would get a page are read word by word)
         if is_accessory(r.get("title") or ""):  # (a "USB C Docking" read as a laptop was the cheapest laptop page)
             continue
+        if said_used(r.get("title") or ""):
+            key = (key[0][:90 - len(USED_END)].rstrip("-") + USED_END, key[1][:115] + " Used")
         g = by.setdefault(key[0], {"slug": key[0], "names": Counter(), "category": Counter(), "rows": [],
                                    "brand": attrs.get("brand")})
         g["names"][key[1]] += 1
@@ -396,9 +416,11 @@ def sane(offers: list[dict]) -> list[dict]:
 
 
 def fresh_offers(page: dict, now: float | None = None) -> list[dict]:
-    """The page's offers whose check is recent enough to show their price (wild prices left out: sane)."""
-    since = (now or time.time()) - SHOW_HOURS * 3600
-    return sane([o for o in page.get("offers") or [] if (o.get("checked_at") or 0) >= since])
+    """The page's offers whose check is recent enough to show their price (wild prices left out: sane; a second-hand
+    offer only on a second-hand page)."""
+    since, used = (now or time.time()) - SHOW_HOURS * 3600, is_used(page)
+    return sane([o for o in page.get("offers") or []
+                 if (o.get("checked_at") or 0) >= since and said_used(o.get("title") or "") == used])
 
 
 def get(slug: str) -> dict | None:
@@ -434,7 +456,7 @@ def category_name(key: str) -> str:
     return catalog.CATEGORIES.get(key, {}).get("ar", key)
 
 
-_NOISE = {"rom", "ram", "storage", "memory", "with", "and", "+"}
+_NOISE = {"single", "rom", "ram", "storage", "memory", "with", "and", "+"}
 
 
 def _tokens(name: str) -> frozenset[str]:
@@ -458,7 +480,7 @@ def distinct(rows: list[dict]) -> list[dict]:
     for p, words, price in items:
         def same(k):
             q, kw, kp = k
-            if q["category"] != p["category"]:
+            if q["category"] != p["category"] or is_used(q) != is_used(p):
                 return False
             if kw == words:
                 return True

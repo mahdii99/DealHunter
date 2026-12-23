@@ -132,12 +132,29 @@ def summary(items: list[dict]) -> dict:
             "stores": len({i["store"] for i in items})}
 
 
+USED: dict[str, dict] = {}  # a new product's address -> its second-hand page and cheapest price (from the last build)
+
+
+def twin(index: dict[str, dict], page: dict) -> dict | None:
+    """The same product in the other condition: {"slug", "price"}, or None."""
+    if not pages.is_used(page):
+        return USED.get(page.get("slug") or "")
+    slug = page["slug"].removesuffix(pages.USED_END)
+    items = (index.get(page.get("category") or "") or {}).get("items") or []
+    return next(({"slug": i["slug"], "price": i["price"]} for i in items if i["slug"] == slug), None)
+
+
 def build(rows: list[dict], hist: dict, now: float | None = None) -> dict[str, dict]:
     """{path: index page} from the listed product pages (pages.listed) and their offers' histories. path is
     'phones', 'phones/samsung', 'tvs/55-inch'. A page: {"path", "section", "facet" (None, "brand" or "size"),
     "label" (Arabic: 'شاشات 55 بوصة'), "items" (cheapest first), **summary}; only groups of MIN_PRODUCTS."""
     now = now or time.time()
-    items = [i for p in pages.distinct(rows) if p["category"] in pages.KINDS and (i := _item(p, hist, now))]
+    items = [i for p in pages.distinct(rows)
+             if p["category"] in pages.KINDS and not pages.is_used(p) and (i := _item(p, hist, now))]
+    USED.clear()
+    for p in rows:
+        if pages.is_used(p) and (offers := pages.fresh_offers(p, now)):
+            USED[p["slug"].removesuffix(pages.USED_END)] = {"slug": p["slug"], "price": min(o["price"] for o in offers)}
     groups: dict[str, dict] = {}
 
     def add(path, section, facet, label, value, item):

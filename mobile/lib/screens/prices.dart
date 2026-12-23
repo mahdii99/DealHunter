@@ -478,6 +478,7 @@ class ProductScreen extends StatefulWidget {
 
 class _ProductScreenState extends State<ProductScreen> {
   Map<String, dynamic>? _d;
+  String _colour = ''; // the colour the shopper picked ('': every colour)
   String? _error;
 
   @override
@@ -508,6 +509,12 @@ class _ProductScreenState extends State<ProductScreen> {
   Widget _body(Map<String, dynamic> d) {
     final cs = Theme.of(context).colorScheme;
     final offers = _maps(d['offers']);
+    final colours = _maps(d['colours']);
+    // a refresh can drop the picked colour: then every offer shows
+    final colour = colours.any((c) => c['key'] == _colour) ? _colour : '';
+    final shown = colour.isEmpty ? offers : offers.where((o) => o['colour'] == colour).toList();
+    final twin = d['twin'] is Map ? Map<String, dynamic>.from(d['twin'] as Map) : null;
+    final used = d['used'] == true;
     final name = d['name']?.toString() ?? widget.name;
     final stores = offers.map((o) => o['store_name']).toSet().length;
     return ListView(padding: const EdgeInsets.fromLTRB(16, 12, 16, 24), children: [
@@ -536,8 +543,37 @@ class _ProductScreenState extends State<ProductScreen> {
         ]),
       ],
       if (d['market'] is Map) ...[const SizedBox(height: 12), _MarketBox(Map<String, dynamic>.from(d['market'] as Map))],
+      if (used) ...[
+        const SizedBox(height: 10),
+        Text('مستعمل أو متجدد: اتأكد من حالته وضمانه في صفحة المتجر قبل ما تشتري.',
+            style: TextStyle(color: cs.onSurfaceVariant, height: 1.5)),
+      ],
+      if (twin != null)
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton(
+            onPressed: () => openProduct(context, twin['slug'].toString(), name),
+            child: Text('${used ? 'الجديد' : 'المستعمل منه'} من ${money(asNum(twin['price']))}'),
+          ),
+        ),
+      if (colours.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Wrap(spacing: 8, runSpacing: 8, children: [
+          ChoiceChip(
+              label: const Text('كل الألوان'), selected: colour.isEmpty, onSelected: (_) => setState(() => _colour = '')),
+          for (final c in colours)
+            ChoiceChip(
+              label: Text('${c['label']} · ${money(asNum(c['price']))}'),
+              selected: colour == c['key'],
+              onSelected: (_) => setState(() => _colour = c['key'].toString()),
+            ),
+        ]),
+      ],
       const SizedBox(height: 14),
-      for (var n = 0; n < offers.length; n++) ...[_OfferBox(offers[n], best: n == 0 && offers.length > 1), const SizedBox(height: 10)],
+      for (final o in shown) ...[
+        _OfferBox(o, key: ValueKey(o['url']), best: identical(o, offers.first) && offers.length > 1),
+        const SizedBox(height: 10),
+      ],
       if (offers.isNotEmpty)
         Text('فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.',
             style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant, height: 1.5)),
@@ -680,7 +716,7 @@ class _MarketBox extends StatelessWidget {
 }
 
 class _OfferBox extends StatefulWidget {
-  const _OfferBox(this.o, {this.best = false});
+  const _OfferBox(this.o, {super.key, this.best = false});
   final Map<String, dynamic> o;
   final bool best;
 

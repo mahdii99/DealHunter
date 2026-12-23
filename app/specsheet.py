@@ -221,6 +221,51 @@ def line(s: dict, category: str, en: bool = False) -> str:
     return " · ".join(p for p in parts if p)
 
 
+# ---------- colours ----------
+# a store's colour name ("Awesome Graygreen", "Purple Dawn", "Golden Black") says its plain colour last; the names of
+# metals and stones are a colour only when no plain one is said ("Mist Titanium", but "Titanium Black" is black)
+_COLOURS = {
+    "black": ("أسود", "Black", r"black|اسود|أسود"), "white": ("أبيض", "White", r"white|ابيض|أبيض"),
+    "silver": ("فضي", "Silver", r"silver|فضي|سيلفر"), "grey": ("رمادي", "Grey", r"gr[ae]y(?:ish)?|رمادي|رصاصي"),
+    "blue": ("أزرق", "Blue", r"blue|navy|cyan|ultramarine|ازرق|أزرق|كحلي"), "teal": ("تركواز", "Teal", r"teal|turquoise|تركواز"),
+    "green": ("أخضر", "Green", r"green|mint|olive|اخضر|أخضر"), "gold": ("ذهبي", "Gold", r"gold|ذهبي|دهبي"),
+    "purple": ("بنفسجي", "Purple", r"purple|violet|lavender|بنفسجي|موف"), "pink": ("وردي", "Pink", r"pink|وردي|بينك"),
+    "red": ("أحمر", "Red", r"(?<![a-z])red|burgundy|احمر|أحمر"), "orange": ("برتقالي", "Orange", r"orange|برتقالي"),
+    "yellow": ("أصفر", "Yellow", r"yellow|اصفر|أصفر"), "brown": ("بني", "Brown", r"(?:reddish\s+)?brown|(?<!\w)بني"),
+    "beige": ("بيج", "Beige", r"beige|cream|بيج"),
+}
+_COLOUR = re.compile("|".join(f"(?P<{k}>{rx})" for k, (_, _, rx) in _COLOURS.items()), re.I)
+_COLOUR_END = re.compile(r"(?!\w)", re.I)
+_METAL = (("black", re.compile(r"\bmidnight\b", re.I)), ("grey", re.compile(r"\b(?:graphite|charcoal|titanium)\b", re.I)), ("gold", re.compile(r"\bgolden\b", re.I)))
+_NOT_ITS_COLOUR = re.compile(r"with\s+(?:a\s+)?free\s+gift\s*\([^)]*\)|\([^)]*free gift[^)]*\)"  # a gift named before the colour
+                             r"|(?:\s\+\s*(?!esim)(?=[a-z])|\bfree\b(?!\s*(?:dos|sync))).*$"  # ... or after it ("+ Free Redmi Buds 8 Active \"Black\"")
+                             r"|\b\w+\s+(?:backlit|keyboard|light\s+(?:sensor|filter))", re.I)
+
+
+def colour(title: str) -> str | None:
+    """The plain colour of an offer, from its title: "blue" for "Deepblue Tides", None when it names none."""
+    # (a gift named before the colour: "+ Free FreeBuds SE 2 - Golden Black", so the title's last part is read too)
+    last = re.split(r"\s-\s|[,|/(]", (title or "").rstrip(" )."))[-1]
+    for text in (_NOT_ITS_COLOUR.sub(" ", title or ""), "" if re.search(r"\+|\bfree\b", last, re.I) else _NOT_ITS_COLOUR.sub(" ", last)):
+        found = [m.lastgroup for m in _COLOUR.finditer(text) if _COLOUR_END.match(text, m.end())]
+        if got := found[-1] if found else next((k for k, rx in _METAL if rx.search(text)), None):
+            return got
+    return None
+
+
+def colour_name(key: str | None, en: bool = False) -> str:
+    return _COLOURS[key][1 if en else 0] if key in _COLOURS else ""
+
+
+def colours(offers: list[dict]) -> list[dict]:
+    """The colours a product's offers come in, each with its cheapest price: [] unless there are two to choose from."""
+    got: dict[str, float] = {}
+    for o in sorted(offers, key=lambda o: o["price"]):
+        if k := colour(o.get("title") or ""):
+            got.setdefault(k, o["price"])
+    return [{"key": k, "label": colour_name(k), "price": p} for k, p in got.items()] if len(got) > 1 else []
+
+
 # ---------- filters ----------
 # "at least" steps, exact values, or named bands; each product carries the tokens of every option it fits
 _STEPS = {
