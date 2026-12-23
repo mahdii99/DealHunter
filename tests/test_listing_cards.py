@@ -205,3 +205,34 @@ def test_web_text_copies_of_product_pages_skip_the_llm(monkeypatch):
     monkeypatch.setattr(llm, "ask_json", ask_must_not_run)
     products, _ = asyncio.run(agent._web_find(["Sharp washer 9 kg"], famous=["amazon.eg"]))
     assert [(p.title, p.price) for p in products] == [("Sharp Washing Machine 9 Kg ES-TN09GSLP", 15999.0)]
+
+
+def _page(*price_boxes: str) -> str:
+    return "<html><body>" + "".join(
+        f'<div class="col"><a href="/en/product/{i}/galaxy-number-{i}"><img src="/{i}.jpg" alt="Samsung Galaxy Number {i}"><p>Samsung Galaxy Number {i}</p>{box}</a></div>'
+        for i, box in enumerate(price_boxes)) + "</body></html>"
+
+
+def _read(*price_boxes: str) -> list[tuple]:
+    got = cards.listing_cards(_page(*price_boxes), "shop", "https://shop.example.com/en/phones")
+    return [(p.title[-1], p.price, p.old_price) for p in got]
+
+
+def test_a_crossed_out_price_is_never_the_price():
+    """Live 2026-12-23 (aghezty, El Ghazawy): "50,399 EGP 60,000 EGP" was read as 60,000, the crossed-out price, since
+    its number has a currency on both sides."""
+    now, old = '<b class="fw-bold">50,399 EGP</b>', "60,000 EGP"
+    assert _read(f'{now} <span class="text-decoration-line-through">{old}</span>',
+                 f'{now} <span style="color:red; text-decoration: line-through">{old}</span>',
+                 f"{now} <del>{old}</del>") == [("0", 50399, 60000), ("1", 50399, 60000), ("2", 50399, 60000)]
+
+
+def test_two_prices_are_told_apart_by_the_saving_the_card_states():
+    """El Ghazawy crosses the old price out in its stylesheet: only the card's own saving proves which is which."""
+    two = "<h4>11,999 EGP <span>13,499 EGP</span></h4>"
+    assert _read(f"<i>1500 EGP Off</i>{two}", "<i>1500 جنيه خصم</i><h4>11999 جنيه <span>13499 جنيه</span></h4>",
+                 f"<i>-11%</i>{two}", "<i>Save EGP 1,500</i><h4>EGP 11,999 <span>EGP 13,499</span></h4>") == [
+        (str(i), 11999, 13499) for i in range(4)]
+    # no saving, or one that isn't what lies between them (two sizes, a bank offer): the price isn't known
+    plain = [f"<h4>{n},999 EGP</h4>" for n in (10, 12, 14)]
+    assert [n for n, *_ in _read(*plain, two, f"<i>500 EGP Off</i>{two}", f"<i>-25%</i>{two}")] == ["0", "1", "2"]

@@ -40,7 +40,8 @@ STORE_NAMES = {"amazon.eg": "أمازون", "noon.com": "نون", "jumia.com.eg"
                "dreamstores-eg.com": "دريم ستورز", "tradelinestores.com": "تريدلاين", "sourcebeauty.com": "سورس بيوتي",
                "bloompharmacy.com": "بلوم فارمسي", "drdawoodstore.com": "دكتور داوود", "eg.feel22.com": "فيل 22",
                "dream2000.com": "دريم 2000", "pinkngreens.com": "بينك آند جرينز",
-               "kaza.com.eg": "كازا"}
+               "kaza.com.eg": "كازا", "elghazawy.com": "الغزاوي", "myxprs.com": "XPRS", "ennap.com": "ENNAP",
+               "alfouadpharmacies.com": "صيدليات الفؤاد"}
 
 
 def store_name(domain: str) -> str:
