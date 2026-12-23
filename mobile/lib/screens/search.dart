@@ -997,6 +997,7 @@ class _SearchScreenState extends State<SearchScreen> {
         _hint('مقارنة بين أحسن ${(ChatController.compareTable(d)!['columns'] as List).length - 1}'),
         _table(ChatController.compareTable(d)!),
         if ((d['compare']['pick'] ?? '').toString().isNotEmpty) _hint(d['compare']['pick'].toString()),
+        if (d['compare']['from_pages'] == true) _hint('المواصفات من صفحات المتاجر نفسها.'),
       ],
       if (pending) ...[
         _hint('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.'),
