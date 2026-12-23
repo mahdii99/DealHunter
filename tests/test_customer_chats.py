@@ -203,3 +203,12 @@ def test_other_models_of_the_same_series_come_first(monkeypatch):
     got = asyncio.run(agent._other_models_instead("Infinix NOTE 60 Pro", "Infinix NOTE 60 Pro", None, None,
                                                    found=[hot, note]))
     assert [p.title for p in got][:1] == ["Infinix NOTE 60 256GB 8GB"]
+
+
+def test_the_no_match_line_is_said_once():
+    """Live 2026-12-23 "Infinix Note 60 ultra": "مفيش تطابق مؤكد للموديل ده في المتاجر اللي دورنا فيها." twice."""
+    alt = Product("Jumia", "Infinix Note Edge 256GB", 16403, "https://jumia.com.eg/edge-1.html")
+    alt.alternative = alt.other_model = True
+    once = agent._honest_summary("", [alt])
+    again = agent._honest_summary(once, [alt])
+    assert again.count("مفيش تطابق مؤكد") == 1 and once.count("مفيش تطابق مؤكد") == 1
