@@ -129,3 +129,14 @@ def test_price_pages_give_the_dearest_models_each_at_its_cheapest(monkeypatch):
     monkeypatch.setattr(pages, "fresh_offers", lambda page: page["offers"])
     got = agent.budget_shelf({"product": {"kind": "smartphone"}, "need_based": True, "wants_best": True}, "موبايل", 20000, 40000)
     assert [p.price for p in got] == [38800, 28000, 21000, 32000]
+
+
+def test_a_phone_its_title_names_keeps_its_place(monkeypatch):
+    """Live 2026-12-23: the Galaxy A57 the comparison put third was the 25th card, "check the model"."""
+    picks = [P(38800, "Xiaomi 17T 5G 256GB", rank=0), P(31999, "Samsung Galaxy A57 5G Android Smartphone, 256GB", rank=1),
+             P(25099, "Honor X9d 5G 256GB", rank=2)]
+    picks[1].unconfirmed = True
+    got, _ = compare(monkeypatch, picks, {"scores": {"1": [90, 90, 90], "2": [70, 80, 70], "3": [50, 50, 70]}, "rows": [["x", "a", "b", "c"]]})
+    assert [p.price for p in agent._show_order(picks)] == [38800, 31999, 25099]
+    assert got["names"] == ["Xiaomi 17T", "Samsung Galaxy A57", "Honor X9d"]
+    assert agent._short_name("Xiaomi POCO X8 Pro 5G with (free gift)") == "Xiaomi POCO X8 Pro 5G"
