@@ -5368,6 +5368,23 @@ model's spec, write "؟". Reply JSON: {{"rows": [["row name", "cell for product 
 "pick": "one short Egyptian Arabic sentence: which one to get for what use, by name, no prices"}}"""
 
 
+_GB = re.compile(r"(\d{1,4})\s*(?:GB|جيجابايت|جيجا بايت|جيجا|TB|تيرا)", re.I)
+
+
+def _memory(title: str) -> str:
+    """"12 جيجا رام / 256 جيجا" from a device's title ("Redmi Note 15 Pro , 256 GB , 12 GB"), '' when it says none."""
+    sizes = []
+    for m in _GB.finditer(title or ""):
+        n = int(m.group(1)) * (1024 if re.match(r"TB|تيرا", m.group(0)[len(m.group(1)):].strip(), re.I) else 1)
+        sizes.append(n)
+    ram = [n for n in sizes if n <= 24]
+    disk = [n for n in sizes if n >= 32]
+    if not disk:
+        return ""
+    store = f"{max(disk) // 1024} تيرا" if max(disk) >= 1024 else f"{max(disk)} جيجا"
+    return f"{ram[0]} جيجا رام / {store}" if ram else store
+
+
 async def best_compare(picks: list[Product], plan: dict) -> dict | None:
     """For "أحسن موبايل من 20 لـ 40 ألف": the top few models of the list side by side (mahdy, 2026-12-23: "يدور على
     الموبايلات الكويسة في الفئة دي ويعملي مقارنة بينهم"). One model per column, in the list's order; the rows are a
@@ -5384,17 +5401,24 @@ async def best_compare(picks: list[Product], plan: dict) -> dict | None:
             cols.append(p)
         if len(cols) >= COMPARE_MAX:
             break
-    if len(cols) < 2 or not llm.available():
+    if len(cols) < 2:
         return None
-    items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(cols, 1))
-    try:
-        got = await llm.ask_json(COMPARE_PROMPT.format(request=plan.get("request") or "", items=items), timeout=10,
-                                 prefer="bulk", step="compare")
-    except Exception as e:  # (llm.LLMError, a time-out) the list and its lead stay; no table
-        log.info("agent: comparison failed: %s", e)
-        return None
-    rows = []
-    for r in got.get("rows") or []:
+    rows: list[list[str]] = []
+    pick = ""
+    got: dict = {}
+    if llm.available():
+        items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(cols, 1))
+        try:
+            got = await llm.ask_json(COMPARE_PROMPT.format(request=plan.get("request") or "", items=items),
+                                     timeout=15, prefer="bulk", step="compare")
+        except Exception as e:  # (llm.LLMError, a time-out) the rows we can read ourselves still compare them
+            log.info("agent: comparison failed: %s", e)
+    got = got if isinstance(got, dict) else {}
+    table = got.get("table") if isinstance(got.get("table"), dict) else got
+    answered = table.get("rows") if isinstance(table.get("rows"), list) else []
+    for r in answered:
+        if isinstance(r, dict):  # ({"name": ..., "cells": [...]}, a shape some models answer in)
+            r = [r.get("name") or r.get("label") or ""] + list(r.get("cells") or r.get("values") or [])
         if not isinstance(r, list) or len(r) < 2:
             continue
         cells = [str(c).strip()[:90] for c in r[:len(cols) + 1]]
@@ -5402,10 +5426,19 @@ async def best_compare(picks: list[Product], plan: dict) -> dict | None:
         if not cells[0] or any(_money_amounts(c) for c in cells):  # (a price nobody checked never shows)
             continue
         rows.append(cells)
+    if rows:
+        pick = str(got.get("pick") or "").strip()[:200]
+        pick = "" if _money_amounts(pick) else shopper_text(pick, [])
+    else:  # no model answered: what the cards themselves say, side by side
+        log.info("agent: comparison from the cards only (model answered %d rows: %s)", len(answered),
+                 json.dumps(got, ensure_ascii=False)[:300])
+        mem = [_memory(p.title) for p in cols]
+        if any(mem):
+            rows.append(["الرام والمساحة"] + [m or "؟" for m in mem])
+        if any(p.note for p in cols):
+            rows.append(["ليه يناسبك"] + [(p.note or "؟")[:90] for p in cols])
     if not rows:
         return None
-    pick = str(got.get("pick") or "").strip()[:200]
-    pick = "" if _money_amounts(pick) else shopper_text(pick, [])
     return {"urls": [p.url for p in cols], "names": [_short_name(p.title) for p in cols], "rows": rows[:5],
             "pick": pick}
 
