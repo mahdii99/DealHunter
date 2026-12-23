@@ -3412,3 +3412,68 @@ def test_store_search_discovery_tries_the_address_and_keeps_it_only_if_it_lists_
             return await storesearch.discover(client, "elboghdadystore.com", ["ثلاجة شارب 450 لتر", "غسالة شارب"])
     got = asyncio.run(go())
     assert got["template"] == "https://elboghdadystore.com/shop?q={q}" and got["lang"] == "ar"
+
+
+def test_pictures_are_decoded_within_a_pixel_budget(monkeypatch):
+    # two huge brand PNGs shrunk at once went past Render's 512 MB (2026-12-23): decoded pixels have a shared budget,
+    # and a picture bigger than it is shrunk by the resizer and only the small copy is opened here
+    import io
+    import threading
+    import time
+    from PIL import Image
+    from app import main
+
+    pic = io.BytesIO()
+    Image.new("RGB", (600, 600), (200, 10, 10)).save(pic, "PNG")
+    monkeypatch.setattr(main, "DECODE_BUDGET_PIXELS", 600 * 600)
+    live, top, lock = [0], [0], threading.Lock()
+    real = Image.Image.thumbnail
+
+    def slow_thumbnail(self, *a, **k):
+        with lock:
+            live[0] += 1
+            top[0] = max(top[0], live[0])
+        time.sleep(0.05)
+        try:
+            return real(self, *a, **k)
+        finally:
+            with lock:
+                live[0] -= 1
+    monkeypatch.setattr(Image.Image, "thumbnail", slow_thumbnail)
+    threads = [threading.Thread(target=main._thumbnail, args=(pic.getvalue(),)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert top[0] == 1 and main._decode_used[0] == 0
+
+    monkeypatch.setattr(main, "THUMB_MAX_PIXELS", 100 * 100)
+    import pytest
+    with pytest.raises(main.PictureTooBig):
+        main._thumbnail(pic.getvalue())
+
+
+def test_a_picture_too_big_to_open_is_shrunk_by_the_resizer(monkeypatch):
+    import asyncio
+    import io
+    import httpx
+    from PIL import Image
+    from app import main, db
+
+    def png(side):
+        b = io.BytesIO()
+        Image.new("RGB", (side, side), (10, 200, 10)).save(b, "PNG")
+        return b.getvalue()
+    asked = []
+
+    async def fake_get(url):
+        asked.append(url)
+        body = png(400) if url.startswith(main.brands.RESIZER) else png(900)
+        return httpx.Response(200, content=body, headers={"content-type": "image/png"}, request=httpx.Request("GET", url))
+    monkeypatch.setattr(main, "_get_image", fake_get)
+    monkeypatch.setattr(main, "THUMB_MAX_PIXELS", 500 * 500)
+    monkeypatch.setattr(db, "picture", lambda u: None)
+    monkeypatch.setattr(db, "save_picture", lambda *a: None)
+    main._thumbs.clear()
+    body, ctype = asyncio.run(main._thumb("https://cdn.shop.com/huge.png"))
+    assert ctype == "image/webp" and len(asked) == 2 and asked[1].startswith(main.brands.RESIZER)
