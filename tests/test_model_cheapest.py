@@ -315,3 +315,27 @@ def test_conditions_true_of_every_offer_dont_hide_the_cheaper_one():
     assert not agent._asks_memory("", plan)
     assert agent._asks_memory("", {"request": "موبايل 256 جيجا"}) and agent._asks_memory("", {"requirements": ["8GB RAM"]})
     assert agent._asks_memory("أسود", plan)
+
+
+def test_the_first_round_leaves_a_phones_dear_offers_to_the_answer(monkeypatch):
+    """Live 2026-12-23: eight Galaxy A56 pages opened in a 94 s search for the best phone."""
+    a56 = [P(25500 + i, f"Samsung Galaxy A56 256GB 5G color {i}") for i in range(6)]
+    t17, opened = P(38800, "Xiaomi 17T 256GB 5G"), []
+
+    async def judge(products, *a, **kw):
+        return products, list(products), "", None, []
+
+    async def checked(picks, options="", **kw):
+        opened.append([p.price for p in picks])
+        return list(picks), [], 0
+    monkeypatch.setattr(agent, "_judge", judge)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    plan = {"need_based": True, "product": {"kind": "smartphone"}, "request": "أحسن موبايل",
+            "min_price": 20000, "max_price": 40000}
+
+    def first(plan):
+        return asyncio.run(agent._first_results(a56 + [t17], plan, "أحسن موبايل", 20000, 40000, [], [], "", ""))
+    got = first({**plan, "wants_best": True})
+    assert opened[-1] == [25500, 25501, 38800] and [p.price for p in got["later"]] == [25502, 25503, 25504, 25505]
+    first(plan)
+    assert opened[-1] == [25500, 25501, 25502, 38800]
