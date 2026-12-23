@@ -5186,7 +5186,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     # a choice, not one exact model (its own searches cover every store already)
     lookup = VERIFY_PICKS and _open_budget(plan) and not kinds
     devices = _is_device_request(plan, raw)
-    strict = bool(options or plan.get("requirements"))
+    strict = _asks_memory(options, plan)
     twins, tried, based = [], [], []
 
     def shelf_fits() -> list[Product]:
@@ -5799,6 +5799,14 @@ def _twins(picks: list[Product], found: list[Product], devices: bool = True) -> 
             if p.url not in out or _paid(p) < _paid(out[p.url]):
                 out[p.url] = p
     return list(out.values())
+
+
+def _asks_memory(options: str, plan: dict) -> bool:
+    """The shopper named a storage, a memory or an option. The planner's other conditions ("price between 20000 and
+    40000 EGP", "well-known brand") are true of every offer of a phone, so they don't keep its cheaper one out (live
+    2026-12-23: a Galaxy A57 shown at 37,770 with 31,999 on Amazon)."""
+    said = " ".join([str(plan.get("request") or ""), *map(str, plan.get("requirements") or [])])
+    return bool(options or re.search(r"\d\s*(?:gb|tb|جيجا|تيرا)|\b(?:ram|storage|memory)\b|\bرام(?:ات)?\b|مساح|تخزين|ذاكر", said, re.I))
 
 
 def _cheaper_twins(picks: list[Product], twins: list[Product], lo=None, devices: bool = True,
@@ -7826,17 +7834,31 @@ def _suggested(title: str, plan: dict) -> bool:
     return any(_is_product(title, name) for name in plan.get("suggested_products") or [])
 
 
+_SPEC_UNIT = r"(?:gb|tb|g\b|mp|mah|w\b|hz|جيجا|تيرا|ميجا|وات)"
+
+
 def _is_product(title: str, name: str) -> bool:
     """The title is that product: most of its name's words (70%, and every model number in it) are in the title.
     The spec the planner wrote in brackets ("Samsung Galaxy A36 5G (50MP camera AMOLED)") is why it fits, not part
-    of the name that titles have."""
+    of the name that titles have. Two phones whose names we can read are compared by those (live 2026-12-23: with
+    "OnePlus 12" suggested, every "12GB" phone counted as that one model, so a Xiaomi 17T was never shown beside an
+    Honor X9d)."""
     have = _squash_size(title)
     name = re.sub(r"\([^)]*\)?|\[[^\]]*\]?", " ", str(name or "")).lower()
+    name = re.sub(rf"(\d)\s+(?={_SPEC_UNIT})", r"\1", name)
     words = [_squash_size(w) for w in re.split(r"[\s,/()+-]+", name) if _squash_size(w)]
     if not words:
         return False
     codes = [w for w in words if re.search(r"\d", w)]
-    return all(c in have for c in codes) and sum(w in have for w in words) >= max(1, round(len(words) * 0.7))
+    if not all(c in have for c in codes) or sum(w in have for w in words) < max(1, round(len(words) * 0.7)):
+        return False
+    if any(c.isdigit() for c in codes):  # a bare number is in half the titles: it must be the product's own there
+        said, names = english_words(title).lower(), [w for w in words if w not in codes]
+        if names and not any(w in _squash_size(said) for w in names):
+            return False
+        if not all(re.search(rf"(?<![\d.]){c}(?![\d.]|\s*{_SPEC_UNIT})", said) for c in codes if c.isdigit()):
+            return False
+    return not (device_model(title) and device_model(name)) or _same_device(title, name)
 
 
 async def _index_first(found: list[Product], options: str, raw: str, plan: dict, judged: dict,

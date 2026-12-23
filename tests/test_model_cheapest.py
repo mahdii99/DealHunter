@@ -294,3 +294,24 @@ def test_searches_read_a_stores_page_for_codes_once_in_a_while(monkeypatch):
     assert len(read) == 1
     coupons.note_page("use code: ABC10", "https://btech.com/9")  # (a background check reads every page)
     assert len(read) == 2
+
+
+def test_a_bare_number_in_a_suggested_name_is_not_any_titles_memory():
+    """Live 2026-12-23: with "OnePlus 12" suggested, every phone with 12GB was one model."""
+    names = ["Samsung Galaxy S23 FE (120Hz)", "iPhone 15 (128GB)", "OnePlus 12 (Snapdragon 8 Gen 2)", "Xiaomi 17"]
+    for title in ("Honor X9d Dual SIM 5G 12GB - 256GB", "Xiaomi 17T Dual Sim - 5G - 12GB / 256GB / Black",
+                  "Samsung Galaxy A15 5G 128GB", "Xiaomi Redmi Note 17 Pro 5G 12 GB"):
+        assert not any(agent._is_product(title, n) for n in names), title
+    assert agent._is_product("OnePlus 12 5G 12GB 256GB", "OnePlus 12") and agent._is_product("Apple iPhone15 128GB", "iPhone 15")
+    assert agent._is_product("ايفون 15 128 جيجا", "iPhone 15")
+    assert agent._is_product("TCL 55 Inch 4K TV", "TCL 55 inch") and agent._is_product("OnePlus Nord 12 GB", "OnePlus Nord 12GB")
+    plan = {"suggested_products": names}
+    a, b = P(25099, "Honor X9d Dual SIM 5G 12GB - 256GB"), P(38800, "Xiaomi 17T Dual Sim - 5G - 12GB / 256GB")
+    assert not agent._model_keys(a, plan) & agent._model_keys(b, plan)
+
+
+def test_conditions_true_of_every_offer_dont_hide_the_cheaper_one():
+    plan = {"request": "عاوز احسن موبايل من 20 الف ل 40 الف", "requirements": ["price between 20000 and 40000 EGP", "well-known brand"]}
+    assert not agent._asks_memory("", plan)
+    assert agent._asks_memory("", {"request": "موبايل 256 جيجا"}) and agent._asks_memory("", {"requirements": ["8GB RAM"]})
+    assert agent._asks_memory("أسود", plan)
