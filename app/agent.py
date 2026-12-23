@@ -1400,9 +1400,6 @@ SHOWN: contextvars.ContextVar = contextvars.ContextVar("shown", default=None)
 # the features the shopper asked for (query.FEATURES: "no frost", "inverter"...): an offer the judge kept unsure
 # because its title doesn't say one is confirmed when its page's own description does (_feature_on_page)
 FEATURES_WANTED: contextvars.ContextVar = contextvars.ContextVar("features_wanted", default=())
-# "أحسن موبايل": each product page's own specs (app/devicespecs.py), by page, read while its price is checked and used
-# by best_compare; None in every other search (nothing is read then)
-PAGE_SPECS: contextvars.ContextVar = contextvars.ContextVar("page_specs", default=None)
 # Every offer title this search looked at (any store), so a kind one store's title names carries over to the same
 # product in another store whose title doesn't (query.kind_from_twin)
 SEEN_TITLES: contextvars.ContextVar = contextvars.ContextVar("seen_titles", default=None)
@@ -3664,25 +3661,37 @@ def _feature_on_page(p: Product, html: str) -> None:
         p.note = FEATURE_SURE_NOTE.format(feat=" و".join(_FEATURE_NAMES.get(f, f) for f in missing))
 
 
-def _specs_on_page(url: str, html: str) -> None:
-    """Keeps the specs a product page writes for its own product, when this search compares models (PAGE_SPECS)."""
-    kept = PAGE_SPECS.get()
-    if kept is None or kept.get(url) or not html or html.startswith((shopify.LIVE_MARK, woo.LIVE_MARK)):
+# The specs product pages write for their own device (app/devicespecs.py), by page: {} when a page writes none. Kept
+# while the server runs (specs don't change like prices), so the price pages' regular checks fill it for the phones and
+# laptops we list and a comparison finds them ready; the oldest go first past SPECS_KEPT_MAX (about 1 MB).
+_SPECS_KEPT: OrderedDict = OrderedDict()
+SPECS_KEPT_MAX = 3000
+
+
+def _keep_specs(url: str, specs: dict) -> None:
+    _SPECS_KEPT[url] = specs
+    while len(_SPECS_KEPT) > SPECS_KEPT_MAX:
+        _SPECS_KEPT.popitem(last=False)
+
+
+def _specs_on_page(url: str, title: str, html: str) -> None:
+    """Keeps the specs a device's product page writes (a title with a memory size: phones, tablets, laptops)."""
+    if _SPECS_KEPT.get(url) or not html or not _GB.search(title or "") \
+            or html.startswith((shopify.LIVE_MARK, woo.LIVE_MARK)):
         return  # (a shop's live data has no words: its own description is read where it arrives, _shop_specs)
     try:
-        kept[url] = devicespecs.read(extract_mod.own_description(html), lambda: extract_mod._visible_text(html))
+        _keep_specs(url, devicespecs.read(extract_mod.own_description(html), lambda: extract_mod._visible_text(html)))
     except Exception as e:  # never costs the price check
         log.warning("agent: specs of %s: %s: %s", url, type(e).__name__, e)
 
 
-def _shop_specs(url: str, text: str) -> None:
+def _shop_specs(url: str, title: str, text: str) -> None:
     """The same from a Shopify shop's product data (".js"), whose description is the product's own words."""
-    kept = PAGE_SPECS.get()
-    if kept is None or kept.get(url):
-        return
     try:
         data = json.loads(text)
-        kept[url] = devicespecs.read(str(data.get("description") or "")) if isinstance(data, dict) else {}
+        words = str(data.get("description") or "") if isinstance(data, dict) else ""
+        if not _SPECS_KEPT.get(url) and (_GB.search(title or "") or _GB.search(words)):
+            _keep_specs(url, devicespecs.read(words))
     except Exception as e:
         log.info("agent: specs of %s: %s", url, type(e).__name__)
 
@@ -4902,7 +4911,6 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw))
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
-    PAGE_SPECS.set({} if plan.get("wants_best") else None)
     SEEN_TITLES.set([])
     SHOPPER_SAID.set(budget_text or "")
     want = plan.get("request") or raw
@@ -5344,6 +5352,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         TIMES["compare"] = round(time.monotonic() - tc, 1)  # what the shopper waited for it after noon's links
     if compare_task:  # the comparison ordered the models strongest first: the list and its first line follow it
         picks = _show_order(picks)
+        summary = (summary or "").replace("فدي مرتبة بالسعر بس واتأكد", "فاتأكد")  # (it isn't: best_compare's order)
         if (m := _LEAD.match(summary or "")) is not None:
             summary = f"{_honest_summary('', picks)} {summary[m.end():]}".strip()
     used = llm.usage()
@@ -5391,7 +5400,7 @@ SHELF_MAX = 8  # offers of our checked product pages added to an answer with a b
 SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when a model can)
 
 COMPARE_MAX = 4  # models side by side in a "best of a kind" answer's comparison
-COMPARE_POOL = 7  # models of the list the comparison call orders (strongest first) before the top ones are compared
+COMPARE_POOL = 10  # models of the list the comparison call orders (strongest first) before the top ones are compared
 COMPARE_PROMPT = """A shopper in Egypt asked: {request}
 We found these products in the stores (prices already checked, shown to the shopper by us):
 {items}
@@ -5412,7 +5421,7 @@ ROWS_ASK = """3-5 rows that matter most for this kind of product and request."""
 # the pages' own specs make the table's other rows: the model adds only what each one is good for
 USE_ROW = "مناسب لـ"
 ROWS_ASK_USE = f"""ONE row only, "{USE_ROW}": what each is best for in daily life, from its specs (no numbers)."""
-SPEC_PAGES_MAX = 3       # models no opened page gave specs for: one page of each opened for them
+SPEC_PAGES_MAX = 4       # models no opened page gave specs for: one page of each opened for them
 SPEC_PAGES_DEADLINE = 6
 
 
@@ -5454,58 +5463,75 @@ def _order_index(got: dict, n: int) -> list[int]:
     return out + [i for i in range(n) if i not in out]
 
 
-async def _model_specs(pool: list[Product], keys: list[set[str]], picks: list[Product], plan: dict) -> list[dict]:
+async def _model_specs(models: list[list[Product]]) -> list[dict]:
     """Each compared model's specs, from all its offers' pages (one store writes the charger, another doesn't). The
-    price check opened most of those pages; a model with none read (its offer came from our price pages, or its shop
-    writes no specs) gets one more page of another of its offers, a few at once and not for long."""
-    kept = PAGE_SPECS.get()
-    if kept is None:
-        return [{} for _ in pool]
-    offers = [[p for p in picks if _model_keys(p, plan) & k] for k in keys]
-    todo = [u for o in offers if not any(kept.get(p.url) for p in o)
-            for u in [next((p.url for p in o if p.url not in kept), None)] if u][:SPEC_PAGES_MAX]
+    price checks read most of those pages; a model with none read gets one of its offers' pages opened, a few at once
+    and not for long."""
+    todo = [(o[0].url, o[0].title) for o in models if not any(p.url in _SPECS_KEPT for p in o)][:SPEC_PAGES_MAX]
     if todo:
-        async def one(client, sem, url: str) -> None:
+        async def one(client, sem, url: str, title: str) -> None:
             _, html = await _fetch_page(client, sem, url)
-            await asyncio.to_thread(_specs_on_page, url, html)
+            await asyncio.to_thread(_specs_on_page, url, title if _GB.search(title) else title + " 1GB", html)
         async with netguard.guarded_client() as client:
             sem = asyncio.Semaphore(SPEC_PAGES_MAX)
-            await _within(SPEC_PAGES_DEADLINE, [one(client, sem, u) for u in todo])
-    return [devicespecs.merged([kept.get(p.url) for p in o]) for o in offers]
+            await _within(SPEC_PAGES_DEADLINE, [one(client, sem, u, t) for u, t in todo])
+    return [devicespecs.merged([_SPECS_KEPT.get(p.url) for p in o]) for o in models]
+
+
+def _notes_match_specs(offers: list[Product], specs: dict) -> None:
+    """A card's line gives no camera or battery other than the pages' (live 2026-12-23: "كاميرا 64MP" on a Xiaomi 17T
+    whose page says 50)."""
+    for p in offers:
+        said = _specs(p.note or "")
+        if any(specs.get(f) and said.get(u) and specs[f] not in said[u] for f, u in (("camera", "mp"), ("battery", "mah"))):
+            p.note = None
 
 
 async def best_compare(picks: list[Product], plan: dict) -> dict | None:
     """For "أحسن موبايل من 20 لـ 40 ألف": the strongest models of the list first and the top few side by side (mahdy,
     2026-12-23: "يدور على الموبايلات الكويسة في الفئة دي ويعملي مقارنة بينهم"). The judge ranks in batches, so its order
     across them isn't a ranking of strength (live 2026-12-23: a Galaxy A35 first, a Xiaomi 17T last): one call orders up
-    to COMPARE_POOL models best first, and every offer's fit_rank follows its model's place (the caller re-sorts).
+    to COMPARE_POOL models best first. With every model busy (or a judge that never answered) the class each one is
+    sold in orders them: the dearest first. The list then shows one offer of each model, its cheapest sure one, before
+    any model's second offer (live 2026-12-23: ten Galaxy A56 cards before another phone); the caller re-sorts by the
+    fit_rank set here.
     The rows are the specs the stores' own pages write (chip, camera, battery, screen: _model_specs, no LLM), the same
     specs the order is made from, and the model's word on what each is good for. A kind of product whose pages give no
     such specs keeps the model's rows; with none usable, what the cards say. Never a price: the page adds each column's
     checked price and store from its card, so a saved answer checked again shows today's. None with fewer than 2
     models."""
-    pool: list[Product] = []
+    models: list[list[Product]] = []
     keys: list[set[str]] = []
-    for p in picks:
-        if p.alternative or _doubtful(p) or p.fit_rank is None:
-            continue
+    fits = [p for p in picks if not p.alternative and not _doubtful(p)]
+    for p in fits:
         k = _model_keys(p, plan)
-        if not any(k & seen for seen in keys):
+        at = next((i for i, seen in enumerate(keys) if k & seen), None)
+        if at is None:
             keys.append(k)
-            pool.append(p)
-        if len(pool) >= COMPARE_POOL:
-            break
-    if len(pool) < 2:
+            models.append([p])
+        else:
+            keys[at] |= k
+            models[at].append(p)
+    if len(models) < 2:
         return None
+    for offers in models:
+        offers.sort(key=lambda p: (bool(p.unconfirmed), _size_unsure(p), _paid(p)))
+    # the ones the judge ranked, then the dearest: past COMPARE_POOL models, those are the ones left out last
+    models.sort(key=lambda o: (all(p.fit_rank is None for p in o), -_paid(o[0])))
+    rest = models[COMPARE_POOL:]
+    models = models[:COMPARE_POOL]
+    pool = [o[0] for o in models]
     got: dict = {}
     n = min(COMPARE_MAX, len(pool))
     try:
-        specs = await _model_specs(pool, keys, picks, plan)
+        specs = await _model_specs(models)
     except Exception as e:  # never costs the comparison
         log.warning("agent: specs for the comparison: %s: %s", type(e).__name__, e)
         specs = [{} for _ in pool]
     log.info("agent: comparing %s", [(_short_name(p.title), devicespecs.words(s)) for p, s in zip(pool, specs)])
     from_pages = len(devicespecs.rows(specs)) >= 2
+    for offers, s in zip(models, specs):
+        _notes_match_specs(offers, s)
     if llm.available():
         items = "\n".join(f"{i}. {p.title[:110]}" + (f" [{w}]" if (w := devicespecs.words(s)) else "")
                           for i, (p, s) in enumerate(zip(pool, specs), 1))
@@ -5516,15 +5542,12 @@ async def best_compare(picks: list[Product], plan: dict) -> dict | None:
         except Exception as e:  # (llm.LLMError, a time-out) the judge's order and what the cards say
             log.info("agent: comparison failed: %s", e)
     got = got if isinstance(got, dict) else {}
-    order = _order_index(got, len(pool)) if got.get("order") else list(range(len(pool)))
-    if got.get("order"):  # every offer goes where its model is in that order (the others after, as they were)
-        place = {i: r for r, i in enumerate(order)}
-        for p in picks:
-            if p.fit_rank is None or p.alternative:
-                continue
-            k = _model_keys(p, plan)
-            at = next((place[i] for i, seen in enumerate(keys) if k & seen), len(pool))
-            p.fit_rank = at * 10_000 + p.fit_rank
+    order = _order_index(got, len(pool)) if got.get("order") else \
+        sorted(range(len(pool)), key=lambda i: -_paid(pool[i]))
+    ranked = [models[i] for i in order] + rest
+    for at, offers in enumerate(ranked):
+        for i, p in enumerate(offers):
+            p.fit_rank = at if i == 0 else len(ranked) + at * 100 + i
     cols = [pool[i] for i in order[:n]]
     table = got.get("table") if isinstance(got.get("table"), dict) else got
     answered = table.get("rows") if isinstance(table.get("rows"), list) else []
@@ -6071,7 +6094,7 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
             r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
         got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
         if got:
-            _shop_specs(p.url, r.text)
+            _shop_specs(p.url, p.title, r.text)
         for q in got:
             q.image = next((x.image for x in products if x.image), None) or extract_mod.page_image(html, p.url)
         return (got, html) if got else res
@@ -6172,7 +6195,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         def check_page(p: Product, res) -> None:  # CPU work: in a worker thread, the server keeps answering
             products, html = res
             _feature_on_page(p, html)
-            _specs_on_page(p.url, html)
+            _specs_on_page(p.url, p.title, html)
             coupons.note_page(html, p.url)  # a code the store prints on its own page, for /coupons
             pid = _page_id(p.url)
             by_link = [q for q in products if _page_id(q.url) == pid]
@@ -6281,7 +6304,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                 return None
             got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
             if got:
-                _shop_specs(p.url, r.text)
+                _shop_specs(p.url, p.title, r.text)
             if trying:
                 (shopify.remember if got else shopify.forget)(p.url)
             return (got, shopify.live_html(r.text)) if got else None
