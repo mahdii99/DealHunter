@@ -7012,12 +7012,16 @@ def _short_name(title: str) -> str:
     return name or (title or "")[:60]
 
 
+_OWN_LEADS = ("مفيش تطابق مؤكد", "لسه بنراجع باقي المتاجر", "مالقيناش جديد بالشروط دي")
+
+
 def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
     the answer says so first, and the alternatives are named as alternatives."""
     sentences = [x for x in re.split(r"(?<=[.!؟?])\s+", summary or "") if x and not _NUMBER.search(x)
-                 and not x.startswith(ALTS_BELOW)]  # (our own line, made again below: a saved answer said it twice)
+                 and not x.startswith(ALTS_BELOW) and not x.startswith(_OWN_LEADS)]  # (our own lines, made again
+    # below: a saved answer said "مفيش تطابق مؤكد للموديل ده..." twice, live 2026-12-23 "Infinix Note 60 ultra")
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
         sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
