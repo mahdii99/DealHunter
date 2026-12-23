@@ -21,8 +21,30 @@ async def one(c,u,sem):
                     if re.search(r"mobile|phone|laptop|tv|applianc|offer|sale|deal|refrig|wash|skin|makeup|collections|categor",h,re.I) and h not in l and not re.search(r"\.(css|js|png|svg|jpg|webp)|/product",h): l.append(h)
                 out+=["   > "+x[:120] for x in l[:28]]
         return "\n".join(out)
+async def check(c,cat):
+    r=await c.get(cat,headers=catalog.BOT_HEADERS,follow_redirects=True,timeout=40)
+    out=[f"\n## CHECK {cat}"]
+    g=catalog.read_listing(r.text,str(r.url))
+    if 'elghazawy' in cat:
+        L=sorted(set(re.findall(r'href="(https://elghazawy.com/ar/(?:sub-)?category/[^"]+)"',r.text)))
+        out.append("  cats: "+" ".join(x.rsplit('/',1)[1] for x in L)[:2500])
+    for p in [g[0],g[len(g)//3],g[len(g)//2],g[-1]] if g else []:
+        try:
+            q=await c.get(p.url,headers=catalog.BOT_HEADERS,follow_redirects=True,timeout=40)
+        except Exception as e: out.append(repr(e)); continue
+        t=q.text
+        ld=re.findall(r'"(?:price|lowPrice|priceCurrency|availability)"\s*:\s*"?([^",}]+)',t)[:9]
+        vis=re.findall(r'(?:EGP|LE|\u062c\.?\u0645|\u062c\u0646\u064a\u0647)[^<]{0,12}[\d,.]{3,}|[\d,.]{4,}[^<\d]{0,12}(?:EGP|LE|\u062c\.?\u0645|\u062c\u0646\u064a\u0647)',re.sub(r'<script.*?</script>|<[^>]+>',' ',t,flags=re.S))[:7]
+        n=f"{p.price:,.0f}"
+        out.append(f"  {p.price} http={q.status_code} KB={q.num_bytes_downloaded//1024} found={t.count(n)+t.count(str(int(p.price)))} ld={ld} vis={[' '.join(v.split()) for v in vis]} {p.title[:60]}")
+    # what stands around the first price in the listing
+    if g and 'products.json' not in cat:
+        n=f"{g[0].price:,.0f}"; i=r.text.find(n)
+        out.append("  AROUND "+" ".join(re.sub(r'<script.*?</script>|<svg.*?</svg>|<[^>]+>',' ',r.text[max(0,i-1500):i+900],flags=re.S).split())[:500])
+    return "\n".join(out)
 async def main():
     sem=asyncio.Semaphore(8)
     async with httpx.AsyncClient() as c:
         for x in await asyncio.gather(*[one(c,u.strip(),sem) for u in open('tmp_probe.txt') if u.strip()]): print(x)
+        for x in await asyncio.gather(*[check(c,u) for u in ["https://elghazawy.com/offers","https://www.amanstores.com/en/mobiles/","https://www.amanstores.com/en/large-appliances/","https://wazen.eg/large-home-appliances/refrigerators/","https://aghezty.com/en/TVs/","https://ennap.com/collections/laptops-notebooks/products.json?limit=50","https://myxprs.com/collections/mobile-phones-egypt/products.json?limit=50","https://alfouadpharmacies.com/en/collections/special-offers/products.json?limit=50"]]): print(x)
 asyncio.run(main())
