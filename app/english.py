@@ -172,7 +172,7 @@ FRAME += [
     ("<small>النهارده</small>", "<small>Today</small>"),
     ("<small>أغلى سعر</small>", "<small>Highest</small>"),
     ("""'<p class="hnote">الأسعار من صفحة المنتج في المتجر نفسه'+(since>=1?'، آخر '+Math.min(since,90)+' يوم.':'. لسه بادئين نتابعه.')+'</p>';""",
-     """'<p class="hnote">Prices from the product's page in the store itself'+(since>=1?', last '+Math.min(since,90)+' days.':'. We just started following it.')+'</p>';"""),
+     """'<p class="hnote">Prices from the product page in the store itself'+(since>=1?', last '+Math.min(since,90)+' days.':'. We just started following it.')+'</p>';"""),
     ("textContent='معرفناش نجيب تاريخ السعر دلوقتي، جرّب تاني.';", "textContent='We couldn\\'t load the price history now, try again.';"),
     ("s.textContent='اتنسخ ✓';},function(){s.textContent='انسخه بإيدك';}", "s.textContent='Copied ✓';},function(){s.textContent='Copy it by hand';}"),
 ]

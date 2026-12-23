@@ -1,5 +1,5 @@
 // Products side by side (the site's /compare): cheapest checked price and store, price range, stores, whether
-// today's price is low or high for the product, and the specs its name states.
+// today's price is low or high for the product, and the specs its stores write.
 import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';

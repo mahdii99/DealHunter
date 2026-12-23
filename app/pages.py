@@ -315,8 +315,10 @@ async def build(limit: int = MAX_PAGES) -> dict:
 
 
 def _offer(p: Product, now: float) -> dict:
+    """A confirmed offer as its page keeps it, with the specs its store page writes (read by the same check)."""
+    specs = agent.specs_of(p.url)
     return {"title": p.title, "store": p.store, "url": p.url, "price": p.price, "old_price": p.old_price,
-            "image": p.image or "", "checked_at": now}
+            "image": p.image or "", "checked_at": now, **({"specs": specs} if specs else {})}
 
 
 _rechecking: set[str] = set()
@@ -365,7 +367,9 @@ async def _recheck(page: dict) -> dict:
                 log.info("product page %s: check again failed: %s", page["slug"], e)
                 return page
             now = time.time()
-            fresh = sorted((_offer(p, now) for p in shown if p.verified), key=lambda o: o["price"])
+            known = {o["url"]: o["specs"] for o in offers if o.get("specs")}  # specs don't change: a check that
+            fresh = sorted(({**({"specs": known[p.url]} if p.url in known else {}), **_offer(p, now)}  # didn't read
+                            for p in shown if p.verified), key=lambda o: o["price"])  # them keeps the last ones
             if not fresh:
                 return page  # nothing confirmed now (pages didn't open): the last check stays until it's too old
             await asyncio.to_thread(db.save_product_page, page["slug"], market.current().code, page["name"],
