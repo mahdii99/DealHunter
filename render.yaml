@@ -1,7 +1,9 @@
 # Render Blueprint: free Docker web service. Render asks for the values marked sync: false when you create it.
 services:
   - type: web
-    name: dealhunter
+    # Must match the live service's name in the Render dashboard (renamed to Catchna on 2026-12-14). A different name
+    # here makes a Blueprint sync create a second, empty service that burns the workspace's shared free hours.
+    name: Catchna
     runtime: docker
     plan: free
     healthCheckPath: /health
