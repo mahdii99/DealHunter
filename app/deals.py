@@ -81,6 +81,8 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
     if not rows:
         return []
     rows = _accessories_apart(rows)
+    made_up = made_up_before([{**r, "was": r.get("old_price")} for r in rows])
+    rows = [{**r, "made_up": True} if r["url"] in made_up else r for r in rows]
     by_url: dict[str, list[dict]] = {}
     for r in rows:
         by_url.setdefault(r["url"], []).append(r)
@@ -152,7 +154,8 @@ def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
         return {**r, "kind": "drop", "was": low, "pct": drop}
     if off:
         judged = pricechart.verdict(points, r["price"], r.get("old_price"), now)
-        if _store_deal(r["price"], r["old_price"], judged):
+        asked = bool(judged and judged["high"] >= r["old_price"] * 0.9)
+        if _store_deal(r["price"], r["old_price"], judged) and (asked or not r.get("made_up")):
             # a "before" price this page never asked in 30 days is no deal (stores inflate it)
             return {**r, "kind": "store", "was": r["old_price"], "pct": off,
                     "real": bool(judged and judged["kind"] == "real")}
@@ -169,6 +172,40 @@ def _store_deal(price: float, old: float, judged: dict | None) -> bool:
     if not (off >= MIN_STORE_DISCOUNT or (off >= BIG_SAVING_PCT and old - price >= BIG_SAVING)) or off > 70:
         return False
     return off <= UNPROVEN_MAX or bool(judged and judged["high"] >= old * 0.9)
+
+
+MADE_UP_MIN = 8             # products of one store's section needed to tell a formula from chance
+MADE_UP_SHARE = 0.7         # of them whose "before" price is the same markup of today's price
+
+
+def made_up_before(rows: list[dict]) -> set[str]:
+    """Addresses of products whose "before" price is worked out from today's price, not a price they were sold at: in
+    one store's section most "before" prices are the same markup, rounded up (live 2026-12-23: 45 of a store's 49
+    phones at today's price x 1.2 up to the next hundred, 19,490 -> 23,400). `rows`: price, was, store, category, url.
+    A real sale is left alone: there today's price is a whole % off the "before" one, so such products never count."""
+    groups: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if r.get("price") and (r.get("was") or 0) > r["price"]:
+            groups.setdefault((r.get("store"), r.get("category")), []).append(r)
+    out: set[str] = set()
+    for group in groups.values():
+        if len(group) < MADE_UP_MIN:
+            continue
+        fits: dict[tuple, set[str]] = {}
+        for r in group:
+            price, was = float(r["price"]), float(r["was"])
+            if abs(was * (1 - round((was - price) / was * 100) / 100) - price) <= 1:  # a whole % off: a real sale's sum
+                continue
+            for step in (10, 50, 100):
+                if was % step or step > price * 0.02:  # (coarse rounding of a small price fits any markup)
+                    continue
+                # the markups (in whole %) that round up to this "before" price
+                for up in range(math.floor((was - step) / price * 100 + 1e-6) + 1, math.floor(was / price * 100 + 1e-6) + 1):
+                    fits.setdefault((up, step), set()).add(r["url"])
+        best = max(fits.values(), key=len, default=set())
+        if len(best) >= MADE_UP_MIN and len(best) >= len(group) * MADE_UP_SHARE:
+            out |= best
+    return out
 
 
 def fair_share(found: list[dict]) -> list[dict]:
@@ -493,6 +530,8 @@ def current() -> dict:
         return {"checked_at": None, "deals": []}
     now = time.time()
     rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in _timed(got) if _believable(d) and _fresh(d, now)]
+    made_up = made_up_before([d for d in rows if d.get("kind") == "store"])  # (a list made before this rule too)
+    rows = [d for d in rows if d["url"] not in made_up or proven(d)]
     return {**got, "deals": shopper_order(one_per_product(rows))}
 
 
