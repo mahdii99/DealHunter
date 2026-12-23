@@ -4879,6 +4879,7 @@ async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9
         out.append({"title": o["title"], "store": o["store"], "store_name": _store_name(o), "url": o["url"],
                     "price": o["price"], "old_price": o.get("old_price"), "image": o.get("image") or "",
                     "checked_at": o.get("checked_at"), "delivery": delivery.text(o.get("delivery")),
+                    "colour": specsheet.colour(o["title"]) or "",
                     "verdict": pricechart.verdict(points, o["price"], o.get("old_price")),
                     "history": [{"price": p["price"], "seen_at": p["seen_at"]} for p in points]})
     return {"slug": page["slug"], "name": page["name"], "brand": page.get("brand") or "",
@@ -4886,6 +4887,7 @@ async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9
             "offers": out, "index": [_index_group(g) for g in priceindex.for_product(index, page)],
             "market": ({k: v for k, v in m.items() if k != "points"} | {"text": pricechart.market_text(m)}
                        if (m := _market(offers, hist)) else None),
+            "used": pages.is_used(page), "twin": priceindex.twin(index, page), "colours": specsheet.colours(offers),
             "specs": [{"label": specsheet.label(k, page["category"]), "value": v} for k, v in
                       specsheet.values(specsheet.sheet(page, offers), page["category"]).items()] if offers else [],
             "sizes": [{"slug": i["slug"], "name": i["name"], "label": i["size_label"], "price": i["price"]}
@@ -5176,6 +5178,7 @@ MARKET_STYLE = """<style>
 .vzs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.vz{display:grid;gap:1px;padding:7px 14px;border:1px solid var(--border);border-radius:12px;background:var(--card);color:inherit;text-decoration:none;font-size:13px}
 .vz span{color:var(--muted)}a.vz:hover{border-color:var(--accent)}.vz.on{border-color:var(--accent);background:var(--soft)}
 .plist li small{display:block}.plist .cmpl{display:inline-block;margin-top:4px;font-size:12.5px;padding:2px 12px 8px;color:var(--accent)}
+button.vz{font:inherit;font-size:13px;cursor:pointer;text-align:start}.offer[hidden]{display:none}.cond{margin:0 0 12px;font-size:14px;color:var(--muted)}
 .dlv{display:block;font-size:12.5px;line-height:1.5;color:var(--muted);margin-top:2px}
 .spt{width:100%;padding:0;border-collapse:collapse;font-size:14.5px;background:var(--card);border:1px solid var(--border);border-radius:14px;overflow:hidden}
 .spt th,.spt td{padding:9px 12px;text-align:start;border-bottom:1px solid var(--border)}.spt tr:last-child>*{border-bottom:0}.spt th{width:38%;color:var(--muted);font-weight:500}
@@ -5273,7 +5276,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         chart = pricechart.svg(points, height=90, title=f"تاريخ سعر {sname}", style=False)
         chart = f'<div class="hist">{chart}</div>' if chart else ""
         rows.append(
-            f'<li class="offer{" best" if i == 0 else ""}"><span class="pic">{img}</span><div class="od">'
+            f'<li class="offer{" best" if i == 0 else ""}" data-c="{specsheet.colour(o["title"]) or ""}"><span class="pic">{img}</span><div class="od">'
             f'<span class="st">{e(sname)}{" · أرخص سعر" if i == 0 and len(offers) > 1 else ""}</span>'
             f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money(o["price"])} {was}</span>{label}'
             f'<span class="ok2">✓ السعر ده ظهر في صفحة المتجر <span data-ts="{o["checked_at"]:.0f}"></span></span>{_delivery_html(o)}</div>'
@@ -5294,8 +5297,8 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
                 + (f"، من {len(offers)} عروض في {len(stores)} متاجر." if len(offers) > 1 else "."))
-        body = (_sizes_html(priceindex.sizes(_PRICE_INDEX.get("index") or {}, page), page["slug"])
-                + _market_html(_market(offers, hist)) + f'<ul class="offers">{"".join(rows)}</ul>'
+        body = (_condition_html(page) + _sizes_html(priceindex.sizes(_PRICE_INDEX.get("index") or {}, page), page["slug"])
+                + _market_html(_market(offers, hist)) + _colours_html(offers) + f'<ul class="offers">{"".join(rows)}</ul>'
                 + _specs_html(page, offers) + _list_button(page["slug"], name) + _compare_button(page["slug"])
                 + '<p class="when">فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة '
                 'المتجر قبل ما تطلب. دوس "تابع السعر" ونقولك لما السعر ينزل.</p>')
@@ -5308,7 +5311,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
                          "offerCount": len(offers),
                          "offers": [{"@type": "Offer", "url": o["url"], "price": o["price"], "priceCurrency": "EGP",
                                      "availability": "https://schema.org/InStock", "itemCondition":
-                                     "https://schema.org/NewCondition", "seller": {"@type": "Organization",
+                                     _condition_ld(page), "seller": {"@type": "Organization",
                                                                                     "name": o["store"]}}
                                     for o in offers]}}
         head = (MARKET_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
@@ -5336,6 +5339,7 @@ PRODUCTS_STYLE = """<style>
 .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:10px}
 .prod{display:flex;flex-direction:column;gap:2px;background:var(--card);border:1px solid var(--border);border-radius:14px;padding:8px;color:inherit;text-decoration:none;min-width:0}
 .prod:hover{border-color:var(--accent)}.prod .pic{display:grid;place-items:center;font-size:44px}
+.prod .pic .usd{position:absolute;inset-block-start:6px;inset-inline-start:6px;background:#92400e;color:#fff;font-size:12px;padding:2px 8px;border-radius:999px}
 .prod .sp{font-size:12.5px;color:var(--muted);line-height:1.4}.more.pspec{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));margin-top:8px}.more.pspec[hidden]{display:none}.pspec select{width:100%;min-width:0}.pspec select.on{border-color:var(--accent);background:var(--soft)}.pspec small{color:var(--muted);font-size:12px;grid-column:1/-1}
 .prod .from{font-size:12px;color:var(--muted);margin-top:4px}.prod .p{line-height:1.3}.prod .was{display:block;font-size:12.5px;font-weight:400;color:var(--muted)}
 .prod .st{font-size:12.5px;color:var(--muted)}.prod .st b{color:var(--ink);font-weight:600}
@@ -5429,10 +5433,44 @@ def _spec_filters(sheets: dict[str, list[dict]], cats: list[str], en: bool = Fal
     return "".join(out)
 
 
+def _colours_html(offers: list[dict], en: bool = False) -> str:
+    """The colours to choose from, each with its cheapest price: one press keeps that colour's offers."""
+    from html import escape as e
+    got = specsheet.colours(offers)
+    if not got:
+        return ""
+    chips = "".join(f'<button type="button" class="vz" data-c="{e(c["key"])}" aria-pressed="false"><b>{e(specsheet.colour_name(c["key"], en))}</b>'
+                    f'<span>{_money_en(c["price"]) if en else _money(c["price"])}</span></button>' for c in got)
+    return (f'<div class="vzs" id="cols" role="group" aria-label="{"Colour" if en else "اللون"}"><button type="button" class="vz on" '
+            f'data-c="" aria-pressed="true"><b>{"Every colour" if en else "كل الألوان"}</b></button>{chips}</div>' + COLOURS_JS)
+
+
+COLOURS_JS = """<script>document.addEventListener('click',function(ev){var b=ev.target.closest('#cols button');if(!b)return;
+document.querySelectorAll('#cols button').forEach(function(x){var on=x===b;x.classList.toggle('on',on);x.setAttribute('aria-pressed',on)});
+document.querySelectorAll('.offers .offer').forEach(function(o){o.hidden=!!b.dataset.c&&o.dataset.c!==b.dataset.c})})</script>"""
+
+
+def _condition_html(page: dict, en: bool = False) -> str:
+    """On a second-hand page what that means, and on both a link to the same product in the other condition."""
+    used, other = pages.is_used(page), priceindex.twin(_PRICE_INDEX.get("index") or {}, page)
+    note = ("Used or renewed: check its condition and warranty on the store's page before you buy." if en
+            else "مستعمل أو متجدد: اتأكد من حالته وضمانه في صفحة المتجر قبل ما تشتري.") if used else ""
+    link = ""
+    if other:
+        price = _money_en(other["price"]) if en else _money(other["price"])
+        text = (f"{'New' if used else 'Used'} from {price} →" if en else f"{'الجديد' if used else 'المستعمل منه'} من {price} ←")
+        link = f'<a href="{"/en" if en else ""}/p/{other["slug"]}">{text}</a>'
+    return f'<p class="cond">{note}{" " if note and link else ""}{link}</p>' if note or link else ""
+
+
 def _delivery_html(offer: dict, en: bool = False) -> str:
     from html import escape as e
     said = delivery.text(offer.get("delivery"), en)
     return f'<span class="dlv">🚚 {e(said)}</span>' if said else ""
+
+
+def _condition_ld(page: dict) -> str:
+    return f'https://schema.org/{"Used" if pages.is_used(page) else "New"}Condition'
 
 
 def _specs_ld(page: dict, offers: list[dict], en: bool = False) -> dict:
@@ -5473,13 +5511,15 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
         img = _pic(pic, p["name"], _CATEGORY_ICON.get(p["category"], "🛒"))
         was = best.get("old_price") or 0
         pct = round((was - best["price"]) / was * 100) if was > best["price"] else 0
-        badge = f'<b class="pct">-{pct}%</b>' if 5 <= pct <= 90 else ""
+        badge = ('<b class="usd">مستعمل</b>' if pages.is_used(p) else
+                 f'<b class="pct">-{pct}%</b>' if 5 <= pct <= 90 else "")
         where = (f'في <b>{e(bname)}</b>' + (f' · قارن {len(doms)} متاجر' if len(doms) > 1 else ""))
         checked = max(o.get("checked_at") or 0 for o in offers)
         q = " ".join([p["name"], p.get("brand") or "", pages.category_name(p["category"]), bname]).lower()
         sheet = specsheet.sheet(p, offers)
         sheets.setdefault(p["category"], []).append(sheet)
-        by.setdefault(p["category"], []).append((-len(doms), best["price"], (
+        used = pages.is_used(p)  # (after the new ones, whatever its price)
+        by.setdefault(p["category"], []).append((1 if used else -len(doms), best["price"], (
             f'<a class="prod" href="/p/{e(p["slug"])}" data-q="{e(q)}" data-price="{best["price"]:.0f}" '
             f'data-n="{len(doms)}" data-s="{" ".join(specsheet.tokens(sheet, p["category"]))}"><span class="pic">{img}{badge}</span>'
             f'<span class="t" dir="auto">{e(p["name"])}</span>{_spec_line(sheet, p["category"])}'
@@ -6226,9 +6266,10 @@ async def english_products(request: Request):
         q = " ".join([p["name"], p.get("brand") or "", english.category(p["category"]), bname]).lower()
         sheet = specsheet.sheet(p, offers)
         sheets.setdefault(p["category"], []).append(sheet)
-        by.setdefault(p["category"], []).append((-len(doms), best["price"], (
+        used = pages.is_used(p)  # (after the new ones, whatever its price)
+        by.setdefault(p["category"], []).append((1 if used else -len(doms), best["price"], (
             f'<a class="prod" href="/en/p/{e(p["slug"])}" data-q="{e(q)}" data-price="{best["price"]:.0f}" '
-            f'data-n="{len(doms)}" data-s="{" ".join(specsheet.tokens(sheet, p["category"]))}"><span class="pic">{img}</span>'
+            f'data-n="{len(doms)}" data-s="{" ".join(specsheet.tokens(sheet, p["category"]))}"><span class="pic">{img}{'<b class="usd">Used</b>' if used else ""}</span>'
             f'<span class="t" dir="auto">{e(p["name"])}</span>{_spec_line(sheet, p["category"], en=True)}'
             f'<span class="from">Cheapest price</span><span class="p">{_money_en(best["price"])}</span>'
             f'<span class="st">{where}</span><span class="cmp">Compare prices and history →</span></a>')))
@@ -6297,7 +6338,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
                  if v else "")
         chart = english.chart(pricechart.svg(points, height=90, title=f"{sname} price history", style=False))
         rows.append(
-            f'<li class="offer{" best" if i == 0 else ""}"><span class="pic">{img}</span><div class="od">'
+            f'<li class="offer{" best" if i == 0 else ""}" data-c="{specsheet.colour(o["title"]) or ""}"><span class="pic">{img}</span><div class="od">'
             f'<span class="st">{e(sname)}{" · cheapest" if i == 0 and len(offers) > 1 else ""}</span>'
             f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money_en(o["price"])} {was}</span>{label}'
             f'<span class="ok2">✓ This price was on the store\'s page <span data-ts="{o["checked_at"]:.0f}"></span></span>{_delivery_html(o, en=True)}</div>'
@@ -6319,8 +6360,9 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"Cheapest checked price: {_money_en(lo)} at {e(shop(offers[0]))}"
                 + (f", from {len(offers)} offers in {len(stores)} stores." if len(offers) > 1 else "."))
-        body = (_sizes_html(priceindex.sizes(_PRICE_INDEX.get("index") or {}, page), page["slug"], en=True)
-                + _market_html(_market(offers, hist), en=True) + f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
+        body = (_condition_html(page, en=True)
+                + _sizes_html(priceindex.sizes(_PRICE_INDEX.get("index") or {}, page), page["slug"], en=True)
+                + _market_html(_market(offers, hist), en=True) + _colours_html(offers, en=True) + f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
                 'read the price there. Prices change, so check the store\'s page before you order. Tap "Follow the price" '
                 'and we\'ll tell you when it drops.</p>' + _specs_html(page, offers, en=True))
         ld = {"@context": "https://schema.org", "@type": "Product", "name": name,
@@ -6332,7 +6374,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
                          "offerCount": len(offers),
                          "offers": [{"@type": "Offer", "url": o["url"], "price": o["price"], "priceCurrency": "EGP",
                                      "availability": "https://schema.org/InStock",
-                                     "itemCondition": "https://schema.org/NewCondition",
+                                     "itemCondition": _condition_ld(page),
                                      "seller": {"@type": "Organization", "name": o["store"]}} for o in offers]}}
         head = MARKET_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/") + "</script>"
         desc = (f"✓ Price {VERIFIED_EN}. {name} price in Egypt today: cheapest {_money_en(lo)} at {shop(offers[0])}"
