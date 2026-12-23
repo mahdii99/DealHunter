@@ -138,3 +138,32 @@ def test_comparison_orders_the_list_strongest_first(monkeypatch):
     ordered = agent._show_order(picks)
     assert [p.price for p in ordered] == [24769, 38800, 22048, 22500]  # the model's order, one offer of each first
     assert "Redmi Note 15 Pro" in agent._honest_summary("", ordered)
+
+
+def test_the_judges_omissions_dont_hide_strong_phones():
+    """Live 2026-12-23: a Xiaomi 17T first in one answer and turned down by the judge in the next, same request."""
+    from app import agent
+    plan = {"wants_best": True, "product": {"kind": "smartphone"}, "max_price": 40000, "min_price": 20000}
+    for raw in ("عايز أحسن موبايل من 20 لـ 40 ألف جنيه", "أحسن موبايل للتصوير من 20 ل 40 ألف", "best phone from 20000 to 40000"):
+        assert agent._best_class({**plan, "request": raw}, raw) == 24000, raw
+    for raw in ("أحسن موبايل مش سامسونج من 20 ل 40 الف", "احسن موبايل 5G من 20 ل 40 الف", "احسن موبايل ببطارية كبيرة تحت 40 الف"):
+        assert agent._best_class({**plan, "request": raw}, raw) is None, raw
+    raw = "أحسن موبايل من 20 ل 40 ألف"
+    assert agent._best_class({**plan, "request": raw, "wants_best": False}, raw) is None
+    assert agent._best_class({**plan, "request": raw, "product": {"kind": "laptop"}}, "أحسن لابتوب من 20 ل 40 ألف") is None
+
+    def P(price, title, **kw):
+        return agent.Product("Jumia", title, price, f"https://www.jumia.com.eg/p-{price}.html", **{"trusted": True, **kw})
+    t17, low = P(38800, "Xiaomi 17T 5G 256GB"), P(20500, "Oppo A6 256GB")
+    case, used = P(25000, "Silicone case for Samsung Galaxy S26"), P(30000, "Samsung Galaxy S23 256GB", condition="used")
+    odd = P(31000, "Samsung Galaxy A57 256GB", trusted=False, trust_score=60)
+    token = agent.SHOWN.set(agent.Shown("", {"phone"}, False, best_from=24000))
+    try:
+        agent._note_refused([t17, low, case, used, odd])
+        assert agent._vid(t17) not in agent.SHOWN.get().refused
+        assert {agent._vid(p) for p in (low, case, used, odd)} <= agent.SHOWN.get().refused
+        agent.SHOWN.get().changed("")
+        agent._note_refused([t17])
+        assert agent._vid(t17) in agent.SHOWN.get().refused
+    finally:
+        agent.SHOWN.reset(token)

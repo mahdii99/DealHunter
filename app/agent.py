@@ -1310,7 +1310,9 @@ class Shown:
     and then vanishes is worse than one never shown (live 2026-12-02: a fridge shown, then "0 مناسب"; earbuds at
     832 and 999 shown, then an answer without them)."""
 
-    def __init__(self, wanted: str = "", kinds: set[str] | None = None, parts_ok: bool = True):
+    def __init__(self, wanted: str = "", kinds: set[str] | None = None, parts_ok: bool = True,
+                 best_from: float | None = None):
+        self.best_from = best_from       # _best_class: from this price a judge's no doesn't take a phone out
         self.kinds = set(kinds or ())    # the kinds of product the shopper named ("laptop"): a preview never shows
         # another kind, or (parts_ok False) an accessory or a piece of furniture for it, whatever let it through
         # (our index's attributes, a page's words): live 2026-12-04 a folding laptop table at 197 EGP was shown as
@@ -1369,14 +1371,20 @@ class Shown:
                 out.append(p)
         return out
 
+    def in_class(self, p: Product) -> bool:
+        return (self.best_from is not None and _paid(p) >= self.best_from and p.trusted and not _doubtful(p)
+                and not p.condition and bool(device_model(p.title)) and not is_accessory(p.title)
+                and not self.unfit(p.title))
+
     def was_shown(self, p: Product) -> bool:
         return _vid(p) in self.offers
 
-    def changed(self, wanted: str, kinds: set[str] | None = None, parts_ok: bool = True) -> None:
+    def changed(self, wanted: str, kinds: set[str] | None = None, parts_ok: bool = True,
+                best_from: float | None = None) -> None:
         """The shopper changed the request while it ran: what was shown was for the old one."""
         self.offers.clear()
         self.refused.clear()
-        self.wanted = wanted
+        self.wanted, self.best_from = wanted, best_from
         self.kinds, self.parts_ok = set(kinds or ()), parts_ok
 
 
@@ -1420,7 +1428,32 @@ def _note_gone(products) -> None:
 
 def _note_refused(products) -> None:
     if (seen := SHOWN.get()) is not None:
-        seen.refused.update(_vid(p) for p in products)
+        seen.refused.update(_vid(p) for p in products if not seen.in_class(p))
+
+
+_ASK_WORDS = {"رشحلي", "رشح", "قولي", "هاتلي", "هات", "السوق", "ذكي", "اشتري", "phone", "smartphone", "smart", "mobile",
+              "buy", "get", "can", "what", "which", "is", "me", "recommend", "between", "from", "to", "بين", "و", "انهي", "ايه"}
+
+
+def _best_class(plan: dict, raw: str) -> float | None:
+    """For "أحسن موبايل من 20 لـ 40 ألف" with no other condition, the price from which any phone of a known store is a
+    choice to compare: the judge names a few and leaves out as good ones (live 2026-12-23: a Xiaomi 17T and a Galaxy
+    A57 "refused" once and first the time before), and the comparison, which sees their specs, orders them. None for
+    any other request: with a brand, a feature or a word we don't know, the judge's no is a no."""
+    maxp = plan.get("max_price")
+    if not plan.get("wants_best") or not isinstance(maxp, (int, float)) or plan.get("pick_options") \
+            or not _is_device_request(plan, raw):
+        return None
+    from .query import STOPWORDS
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    if any(str(want.get(k) or "").strip() for k in ("brand", "model", "size")):
+        return None
+    known = {_fold(w) for w in STOPWORDS | _ASK_WORDS | _SEARCH_NOISE | FILLER}
+    for text in {raw or "", str(plan.get("request") or raw or "")}:
+        for w in re.findall(r"[^\W_]+", _without_budget(text).lower()):
+            if not (w.isdigit() or _fold(w) in known or describes(w) or wants_best(w) or kinds_in(english_words(w))):
+                return None
+    return WORTH_SHARE * maxp
 
 
 class Steer:
@@ -4990,7 +5023,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
 
     TIMES["understand"] = round(time.monotonic() - t0, 1)
-    shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw))
+    shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw), best_from=_best_class(plan, raw))
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
     SEEN_TITLES.set([])
@@ -5128,7 +5161,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if steered := _take_steer(plan, searched=True):  # the shopper added to the request while we searched
         plan, raw = steered, steered.get("request") or raw  # (the judge reads the request as it is now)
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
-        shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw))
+        shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw), best_from=_best_class(plan, raw))
         pre = None  # the first round's offers were picked for the old request: judged again with the rest
         _drop(first)
         first = None
@@ -5214,8 +5247,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             # the models' cheaper offers at other stores are opened with the results, not after them, and one phone's
             # long tail of dearer offers waits (the free server's small CPU: live 2026-12-23, 87 s)
             try:
-                based = shown_first + picks + (_more_models(shown_first + picks, shelf_fits(), plan)
-                                               if plan.get("wants_best") else [])
+                based = shown_first + picks
+                if plan.get("wants_best"):
+                    based = based + shown_ledger.keep(based, minp, maxp)
+                    based += _more_models(based, shelf_fits(), plan)
                 twins = await asyncio.to_thread(_twins, based, list(pool) + list(products), devices)
                 if devices and not options and _wants_variety(plan):
                     picks, spare = _spares(shown_first, picks)
@@ -5302,7 +5337,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         _drop(alts)  # (looked up for the request as it was)
         alts = None
         codes, want, minp, maxp, options, vkey = _search_terms(plan, raw, budget_text)
-        shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw))
+        shown_ledger.changed(_wanted_words(plan, raw), **_kind_gate(plan, raw), best_from=_best_class(plan, raw))
         _, picks, summary, _, again = await _judge(picks, plan, raw, minp, maxp, codes, web_queries, vkey)
         follow_ups = again or follow_ups
         picks = list({id(p): p for p in picks}.values())
@@ -5357,6 +5392,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             more = None if was_empty else more
     else:
         _drop(shelf_ranked)
+    if plan.get("wants_best"):  # (now, not below: their cheaper offers are looked up too)
+        picks = picks + shown_ledger.keep(picks, minp, maxp)
     if plan.get("wants_best") and shelf_all and (add := _more_models(picks, shelf_fits(), plan)):
         summary = summary if "صفحات الأسعار" in (summary or "") else \
             (summary if picks else _honest_summary("", add)) + " " + _shelf_note(len(add), minp, maxp)
