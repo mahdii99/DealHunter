@@ -4859,6 +4859,8 @@ async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9
             "offers": out, "index": [_index_group(g) for g in priceindex.for_product(index, page)],
             "market": ({k: v for k, v in m.items() if k != "points"} | {"text": pricechart.market_text(m)}
                        if (m := _market(offers, hist)) else None),
+            "sizes": [{"slug": i["slug"], "name": i["name"], "label": i["size_label"], "price": i["price"]}
+                      for i in priceindex.sizes(index, page)],
             "cheaper": [_index_item(i) for i in _cheaper(page, offers[0]["price"] if offers else None, index)],
             "deals": _deals_in(await _deals_now(), page.get("category"))}
 
@@ -5141,6 +5143,8 @@ def _deals_link(category: str | None, n: int, en: bool = False) -> str:
 MARKET_STYLE = """<style>
 .mkt{border:1px solid var(--border);border-radius:14px;padding:10px 12px;margin:0 0 12px;background:var(--card)}
 .mkt b{display:block;font-size:15px;line-height:1.5}.mkt small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.vzs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.vz{display:grid;gap:1px;padding:7px 14px;border:1px solid var(--border);border-radius:12px;background:var(--card);color:inherit;text-decoration:none;font-size:13px}
+.vz span{color:var(--muted)}a.vz:hover{border-color:var(--accent)}.vz.on{border-color:var(--accent);background:var(--soft)}
 .plist li small{display:block}.plist .cmpl{display:inline-block;margin-top:4px;font-size:12.5px;padding:2px 12px 8px;color:var(--accent)}
 .mkt.lowest,.mkt.low{border-color:var(--ok,#16a34a)}.mkt.high{border-color:#f59e0b}
 </style>"""
@@ -5165,6 +5169,20 @@ def _market_html(m: dict | None, en: bool = False) -> str:
             else "أرخص سعر بين المتاجر اللي بنشيّكها، يوم بيوم")
     return (f'<div class="mkt {m["kind"]}"><b>{_MARKET_ICON[m["kind"]]} {e(pricechart.market_text(m, en))}</b>'
             f'<small>{note}</small>{chart}</div>')
+
+
+def _sizes_html(items: list[dict], slug: str, en: bool = False) -> str:
+    """The same model's other storage sizes with each one's cheapest checked price."""
+    from html import escape as e
+    if not items:
+        return ""
+    cells = []
+    for i in items:
+        label = i["size"].upper() if en else i["size_label"]
+        inner = f'<b dir="auto">{e(label)}</b><span>{_money_en(i["price"]) if en else _money(i["price"])}</span>'
+        cells.append(f'<span class="vz on" aria-current="page">{inner}</span>' if i["slug"] == slug else
+                     f'<a class="vz" href="{"/en" if en else ""}/p/{e(i["slug"])}">{inner}</a>')
+    return f'<nav class="vzs" aria-label="{"Storage" if en else "المساحة"}">{"".join(cells)}</nav>'
 
 
 def _cheaper(page: dict, price: float | None, index: dict, n: int = 4) -> list[dict]:
@@ -5243,7 +5261,8 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
                 + (f"، من {len(offers)} عروض في {len(stores)} متاجر." if len(offers) > 1 else "."))
-        body = (_market_html(_market(offers, hist)) + f'<ul class="offers">{"".join(rows)}</ul>'
+        body = (_sizes_html(priceindex.sizes(_PRICE_INDEX.get("index") or {}, page), page["slug"])
+                + _market_html(_market(offers, hist)) + f'<ul class="offers">{"".join(rows)}</ul>'
                 + _list_button(page["slug"], name) + _compare_button(page["slug"])
                 + '<p class="when">فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة '
                 'المتجر قبل ما تطلب. دوس "تابع السعر" ونقولك لما السعر ينزل.</p>')
@@ -5288,6 +5307,7 @@ PRODUCTS_STYLE = """<style>
 .prod .cmp{margin-top:auto;padding-top:6px;font-size:13px;font-weight:600;color:var(--accent)}
 .psec h2 small{font-size:13px;color:var(--muted);font-weight:400;margin-inline-start:6px}
 .ptools{display:flex;flex-direction:column;gap:2px;margin-bottom:4px}.ptools .more{margin-top:2px}
+.prange{font-size:14px;color:var(--muted);white-space:nowrap}.prange input{width:84px;height:36px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--text);font:inherit;font-size:16px;padding:0 10px;text-align:center}
 </style>"""
 
 _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges": "🧊", "laptops": "💻", "acs": "❄️",
@@ -5403,9 +5423,10 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
                     f'aria-pressed="true">الكل</button>{chips}</div>' if len(cats) > 1 else "")
                  + '<div class="more"><label>رتّب<select id="psort"><option value="">الأكتر في المتاجر</option>'
                  '<option value="low">الأرخص الأول</option><option value="high">الأغلى الأول</option></select></label>'
-                 '</div></div>')
+                 '<span class="prange">السعر من <input id="pmin" inputmode="numeric" size="7" maxlength="9" aria-label="أقل سعر"> '
+                 'لـ <input id="pmax" inputmode="numeric" size="7" maxlength="9" aria-label="أعلى سعر"></span></div></div>')
         body = (tools + index_strip + sections +
-                '<div class="empty" id="pnone" hidden>مفيش منتج بالاسم ده هنا. '
+                '<div class="empty" id="pnone" hidden>مفيش منتج بالاسم أو السعر ده هنا. '
                 '<a id="pask" href="/">دوّر عليه في كل المتاجر</a>.</div>'
                 '<p class="when">فتحنا صفحة كل متجر وقرينا السعر منها. دوس على أي منتج تشوف سعره في كل متجر، '
                 'وتاريخ سعره، وتقدر تتابعه ونقولك لما ينزل.</p>' + PRODUCTS_JS)
@@ -5422,24 +5443,25 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
 # the /p list's search box, section chips and sort: all on the visitor's phone, the page itself is made twice a day
 PRODUCTS_JS = """<script>(function(){var ui=document.getElementById('prodUI');if(!ui)return;
 var qi=document.getElementById('pq'),so=document.getElementById('psort'),none=document.getElementById('pnone'),
-ask=document.getElementById('pask'),secs=[].slice.call(document.querySelectorAll('.psec')),cat='';
+ask=document.getElementById('pask'),mn=document.getElementById('pmin'),mx=document.getElementById('pmax'),secs=[].slice.call(document.querySelectorAll('.psec')),cat='';
 secs.forEach(function(s){[].slice.call(s.querySelectorAll('.prod')).forEach(function(c,i){c.dataset.i=i;});});
 function fold(t){return (t||'').toLowerCase().replace(/[\\u064B-\\u065F\\u0670\\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي')
 .replace(/[٠-٩]/g,function(d){return '٠١٢٣٤٥٦٧٨٩'.indexOf(d);});}
 var AR={'سامسونج':'samsung','جالاكسي':'galaxy','شاومي':'xiaomi','ريدمي':'redmi','اوبو':'oppo','ريلمي':'realme',
 'انفينكس':'infinix','هونر':'honor','ايفون':'iphone','ابل':'apple','فيفو':'vivo','تكنو':'tecno','نوكيا':'nokia','ال جي':'lg',
 'موبايل':'موبايلات','تليفون':'موبايلات','شاشه':'شاشات','تليفزيون':'شاشات','غساله':'غسالات','تلاجه':'تلاجات','لابتوب':'لابتوب'};
-function render(){var q=fold(qi.value.trim());Object.keys(AR).forEach(function(k){q=q.split(k).join(AR[k]);});
+function num(x){return +fold(x.value).replace(/[^0-9]/g,'')||0;}
+function render(){var lo=num(mn),hi=num(mx);if(lo&&hi&&hi<lo){var w=lo;lo=hi;hi=w;}var q=fold(qi.value.trim());Object.keys(AR).forEach(function(k){q=q.split(k).join(AR[k]);});
 var ws=q.split(/[\\s،,]+/).filter(Boolean),shown=0,sort=so.value;
 secs.forEach(function(s){var g=s.querySelector('.pgrid'),cs=[].slice.call(g.children),n=0;
 var on=!cat||s.dataset.cat===cat;cs.forEach(function(c){var d=fold(c.dataset.q);
-var y=on&&ws.every(function(w){return d.indexOf(w)>=0;});c.hidden=!y;if(y)n++;});
+var y=on&&+c.dataset.price>=lo&&(!hi||+c.dataset.price<=hi)&&ws.every(function(w){return d.indexOf(w)>=0;});c.hidden=!y;if(y)n++;});
 cs.sort(sort==='low'?function(a,b){return a.dataset.price-b.dataset.price;}:sort==='high'?function(a,b){return b.dataset.price-a.dataset.price;}
 :function(a,b){return a.dataset.i-b.dataset.i;}).forEach(function(c){g.appendChild(c);});s.hidden=!n;shown+=n;});
 none.hidden=shown>0;ask.href='/'+(qi.value.trim()?'?q='+encodeURIComponent(qi.value.trim()):'');}
 ui.addEventListener('click',function(e){var b=e.target.closest('.pchips button');if(!b)return;cat=b.dataset.v;
 ui.querySelectorAll('.pchips button').forEach(function(x){x.setAttribute('aria-pressed',x===b?'true':'false');});render();});
-var t;qi.addEventListener('input',function(){clearTimeout(t);t=setTimeout(render,120);});so.addEventListener('change',render);})();
+var t;[qi,mn,mx].forEach(function(x){x.addEventListener('input',function(){clearTimeout(t);t=setTimeout(render,120);});});so.addEventListener('change',render);})();
 </script>"""
 
 
@@ -6130,8 +6152,10 @@ async def english_products(request: Request):
                     f'aria-pressed="true">All</button>{chips}</div>' if len(cats) > 1 else "")
                  + '<div class="more"><label>Sort<select id="psort"><option value="">Most stores</option>'
                  '<option value="low">Cheapest first</option><option value="high">Most expensive first</option></select>'
-                 '</label></div></div>')
-        body = (tools + sections + '<div class="empty" id="pnone" hidden>No product by that name here. '
+                 '</label><span class="prange">Price from <input id="pmin" inputmode="numeric" size="7" maxlength="9" '
+                 'aria-label="Lowest price"> to <input id="pmax" inputmode="numeric" size="7" maxlength="9" '
+                 'aria-label="Highest price"></span></div></div>')
+        body = (tools + sections + '<div class="empty" id="pnone" hidden>No product with that name or price here. '
                 '<a id="pask" href="/">Search for it in every store</a>.</div>'
                 '<p class="when">We opened each store\'s page and read the price there. Tap a product to see its price '
                 'in every store and its price history.</p>' + PRODUCTS_JS)
@@ -6196,7 +6220,8 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
         lo, hi = offers[0]["price"], offers[-1]["price"]
         lead = (f"Cheapest checked price: {_money_en(lo)} at {e(shop(offers[0]))}"
                 + (f", from {len(offers)} offers in {len(stores)} stores." if len(offers) > 1 else "."))
-        body = (_market_html(_market(offers, hist), en=True) + f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
+        body = (_sizes_html(priceindex.sizes(_PRICE_INDEX.get("index") or {}, page), page["slug"], en=True)
+                + _market_html(_market(offers, hist), en=True) + f'<ul class="offers">{"".join(rows)}</ul><p class="when">We opened each offer\'s page in the store and '
                 'read the price there. Prices change, so check the store\'s page before you order. Tap "Follow the price" '
                 'and we\'ll tell you when it drops.</p>')
         ld = {"@context": "https://schema.org", "@type": "Product", "name": name,

@@ -181,3 +181,33 @@ def for_product(index: dict[str, dict], page: dict) -> list[dict]:
     if size := size_of(page.get("name") or ""):
         paths.append(f"{sec}/{size[0]}")
     return [index[p] for p in paths if p in index]
+
+
+_STORAGE = re.compile(r"\b(?:\d{2,4}\s*gb?|\d{1,2}\s*tb)\b", re.I)  # (two digits up: "5G" is part of the model)
+
+
+def _same_model(name: str) -> str:
+    return " ".join(_STORAGE.sub(" ", name or "").lower().split())
+
+
+def sizes(index: dict[str, dict], page: dict) -> list[dict]:
+    """The same model in every storage size we have a checked price for (idealo's variants row), smallest first, this
+    page's product among them. [] when there's only one. Only names that differ in storage alone count: a model
+    named with anything more ('A17 5G' beside 'A17') is another product."""
+    size = size_of(page.get("name") or "")
+    if not size or not re.fullmatch(r"\d+(?:gb|tb)", size[0]):
+        return []
+    model, brand = _same_model(page["name"]), (page.get("brand") or "").strip().lower()
+    got: dict[str, dict] = {}
+    for i in (index.get(page.get("category") or "") or {}).get("items") or []:  # cheapest first
+        s = size_of(i["name"])
+        if s and i["brand"].lower() == brand and _same_model(i["name"]) == model and (
+                s[0] not in got or i["slug"] == page.get("slug")):
+            got[s[0]] = i | {"size": s[0], "size_label": s[1]}
+    if len(got) < 2 or got.get(size[0], {}).get("slug") != page.get("slug"):
+        return []
+
+    def gigas(slug: str) -> int:
+        n = int(re.match(r"\d+", slug).group())
+        return n * 1024 if slug.endswith("tb") else n
+    return [got[k] for k in sorted(got, key=gigas)]
