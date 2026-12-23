@@ -128,6 +128,10 @@ Choose ONE action for the newest message:
   Never state as a fact anything about a store, page, link or product that the shown results don't show: whether
   its price is good, its warranty, its stock, its delivery. Say plainly you can't confirm it and that its own page
   says it; what is usual ("official dealers usually give a 2-year warranty") only as usual, never as that store's.
+  A wish for a whole store's or section's discounts ("all products with 25% off on Amazon", "عروض نون كلها") is an
+  "answer", not a search: a search finds one kind of product; the site's deals page (العروض, /deals) lists the real
+  discounts we checked from Amazon, Jumia, B.TECH and other stores, with a store filter: point them there, and offer
+  to search any product they name.
 
 Understand the need before you offer anything: bring what this shopper really needs, not just the cheapest thing
 that shares a word with the request. Read the WHOLE message for who it's for, the occasion and the use:
@@ -5863,9 +5867,13 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     if not near and not sizes:
         return []
     # the nearest models first: the same variant words ("Pro", "Plus"), then the price nearest the model's own offers
+    # the model's own series words ("note" in "Infinix Note 60 Pro") first: its series' other models are nearer than
+    # another series that shares only "Pro" (live 2026-12-22: four "Hot 60 Pro Plus" for "Infinix NOTE 60 Pro")
     wants = {w for w in eng.split() if w in VARIANTS}
+    series = {w for w in eng.split() if w not in VARIANTS and not w.isdigit() and len(w) > 1}
     ref = sorted(_paid(p) for p in have or [])[len(have or []) // 2] if have else None
-    near.sort(key=lambda p: (-len(wants & set(english_words(p.title).split())),
+    near.sort(key=lambda p: (-len(series & set(english_words(p.title).split())),
+                             -len(wants & set(english_words(p.title).split())),
                              abs(_paid(p) - ref) if ref else 0))
     _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب بدائل ليه (نفس الموديل بسعة "
               "تانية أو موديلات قريبة من نفس الماركة)...")
@@ -6866,14 +6874,27 @@ def shop_link(text: str) -> str:
 
 
 LINK_PAGE_TIMEOUT = 20.0  # the shopper waits for this one page only
+_LISTING_PARTS = {"s", "search", "browse", "catalogsearch", "category", "categories", "collections", "brand",
+                  "brands", "deals"}
+_PRODUCT_PARTS = {"dp", "gp", "product", "products", "p", "item", "items"}
+
+
+def listing_link(url: str) -> bool:
+    """A link to a page of many products (a store's search, a category, a brand or deals portal) and not to one
+    product: no item number in it, a search/category/brand part, no product part (live 2026-12-22: an Amazon
+    ".../tez/browse/search?qcbrand=..." portal, "give me all products with 25% off", answered "page didn't open")."""
+    parts = {s for s in unquote(urlparse(url).path).lower().split("/") if s}
+    return bool(parts & _LISTING_PARTS) and not parts & _PRODUCT_PARTS and not _item_ids(url)
 
 
 async def check_link(url: str, options: str = "") -> tuple[Product | None, str]:
     """Opens the page the shopper sent and reads its own product's price the way a search checks an offer: from the
     page's product data, the store's learned reader or buy box, or an LLM read of the page just opened. Returns (the
-    offer, verified, with that price) or (None, why: "refused" / "open" / "sold_out" / "option" / "no_price").
+    offer, verified, with that price) or (None, why: "refused" / "open" / "sold_out" / "option" / "no_price" / "listing": a page of many products).
     Only public internet addresses are opened, every redirect checked too (app/netguard.py): a pasted link that
     points at, or redirects to, this server or a private network is answered as a page that didn't open."""
+    if listing_link(url):
+        return None, "listing"
     if not await netguard.allowed(url):
         log.warning("agent: the shopper's link is not a public address: not opened")
         return None, "open"
