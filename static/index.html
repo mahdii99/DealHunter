@@ -203,6 +203,8 @@
   .typing::after { content:""; display:inline-block; width:2px; height:1em; margin-inline-start:2px; vertical-align:-2px; background:currentColor;
                    animation:pulse .8s steps(1) infinite; }
   .cmp-wrap { overflow-x:auto; }
+  .cmp-box { margin:10px 0; padding:10px 12px; border:1px solid var(--border); border-radius:14px; }
+  .cmp-h { font-weight:700; margin-bottom:6px; }
   .cmp { border-collapse:collapse; font-size:13px; white-space:normal; min-width:100%; }
   .cmp th, .cmp td { padding:7px 10px; border-bottom:1px solid var(--border); text-align:start; vertical-align:top; }
   .cmp th { font-weight:600; color:var(--ink); }
@@ -956,6 +958,20 @@ function table(tb) {  // a comparison from the agent (columns: "", product 1, pr
   return `<div class="cmp-wrap"><table class="cmp"><thead><tr>${tb.columns.map(c => `<th scope="col">${esc(c)}</th>`).join('')}</tr></thead>` +
     `<tbody>${tb.rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
+function compareCols(d) {  // the compared models still on the list (a saved answer checked again may lose one)
+  const c = !d.pending && d.compare;
+  if (!c || !c.urls || !c.rows) return [];
+  return c.urls.map((u, i) => ({i, p: (d.results || []).find(p => p.url === u)})).filter(x => x.p);
+}
+function compareBox(d) {  // "أحسن موبايل": the top models side by side; each price and store from its card, checked now
+  const c = d.compare, cols = compareCols(d);
+  if (cols.length < 2) return '';
+  const tb = {columns: [''].concat(cols.map(x => c.names[x.i] || x.p.title)),
+    rows: [[L('السعر', 'Price')].concat(cols.map(x => `${fmt(x.p.coupon_price || x.p.price)} (${x.p.store})`))]
+      .concat(c.rows.map(r => [r[0]].concat(cols.map(x => r[x.i + 1] || '؟'))))};
+  return `<div class="cmp-box"><div class="cmp-h">${L(`مقارنة بين أحسن ${cols.length}`, `Top ${cols.length} compared`)}</div>${table(tb)}` +
+    (c.pick ? `<div class="hint-line">${esc(c.pick)}</div>` : '') + '</div>';
+}
 function noonBox(d) {  // noon's products that fit, from its public list: links only, noon's price isn't checked by us
   const n = (!d.pending && d.noon) || [];
   if (!n.length) return '';
@@ -1010,6 +1026,7 @@ function render(d, turn) {  // one assistant turn
     (d.results.length > 1 ? `<div class="sorts" role="group" aria-label="${t('sortLabel')}">${(fitFirst(d) ? ['fit', 'cheap', 'trust', 'deals'] : ['cheap', 'trust', 'deals']).map(k =>
       `<button class="sort" type="button" data-sort="${k}" aria-pressed="${sort === k}">${t(k)}</button>`).join('')}</div>` : '') +
     (d.summary ? `<div class="sum">${SPARK}<span>${esc(d.summary)}</span></div>` : '') +
+    compareBox(d) +
     (d.pending ? `<div class="hint-line pending">${L('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.', 'Still searching other stores; more offers will appear here by themselves.')}</div>` : '') +
     (errs.length ? `<div class="err">${L('صفحات مقدرناش نفتحها: ', 'Pages we couldn’t open: ')}${errs.map(k => esc(k) + ' (' + esc(d.store_errors[k]).slice(0, 60) + ')').join('، ')}</div>` : '') +
     (alt && d.pending ? `<div class="hint-line">${L('لسه بندوّر على المطلوب بالظبط. دي أقرب بدائل لقيناها لحد دلوقتي، متعلم على كل واحدة إنها بديل:', 'Still looking for the exact match. These are the closest alternatives so far, each marked as one:')}</div>` : '') +
@@ -1030,7 +1047,8 @@ function said(d) {  // what the assistant "said", so the next message is underst
   if (d.action === 'answer') return d.answer + (d.table ? ' ' + d.table.rows.map(r => r.join(': ')).join('; ') : '');
   if (d.action === 'recommend') return d.answer + ' Suggested: ' + (d.recommendations || []).map(r => r.name).join('; ');
   const top = d.results.slice(0, 5).map((p, i) => `${i + 1}) ${p.title} - ${p.price} ${d.market || 'EGP'} (${p.store})`).join('; ');
-  return [d.understood, d.summary, top && 'Shown: ' + top, d.ask_after].filter(Boolean).join(' ');
+  const cmp = compareCols(d).length > 1 ? 'Compared: ' + d.compare.rows.map(r => r.join(' / ')).join('; ') + ' ' + (d.compare.pick || '') : '';
+  return [d.understood, d.summary, top && 'Shown: ' + top, cmp, d.ask_after].filter(Boolean).join(' ');
 }
 function add(cls, html, scroll = true) {
   const el = document.createElement('div'); el.className = cls; el.innerHTML = html; chat.appendChild(el);
