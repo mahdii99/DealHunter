@@ -199,3 +199,98 @@ def test_the_top_of_our_price_pages_always_joins():
         ("Xiaomi Poco X8 Pro", "Xiaomi 17T", "Honor 600", "Samsung Galaxy A57", "Tecno Camon 40 Pro"))]
     assert [p.price for p in agent._more_models(picks, shelf, {})] == [39000, 38999, 38997]
     assert devicespecs.read("Back Camera: Dual rear camera 200+12 MP Front Camera: 50 MP")["camera"] == 200
+
+
+def test_other_products_only_by_their_own_code():
+    same = [("HP 15-fd0231ne Laptop Intel Core i5 8GB 512GB", "HP 15-fd0231ne i5 13th 8GB RAM 512GB SSD Silver"),
+            ("Toshiba GR-RT624WE-PMN fridge 463L", "ثلاجة توشيبا GR-RT624WE-PMN نوفروست"),
+            ("Samsung 55 inch UA55DU7000UXEG TV", "Samsung UA55DU7000UXEG 55 Inch 4K")]
+    for a, b in same:
+        assert agent._same_product(a, b, devices=False), (a, b)
+    other = [("Lenovo IdeaPad Slim 3 Core i5 16GB 512GB", "Lenovo IdeaPad Slim 3 Core i3 8GB 256GB"),
+             ("RENEWED HP 15-fd0231ne i5", "HP 15-fd0231ne i5"),
+             ("HP 15-fd0231ne i5 8GB 512GB", "HP 15-fd0231ne i5 16GB 512GB")]
+    for a, b in other:
+        assert not agent._same_product(a, b, devices=False) and not agent._same_product(a, b), (a, b)
+    assert agent._is_device_request({"product": {"kind": "smartphone"}}, "موبايل")
+    assert not agent._is_device_request({"product": {"kind": "phone case"}}, "جراب موبايل")
+
+
+def test_conditions_the_shopper_named_keep_the_same_memory():
+    picks = [P(15000, "Samsung Galaxy A26 5G 256GB 8GB")]
+    twins = [P(12000, "Samsung Galaxy A26 5G 128GB 6GB", "Raya"), P(14000, "Samsung Galaxy A26 5G 8GB 256GB", "Kimo")]
+    assert [p.price for p in agent._cheaper_twins(picks, twins, 10000)] == [12000, 14000]
+    assert [p.price for p in agent._cheaper_twins(picks, twins, 10000, strict=True)] == [14000]
+
+
+def test_a_phones_dear_tail_waits_and_comes_back_when_needed():
+    picks = [P(26000 + i, f"Samsung Galaxy A56 256GB 5G color {i}") for i in range(6)] + [P(30000, "Honor X9d 256GB 5G")]
+    check, spare = agent._spares([], picks)
+    assert [p.price for p in check] == [26000, 26001, 26002, 30000] and [p.price for p in spare] == [26003, 26004, 26005]
+    assert agent._spares_needed(spare, [picks[-1]] * 9) == spare  # no A56 confirmed: its others are checked
+    assert agent._spares_needed(spare, [picks[0]] + [picks[-1]] * 9) == []
+    assert agent._spares_needed(spare, [picks[0]]) == spare  # a short answer: every offer counts
+
+
+def test_a_plain_budget_search_opens_the_cheaper_offer_with_the_results(monkeypatch):
+    """mahdy 2026-12-23: "موبايل في حدود 15 ألف" too shows each phone at its lowest price; one round of page checks."""
+    from app import llm, websearch
+    a26, a17 = P(15000, "Samsung Galaxy A26 5G 256GB 8GB"), P(12500, "Samsung Galaxy A17 5G 256GB 8GB", "Btech")
+    c85 = P(13000, "Realme C85 256GB 8GB", "Kimo")
+    rows = [row(13900, "Samsung Galaxy A26 Dual SIM 5G 8GB 256GB", "Raya"), row(11000, "Samsung Galaxy A17 5G 256GB", "Odd")]
+    rounds = []
+
+    async def checked(offers, options="", *a, **kw):
+        rounds.append(sorted(int(p.price) for p in offers))
+        for p in offers:
+            p.verified = p.store != "Odd"
+        return [p for p in offers if p.verified], [{"store": p.store, "title": p.title, "url": p.url} for p in offers
+                                                   if not p.verified], 0
+
+    async def found(queries, seed=None, famous=None, want="", named=None):
+        return [a26, a17, c85], {}
+
+    async def nothing(*a, **kw):
+        return [], {}
+
+    async def judge(products, plan, raw, *a, **kw):
+        for i, p in enumerate((a26, a17, c85)):
+            p.fit_rank = i
+        return products, [a26, a17, c85], "", None, []
+
+    async def busy(prompt, **kw):
+        raise llm.LLMError(details="busy")
+    monkeypatch.setattr(websearch, "available", lambda: True)
+    monkeypatch.setattr(agent.db, "catalog_like", lambda words, *a, **kw: [
+        r for r in rows if "a26" in words and any(w in r["title"].lower() for w in words)])
+    monkeypatch.setattr(agent, "_index_offers", lambda *a: [])
+    monkeypatch.setattr(agent, "_catalog_offers", lambda *a: [])
+    monkeypatch.setattr(agent, "budget_shelf", lambda *a: [])
+    monkeypatch.setattr(agent, "_web_find", found)
+    monkeypatch.setattr(agent, "_store_search", nothing)
+    monkeypatch.setattr(agent, "_judge", judge)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "VERIFY_PICKS", True)
+    monkeypatch.setattr(agent, "MIN_RESULTS", 2)
+    monkeypatch.setattr(llm, "available", lambda: True)
+    monkeypatch.setattr(llm, "ask_json", busy)
+    plan = {"action": "search", "request": "موبايل في حدود 15 الف", "simple": True, "need_based": True,
+            "product": {"kind": "smartphone"}, "min_price": 10500, "max_price": 15750, "budget_ok": True,
+            "web_queries": ["موبايل 15 الف"]}
+    out = asyncio.run(agent.run("موبايل في حدود 15 الف", plan=plan))
+    assert rounds == [[11000, 12500, 13000, 13900, 15000]]  # one round; the unconfirmed one isn't asked twice
+    assert [(r["price"], r["store"]) for r in out["results"]] == [
+        (13900, "Raya"), (12500, "Btech"), (13000, "Kimo"), (15000, "Jumia")]
+    assert not any(u["store"] == "Odd" for u in out["unchecked"])
+
+
+def test_searches_read_a_stores_page_for_codes_once_in_a_while(monkeypatch):
+    from app import coupons
+    read = []
+    monkeypatch.setattr(coupons, "_NOTED_AT", {})
+    monkeypatch.setattr(coupons, "codes_on_page", lambda page, url: read.append(url) or [])
+    for i in range(3):
+        coupons.note_page("use code: ABC10", f"https://btech.com/{i}", often=False)
+    assert len(read) == 1
+    coupons.note_page("use code: ABC10", "https://btech.com/9")  # (a background check reads every page)
+    assert len(read) == 2
