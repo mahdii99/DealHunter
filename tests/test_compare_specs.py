@@ -61,7 +61,7 @@ def compare(monkeypatch, picks, specs, answer):
     monkeypatch.setattr(agent.llm, "available", lambda: True)
 
     async def go():
-        agent.PAGE_SPECS.set(specs)
+        monkeypatch.setattr(agent, "_SPECS_KEPT", agent.OrderedDict(specs))
         return await agent.best_compare(picks, {"request": "أحسن موبايل"})
     return asyncio.run(go()), asked[0]
 
@@ -69,7 +69,7 @@ def compare(monkeypatch, picks, specs, answer):
 def test_table_and_order_use_the_pages_specs(monkeypatch):
     picks = [P(24769, "Xiaomi Redmi Note 15 Pro , 256 GB , 12 GB", 0), P(38800, "Xiaomi 17T 5G 12GB / 256GB", 1)]
     got, prompt = compare(monkeypatch, picks, {picks[0].url: devicespecs.read(BTECH), picks[1].url: devicespecs.read(DREAM_AR)},
-                          {"order": [2, 1], "rows": [["المعالج", "صاروخ", "كويس"], ["مناسب لـ", "الألعاب", "التصوير"]],
+                          {"order": [1, 2], "rows": [["المعالج", "صاروخ", "كويس"], ["مناسب لـ", "الألعاب", "التصوير"]],
                            "pick": "خد 17T لو بتلعب كتير"})
     assert "Dimensity 8500 Ultra" in prompt and "6580 mAh" in prompt
     rows = {r[0]: r[1:] for r in got["rows"]}
@@ -94,18 +94,37 @@ def test_a_model_no_page_was_opened_for_gets_one(monkeypatch):
         opened.append(url)
         return [], '<script type="application/ld+json">' + json.dumps({"description": KIMO}) + "</script>"
     monkeypatch.setattr(agent, "_fetch_page", page)
-    got, _ = compare(monkeypatch, picks, {picks[0].url: devicespecs.read(BTECH)}, {"order": [1, 2], "rows": []})
+    got, _ = compare(monkeypatch, picks, {picks[0].url: devicespecs.read(BTECH)}, {"order": [2, 1], "rows": []})
     assert opened == [picks[1].url] and got["rows"][0] == ["المعالج", "Dimensity 7400 Ultra", "Kirin 8000"]
 
 
-def test_pages_are_read_only_for_a_comparison():
+def test_pages_specs_are_kept_for_devices_only(monkeypatch):
+    monkeypatch.setattr(agent, "_SPECS_KEPT", agent.OrderedDict())
+    monkeypatch.setattr(agent, "SPECS_KEPT_MAX", 2)
     html = '<script type="application/ld+json">' + json.dumps({"description": BTECH}) + "</script>"
-    agent._specs_on_page("https://x/1", html)  # (no comparison in this search: nothing kept, no error)
+    agent._specs_on_page("https://x/shoe", "Nike shoes 43", html)
+    assert not agent._SPECS_KEPT
+    agent._specs_on_page("https://x/1", "Redmi Note 15 Pro 256 GB", html)
+    agent._shop_specs("https://x/2", "Xiaomi 17T", json.dumps({"description": DREAM_AR + " رام 12 جيجا"}))
+    assert agent._SPECS_KEPT["https://x/1"]["battery"] == 6580
+    assert agent._SPECS_KEPT["https://x/2"]["chip"] == "Dimensity 8500 Ultra"
+    agent._specs_on_page("https://x/3", "Redmi 8GB", html)
+    assert list(agent._SPECS_KEPT) == ["https://x/2", "https://x/3"]  # the oldest goes
 
-    async def go():
-        agent.PAGE_SPECS.set(kept := {})
-        agent._specs_on_page("https://x/1", html)
-        agent._shop_specs("https://x/2", json.dumps({"description": DREAM_AR}))
-        return kept
-    kept = asyncio.run(go())
-    assert kept["https://x/1"]["battery"] == 6580 and kept["https://x/2"]["chip"] == "Dimensity 8500 Ultra"
+
+def test_models_busy_still_compares_with_one_card_each_first(monkeypatch):
+    """Live 2026-12-23: the judge and the comparison got no model: ten Galaxy A56 cards first, no table."""
+    picks = [P(26000, "Samsung Galaxy A56 8GB 256GB", 2), P(25500, "Samsung Galaxy A56 256GB 8GB", 3),
+             P(23999, "Infinix Note 60 Pro 256GB 12GB", None), P(38800, "Xiaomi 17T 5G 12GB / 256GB", None)]
+    picks[3].note = "كاميرا 64MP وشحن سريع"
+
+    async def busy(prompt, **kw):
+        raise TimeoutError
+    monkeypatch.setattr(agent.llm, "ask_json", busy)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    monkeypatch.setattr(agent, "_SPECS_KEPT", agent.OrderedDict(
+        {picks[0].url: {"chip": "Exynos 1580", "battery": 5000}, picks[2].url: {}, picks[3].url: devicespecs.read(DREAM_AR)}))
+    got = asyncio.run(agent.best_compare(picks, {}))
+    assert [p.price for p in agent._show_order(picks)] == [38800, 25500, 23999, 26000]
+    assert got["rows"][0] == ["المعالج", "Dimensity 8500 Ultra", "Exynos 1580", "مش مكتوب"] and got["from_pages"]
+    assert picks[3].note is None  # (its page says 50 MP)
