@@ -97,3 +97,21 @@ def test_compare_from_the_cards_when_no_model_answers(monkeypatch):
         return {"table": {"rows": [{"name": "المعالج", "cells": ["Snapdragon 7s Gen 4", "Exynos 1580"]}]}}
     monkeypatch.setattr(agent.llm, "ask_json", other_shape)
     assert asyncio.run(agent.best_compare(picks, {}))["rows"] == [["المعالج", "Snapdragon 7s Gen 4", "Exynos 1580"]]
+
+
+def test_one_column_per_model_and_each_named_model_searched(monkeypatch):
+    picks = [P(25999, "Samsung جالاكسي A56 – 8 جيجابايت رام – 256 جيجابايت", rank=0),
+             P(32223, "سامسونج جالكسي A56 ، سعة 256 جيجا بايت ، رام 12", rank=1),
+             P(24769, "Xiaomi Redmi Note 15 Pro , 256 GB , 12 GB , 5G", rank=2)]
+
+    async def fake_ask(prompt, **kw):
+        return {"rows": [["المعالج", "Exynos 1580", "Dimensity 7400"]]}
+    monkeypatch.setattr(agent.llm, "ask_json", fake_ask)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    got = asyncio.run(agent.best_compare(picks, {}))
+    assert got["urls"] == [picks[0].url, picks[2].url]
+    plan = {"action": "search", "request": "موبايل", "product": {"kind": "smartphone"},
+            "web_queries": ["سعر سامسونج A56 في مصر"],
+            "suggested_products": ["Samsung Galaxy A56 5G", "Xiaomi Poco X7 Pro", "Honor 200"]}
+    agent._best_request(plan, "رشحلي احسن موبايل من 20 الف لحد 40 الف")
+    assert "Xiaomi Poco X7 Pro" in plan["web_queries"]  # (up to MAX_WEB_QUERIES)

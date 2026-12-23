@@ -5395,9 +5395,13 @@ async def best_compare(picks: list[Product], plan: dict) -> dict | None:
     for p in picks:
         if p.alternative or _doubtful(p) or p.fit_rank is None:
             continue
-        k = _model_key(p.title, plan)
-        if k not in keys:
-            keys.add(k)
+        # one column per model, whatever language its title is in ("Samsung Galaxy A56" / "سامسونج جالكسي A56")
+        code = next((w for w in re.findall(r"[a-z0-9]+", english_words(p.title).lower())
+                     if re.search(r"[a-z]", w) and re.search(r"\d", w) and not re.fullmatch(r"\d+(?:gb|tb|g|mah|w|hz)", w)),
+                    "")
+        k = {_model_key(p.title, plan)} | ({_brand(p.title) + code} if code else set())
+        if not k & keys:
+            keys |= k
             cols.append(p)
         if len(cols) >= COMPARE_MAX:
             break
@@ -5579,6 +5583,9 @@ def budget_shelf(plan: dict, raw: str, minp, maxp) -> list[Product]:
     if minp is None and maxp:  # "تحت 15 ألف": things worth the money first, not the cheapest of the kind
         top = [p for p in out if _paid(p) >= WORTH_SHARE * maxp]
         out = top + [p for p in out if p not in top] if len(top) >= 3 else out
+    if plan.get("wants_best"):  # "أحسن موبايل من 20 لـ 40": the top of the range is the class they want (the judge
+        # still ranks them by what they give)
+        out.sort(key=_paid, reverse=True)
     if plan.get("suggested_products"):  # the models the planner picked for this need first
         out = [p for p in out if _suggested(p.title, plan)] + [p for p in out if not _suggested(p.title, plan)]
     return _varied(out, plan or {"need_based": True}, 1)[:SHELF_POOL]
@@ -7825,6 +7832,8 @@ def _best_request(plan: dict, last: str) -> None:
     request = str(plan.get("request") or "").strip()
     if request and not wants_best(request):
         plan["request"] = f"أحسن {request}"
+    need_queries(plan)  # each model the planner named is searched too (live 2026-12-23: only "سعر سامسونج A56" was,
+    # and the answer was five A56 offers)
 
 
 # the shopper asks for advice on what to get rather than naming it: "مش عارف اجيب ايه", "رشحلي", "هدية"...
