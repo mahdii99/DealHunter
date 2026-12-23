@@ -43,7 +43,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -4871,7 +4871,7 @@ async def product_api(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9
         points = (hist or {}).get(o["url"]) or []
         out.append({"title": o["title"], "store": o["store"], "store_name": _store_name(o), "url": o["url"],
                     "price": o["price"], "old_price": o.get("old_price"), "image": o.get("image") or "",
-                    "checked_at": o.get("checked_at"),
+                    "checked_at": o.get("checked_at"), "delivery": delivery.text(o.get("delivery")),
                     "verdict": pricechart.verdict(points, o["price"], o.get("old_price")),
                     "history": [{"price": p["price"], "seen_at": p["seen_at"]} for p in points]})
     return {"slug": page["slug"], "name": page["name"], "brand": page.get("brand") or "",
@@ -5169,6 +5169,7 @@ MARKET_STYLE = """<style>
 .vzs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.vz{display:grid;gap:1px;padding:7px 14px;border:1px solid var(--border);border-radius:12px;background:var(--card);color:inherit;text-decoration:none;font-size:13px}
 .vz span{color:var(--muted)}a.vz:hover{border-color:var(--accent)}.vz.on{border-color:var(--accent);background:var(--soft)}
 .plist li small{display:block}.plist .cmpl{display:inline-block;margin-top:4px;font-size:12.5px;padding:2px 12px 8px;color:var(--accent)}
+.dlv{display:block;font-size:12.5px;line-height:1.5;color:var(--muted);margin-top:2px}
 .spt{width:100%;padding:0;border-collapse:collapse;font-size:14.5px;background:var(--card);border:1px solid var(--border);border-radius:14px;overflow:hidden}
 .spt th,.spt td{padding:9px 12px;text-align:start;border-bottom:1px solid var(--border)}.spt tr:last-child>*{border-bottom:0}.spt th{width:38%;color:var(--muted);font-weight:500}
 .mkt.lowest,.mkt.low{border-color:var(--ok,#16a34a)}.mkt.high{border-color:#f59e0b}
@@ -5268,7 +5269,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
             f'<li class="offer{" best" if i == 0 else ""}"><span class="pic">{img}</span><div class="od">'
             f'<span class="st">{e(sname)}{" · أرخص سعر" if i == 0 and len(offers) > 1 else ""}</span>'
             f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money(o["price"])} {was}</span>{label}'
-            f'<span class="ok2">✓ السعر ده ظهر في صفحة المتجر <span data-ts="{o["checked_at"]:.0f}"></span></span></div>'
+            f'<span class="ok2">✓ السعر ده ظهر في صفحة المتجر <span data-ts="{o["checked_at"]:.0f}"></span></span>{_delivery_html(o)}</div>'
             f'<div class="oa"><a class="go" {_store_href(o["url"], "p")} target="_blank" '
             f'rel="noopener nofollow sponsored">افتح في {e(sname)}</a>'
             f'<button type="button" class="follow" data-url="{e(o["url"])}" data-title="{e(o["title"])}" '
@@ -5419,6 +5420,12 @@ def _spec_filters(sheets: dict[str, list[dict]], cats: list[str], en: bool = Fal
                     else "الفلتر بيسيب المنتجات اللي المتجر كاتب مواصفتها بس.")
             out.append(f'<div class="more pspec" data-cat="{e(c)}"{" hidden" if len(cats) > 1 else ""}>{boxes}<small>{note}</small></div>')
     return "".join(out)
+
+
+def _delivery_html(offer: dict, en: bool = False) -> str:
+    from html import escape as e
+    said = delivery.text(offer.get("delivery"), en)
+    return f'<span class="dlv">🚚 {e(said)}</span>' if said else ""
 
 
 def _specs_ld(page: dict, offers: list[dict], en: bool = False) -> dict:
@@ -6286,7 +6293,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
             f'<li class="offer{" best" if i == 0 else ""}"><span class="pic">{img}</span><div class="od">'
             f'<span class="st">{e(sname)}{" · cheapest" if i == 0 and len(offers) > 1 else ""}</span>'
             f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money_en(o["price"])} {was}</span>{label}'
-            f'<span class="ok2">✓ This price was on the store\'s page <span data-ts="{o["checked_at"]:.0f}"></span></span></div>'
+            f'<span class="ok2">✓ This price was on the store\'s page <span data-ts="{o["checked_at"]:.0f}"></span></span>{_delivery_html(o, en=True)}</div>'
             f'<div class="oa"><a class="go" {_store_href(o["url"], "p")} target="_blank" rel="noopener nofollow sponsored">'
             f'Open at {e(sname)}</a><button type="button" class="follow" data-url="{e(o["url"])}" data-title="{e(o["title"])}" '
             f'data-store="{e(o["store"])}" data-image="{e(o.get("image") or "")}" data-price="{o["price"]}">'
