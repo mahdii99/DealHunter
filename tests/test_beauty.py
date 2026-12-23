@@ -336,3 +336,10 @@ def test_pinkngreens_is_read_and_searched():
     assert any("pinkngreens.com/search/suggest.json" in u for u in agent.BEAUTY_SEARCHES["EG"])
     assert trust.store_name("https://www.pinkngreens.com/products/x") == "Pinkngreens"
     assert "pinkngreens.com" not in trust.FAMOUS_SITES
+
+
+def test_kaza_is_read_lightly():
+    """2026-12-23: KAZA (cheapest Galaxy A16 on Google Shopping Egypt) in the price list, a few pages read once each."""
+    phones = catalog.CATEGORIES["phones"]["stores"]["kaza.com.eg"]
+    assert isinstance(phones, list) and len(phones) <= 3 and not any("{n}" in u for u in phones)
+    assert trust.store_name("https://kaza.com.eg/en/x.html") == "KAZA"

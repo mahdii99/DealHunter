@@ -63,6 +63,10 @@ CATEGORIES: dict[str, dict] = {
             "btech.com": ["https://btech.com/en/c/mobiles-tablets", "https://btech.com/en/c/smartphones", "https://btech.com/en/c/mobile-phones"],
             "kimostore.net": "https://kimostore.net/collections/mobile-phone/products.json?limit=50&page={n}",
             "dream2000.com": "https://dream2000.com/en/collections/mobiles/products.json?limit=50&page={n}",
+            # KAZA (Magento, ~20-40 phones a page, 400-550 KB): a few pages read once each, to keep the free server's
+            # memory low (its "before" prices run ~40% over: only the deals our own history backs reach /deals)
+            "kaza.com.eg": ["https://kaza.com.eg/en/mobile-tablet/mobile-phones.html", "https://kaza.com.eg/en/mobile-tablet/mobile-phones.html?p=2",
+                            "https://kaza.com.eg/en/mobile-tablet/mobile-phones.html?p=3"],
             "jumia.com.eg": "https://www.jumia.com.eg/mobile-phones/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=smartphone&i=electronics&language=en_AE&page={n}",
         },
@@ -112,6 +116,7 @@ CATEGORIES: dict[str, dict] = {
         "ar": "لابتوبات", "pages": 6,
         "stores": {
             "dream2000.com": "https://dream2000.com/en/collections/laptop/products.json?limit=50&page={n}",
+            "kaza.com.eg": ["https://kaza.com.eg/en/computers/laptops.html", "https://kaza.com.eg/en/computers/laptops.html?p=2"],
             "rayashop.com": ["https://www.rayashop.com/en/laptops", "https://www.rayashop.com/en/laptops-hp", "https://www.rayashop.com/en/laptops-lenovo"],
             # B.TECH lists 588 laptops, best sellers first: its cheapest-first pages are read too (sort=price_asc, the
             # one sort value its site takes: live 2026-12-11), so a student's budget finds its new Celeron laptops
@@ -302,6 +307,7 @@ CATEGORIES: dict[str, dict] = {
     "appliances": {
         "ar": "أجهزة منزلية كبيرة", "pages": 1, "broad": True,
         "stores": {
+            "kaza.com.eg": "https://kaza.com.eg/en/home-appliances/large-home-appliances.html",
             "btech.com": ["https://btech.com/en/c/large-home-appliances", "https://btech.com/en/c/air-conditioners", "https://btech.com/en/c/washing-machines-dryers", "https://btech.com/en/c/water-coolers-and-filters"],
         },
     },
