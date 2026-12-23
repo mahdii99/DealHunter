@@ -1,0 +1,80 @@
+"""mahdy 2026-12-23 ("أحسن موبايل من 20 لـ 40 ألف"): the answer led with "cheapest 17,777" (under the floor the
+shopper wrote), a Galaxy A17 came first, "أحسن" was gone from the request, and nothing compared the good phones."""
+import asyncio
+
+from app import agent
+from app.models import Product
+
+
+def P(price, title, rank=None, store="B.TECH"):
+    p = Product(store, title, price, f"https://btech.com/p/{abs(hash(title)) % 10**8}-{int(price)}")
+    p.fit_rank = rank
+    return p
+
+
+def test_best_of_a_kind_is_read():
+    for text in ("أحسن موبايل من 20 ل 40", "عايز افضل لابتوب للجرافيك", "ايه اقوى موبايل تحت 15 الف",
+                 "best earbuds under 3000", "واحسن تلاجة"):
+        assert agent.wants_best(text), text
+    for text in ("أحسن سعر لايفون 15", "عايز افضل عرض على سامسونج A56", "best price iphone 15", "موبايل من 20 ل 40",
+                 "ايفون 15 احسنلي"):
+        assert not agent.wants_best(text), text
+
+
+def test_best_request_ranks_the_strongest_first():
+    plan = {"action": "search", "request": "موبايل في مصر", "product": {"kind": "smartphone"}, "preferences": []}
+    agent._best_request(plan, "أحسن موبايل من 20 ل 40 الف")
+    assert plan["need_based"] and plan["wants_best"]
+    assert plan["preferences"][0] == agent.BEST_PREF
+    assert plan["request"].startswith("أحسن")
+    named = {"action": "search", "request": "ايفون 15", "product": {"kind": "smartphone", "model": "iPhone 15"}}
+    agent._best_request(named, "أحسن ايفون 15")
+    assert not named.get("wants_best")
+    asked = {"action": "answer", "request": "x"}
+    agent._best_request(asked, "أنهي أحسن؟")
+    assert not asked.get("wants_best")
+
+
+def test_stated_floor_is_kept():
+    kept, _ = agent._keep_budget([P(17777, "Samsung A17"), P(19500, "Redmi Note 14"), P(25000, "Galaxy A56")],
+                                 20000, 40000)
+    assert [p.price for p in kept] == [19500, 25000]  # a little under stays, 11% under goes
+    # a band we made round "في حدود X" keeps its wider slack
+    kept, _ = agent._keep_budget([P(19999, "x"), P(29000, "y")], 21000, 31500)
+    assert [p.price for p in kept] == [19999, 29000]
+
+
+def test_ranked_list_leads_with_the_first_card():
+    picks = [P(20125, "Samsung Galaxy A17 5G 8GB - 256GB - Black", rank=3),
+             P(29999, "Samsung Galaxy A56 5G 8GB 256GB", rank=0),
+             P(26500, "Xiaomi Poco X7 Pro 12GB 512GB", rank=1, store="Amazon")]
+    lead = agent._honest_summary("", picks)
+    assert lead.startswith(agent.RANKED_LEAD) and "Samsung Galaxy A56 5G 8GB 256GB" in lead and "29,999" in lead
+    assert "أرخص سعر" not in lead
+    # match_cards rebuilds it from the cards actually sent
+    d = {"summary": lead + " كلام تاني.", "results": [p.to_dict() for p in picks[2:]]}
+    out = agent.match_cards(d)["summary"]
+    assert "Poco X7 Pro" in out and "Galaxy A56" not in out and out.endswith("كلام تاني.")
+    # an unranked list keeps the cheapest line
+    assert agent._honest_summary("", [P(100, "a"), P(90, "b")]).startswith("أرخص سعر")
+
+
+def test_best_compare(monkeypatch):
+    picks = [P(29999, "Samsung Galaxy A56 5G 8GB 256GB", rank=0),
+             P(28999, "Samsung Galaxy A56 5G 8GB 256GB Grey", rank=1, store="Amazon"),
+             P(26500, "Xiaomi Poco X7 Pro 12GB 512GB", rank=2),
+             P(17000, "Copy phone", rank=3)]
+    picks[3].suspect = True
+    asked = []
+
+    async def fake_ask(prompt, **kw):
+        asked.append(prompt)
+        return {"rows": [["المعالج", "Exynos 1580", "Dimensity 8400"], ["السعر", "29999 جنيه", "26500 جنيه"],
+                         ["الكاميرا", "50MP OIS"]], "pick": "لو بتلعب خد Poco X7 Pro"}
+    monkeypatch.setattr(agent.llm, "ask_json", fake_ask)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    got = asyncio.run(agent.best_compare(picks, {"request": "أحسن موبايل"}))
+    assert got["urls"] == [picks[0].url, picks[2].url]  # one column per model, no doubtful offer
+    assert got["rows"] == [["المعالج", "Exynos 1580", "Dimensity 8400"], ["الكاميرا", "50MP OIS", "؟"]]  # no prices
+    assert "Poco" in got["pick"] and "Copy" not in asked[0]
+    assert asyncio.run(agent.best_compare(picks[:2], {})) is None  # one model: nothing to compare

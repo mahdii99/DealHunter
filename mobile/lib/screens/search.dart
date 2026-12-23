@@ -123,6 +123,30 @@ class ChatController extends ChangeNotifier {
     return {};
   }
 
+  /// "أحسن موبايل": the top models side by side, as the site shows it: each column's price and store from its card
+  /// (checked now), the rows from the answer's comparison; null with fewer than 2 of its models still listed.
+  static Map? compareTable(Map d) {
+    final c = d['compare'];
+    if (c is! Map || c['urls'] is! List || c['rows'] is! List) return null;
+    final res = (d['results'] as List? ?? []).whereType<Map>().toList();
+    final names = (c['names'] as List? ?? []);
+    final cols = <(int, Map)>[];
+    final urls = c['urls'] as List;
+    for (var i = 0; i < urls.length; i++) {
+      final p = res.where((r) => r['url'] == urls[i]).firstOrNull;
+      if (p != null) cols.add((i, p));
+    }
+    if (cols.length < 2) return null;
+    return {
+      'columns': ['', for (final x in cols) (x.$1 < names.length ? names[x.$1] : x.$2['title']).toString()],
+      'rows': [
+        ['السعر', for (final x in cols) '${money(x.$2['coupon_price'] ?? x.$2['price'])} (${x.$2['store']})'],
+        for (final r in (c['rows'] as List).whereType<List>())
+          [r.isEmpty ? '' : r[0].toString(), for (final x in cols) x.$1 + 1 < r.length ? r[x.$1 + 1].toString() : '؟'],
+      ],
+    };
+  }
+
   static String said(Map<String, dynamic> d) {
     final action = d['action'] ?? 'search';
     if (action == 'ask') return d['question']?.toString() ?? '';
@@ -140,7 +164,11 @@ class ChatController extends ChangeNotifier {
     final top = [
       for (var i = 0; i < res.length; i++) '${i + 1}) ${res[i]['title']} - ${res[i]['price']} EGP (${res[i]['store']})'
     ].join('; ');
-    return [d['understood'], d['summary'], if (top.isNotEmpty) 'Shown: $top', d['ask_after']]
+    final cmp = compareTable(d);
+    final compared = cmp == null
+        ? ''
+        : 'Compared: ${(cmp['rows'] as List).map((r) => (r as List).join(' / ')).join('; ')} ${d['compare']['pick'] ?? ''}';
+    return [d['understood'], d['summary'], if (top.isNotEmpty) 'Shown: $top', if (compared.isNotEmpty) compared, d['ask_after']]
         .where((x) => x != null && x.toString().isNotEmpty)
         .join(' ');
   }
@@ -965,6 +993,11 @@ class _SearchScreenState extends State<SearchScreen> {
       for (var r = 0; r < ordered.length; r++)
         OfferCard(offer: ordered[r].$2, index: ordered[r].$1, rank: r, query: q),
       if ((d['summary'] ?? '').toString().isNotEmpty) _sum(d['summary'].toString()),
+      if (!pending && ChatController.compareTable(d) != null) ...[
+        _hint('مقارنة بين أحسن ${(ChatController.compareTable(d)!['columns'] as List).length - 1}'),
+        _table(ChatController.compareTable(d)!),
+        if ((d['compare']['pick'] ?? '').toString().isNotEmpty) _hint(d['compare']['pick'].toString()),
+      ],
       if (pending) ...[
         _hint('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.'),
         if (t.running) _live(t),

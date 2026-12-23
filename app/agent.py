@@ -112,6 +112,9 @@ Choose ONE action for the newest message:
   with a short "tier" label and one line on what it gives THIS shopper and what it lacks, from your own knowledge
   and without writing prices. We then find all of them in the stores right away with today's checked prices, so
   ALSO fill the search fields: need_based true, suggested_products = those products, and web_queries that find them.
+  "The best X" in a budget ("أحسن موبايل من 20 لـ 40 ألف", "أقوى لابتوب تحت 30 ألف") means the STRONGEST models that
+  money buys, to compare: suggest models whose usual price sits in the upper part of the range (the class the budget
+  reaches), never the cheapest ones that merely fit it, and keep "أحسن" in "request" (not just "موبايل").
 - "answer": a QUESTION about results already shown or buying advice ("أول نتيجة دي أصلية؟", "الفرق بين الاتنين إيه؟",
   "أنهي أحسن؟", "عليها ضمان؟", "السعر ده كويس؟", "مقارنة تفصيلية", "قارنلي بينهم") that doesn't ask for different products: reply from the shown results
   (their stores, prices, discounts, trust, price history) and your knowledge, without a new search, and give your
@@ -715,6 +718,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["pick_options"] = [o for o in _strs(plan.get("pick_options"), 4, 60) if shopper_named(o, said)]
     plan["said"] = said[-600:]  # (the plan check may rewrite the requirements: softened again after it)
     _soften_guesses(plan, said)
+    _best_request(plan, last)
     if plan["action"] == "search" and not plan["understood"]:  # (live 2026-12-10: a follow-up planned with no line)
         plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", shown)
     if live and plan["action"] in ("search", "recommend") and (line := plan.get("understood") or reply):
@@ -5296,6 +5300,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         summary = _without_card_lines(summary)
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
+    # "أحسن موبايل": the top models side by side, not only a list (asked while noon's links are looked up)
+    compare_task = asyncio.create_task(best_compare(picks, plan)) if plan.get("wants_best") and picks else None
     _drop(fast)  # the index's preview: the full answer replaces it now
     if noon_for == (json.dumps(plan.get("product"), sort_keys=True, default=str), tuple(codes),
                     plan.get("request") or raw):
@@ -5304,10 +5310,12 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
         _drop(noon_task)
         noon = await asyncio.to_thread(_db_safe, noon_index.links, plan.get("product"), codes, None,
                                        plan.get("request") or raw) or []
+    compare = await compare_task if compare_task else None
     used = llm.usage()
     _funnel("shown", [p.url for p in picks])
     return {
         "mode": "llm", "source": source, "timings": dict(TIMES),
+        "compare": compare,
         "store_funnel": store_funnel(),
         "judged_out": judged_out,  # offers the judge left out (the live check prints them; not sent to the page)
         "noon": noon,
@@ -5346,6 +5354,60 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
 VARIETY_ADD = 4  # other brands' offers from our price pages added to an answer of one or two brands
 SHELF_MAX = 8  # offers of our checked product pages added to an answer with a budget
 SHELF_POOL = 20  # ... chosen from this many of them (by the asked feature, when a model can)
+
+COMPARE_MAX = 4  # models side by side in a "best of a kind" answer's comparison
+COMPARE_PROMPT = """A shopper in Egypt asked: {request}
+We found these products in the stores (prices already checked, shown to the shopper by us):
+{items}
+Compare them for THIS shopper from your knowledge of these exact models. Choose 3-5 rows that matter most for this kind
+of product and this request (for a phone e.g. المعالج / الكاميرا / البطارية والشحن / الشاشة / مناسب لـ), each cell
+very short Egyptian Arabic (a few words: a spec and what it means, e.g. "Snapdragon 7s Gen 3، سريع في الألعاب").
+NEVER write a price, a price range, a discount or a store: we add the checked prices ourselves. If you don't know a
+model's spec, write "؟". Reply JSON: {{"rows": [["row name", "cell for product 1", "cell for product 2", ...]],
+"pick": "one short Egyptian Arabic sentence: which one to get for what use, by name, no prices"}}"""
+
+
+async def best_compare(picks: list[Product], plan: dict) -> dict | None:
+    """For "أحسن موبايل من 20 لـ 40 ألف": the top few models of the list side by side (mahdy, 2026-12-23: "يدور على
+    الموبايلات الكويسة في الفئة دي ويعملي مقارنة بينهم"). One model per column, in the list's order; the rows are a
+    model's knowledge of the models (never a price: the page adds each column's checked price and store from its card,
+    so a saved answer checked again shows today's price). None with fewer than 2 models or no model to ask."""
+    cols: list[Product] = []
+    keys: set[str] = set()
+    for p in picks:
+        if p.alternative or _doubtful(p) or p.fit_rank is None:
+            continue
+        k = _model_key(p.title, plan)
+        if k not in keys:
+            keys.add(k)
+            cols.append(p)
+        if len(cols) >= COMPARE_MAX:
+            break
+    if len(cols) < 2 or not llm.available():
+        return None
+    items = "\n".join(f"{i}. {p.title[:110]}" for i, p in enumerate(cols, 1))
+    try:
+        got = await llm.ask_json(COMPARE_PROMPT.format(request=plan.get("request") or "", items=items), timeout=10,
+                                 prefer="bulk", step="compare")
+    except Exception as e:  # (llm.LLMError, a time-out) the list and its lead stay; no table
+        log.info("agent: comparison failed: %s", e)
+        return None
+    rows = []
+    for r in got.get("rows") or []:
+        if not isinstance(r, list) or len(r) < 2:
+            continue
+        cells = [str(c).strip()[:90] for c in r[:len(cols) + 1]]
+        cells += ["؟"] * (len(cols) + 1 - len(cells))
+        if not cells[0] or any(_money_amounts(c) for c in cells):  # (a price nobody checked never shows)
+            continue
+        rows.append(cells)
+    if not rows:
+        return None
+    pick = str(got.get("pick") or "").strip()[:200]
+    pick = "" if _money_amounts(pick) else shopper_text(pick, [])
+    return {"urls": [p.url for p in cols], "names": [_short_name(p.title) for p in cols], "rows": rows[:5],
+            "pick": pick}
+
 
 SHELF_RANK_PROMPT = """A shopper in Egypt asked: {request}
 These products are in their budget and in stock, with prices checked today:
@@ -6502,6 +6564,15 @@ _NOTHING_FITS = re.compile(r"مفيش\s+(?:اي\s+|أي\s+)?(?:عروض|عرض|�
                            r"no\s+(?:matching\s+)?(?:offers?|results?|matches)|nothing\s+(?:fits|matches)", re.I)
 
 
+RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
+
+
+def _short_name(title: str) -> str:
+    """A card's name short enough for a sentence: up to its first separator, at most 8 words."""
+    name = re.split(r"\s+[-–|،,(]\s*|\s*[|(]", title or "")[0].strip()
+    return " ".join(name.split()[:8]) or (title or "")[:60]
+
+
 def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -> str:
     """The judge's summary names prices from before the page check; they may now be wrong or not shown at all.
     Keep only its sentences without numbers, and state the cheapest checked price ourselves. With no exact match
@@ -6543,9 +6614,16 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
                 f"أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
     sure = [p for p in exact if not _unsure(p)]
-    best = min(sure or [p for p in exact if not _doubtful(p)] or exact, key=_paid)
-    lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
-    if not sure:  # (the cheapest card itself says what's still to check: the line says it too)
+    ranked = [p for p in sure or exact if p.fit_rank is not None and not _doubtful(p)]
+    if ranked:  # the list is best fit first (a need, a gift, "أحسن موبايل"): the line names the first card, never the
+        # cheapest one further down (live 2026-12-23: "cheapest 17,777" over a Galaxy A17 first for the best phone)
+        best = min(ranked, key=lambda p: (_size_unsure(p), bool(p.unconfirmed), p.fit_rank, _paid(p)))
+        lead = (f"{RANKED_LEAD} {_short_name(best.title)} بـ {_paid(best):,.0f} في {best.store}، "
+                f"وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي.")
+    else:
+        best = min(sure or [p for p in exact if not _doubtful(p)] or exact, key=_paid)
+        lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
+    if not sure:  # (the first card itself says what's still to check: the line says it too)
         lead = lead[:-1] + f"، بس لسه اتأكد من {_unsure(best)} على صفحته."
     if len(exact) < len(picks):
         alts = [p for p in picks if p.alternative]
@@ -6557,7 +6635,9 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
 
 # the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
 _LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر|مالقيناش جديد بالشروط دي) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
-                   r"|أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?\.(?=\s|$)"
+                   r"|(?:أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?"
+                   r"|رتبتهم من الأنسب ليك للأقل، وأولهم .+? بـ [\d,]+ في .+?، وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي"
+                   r")(?:، بس لسه اتأكد من .+? على صفحته)?\.(?=\s|$)"
                    r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
 _FOUND_CLAIM = re.compile(r"(?<!ما)(?<!م)لقي(?:نا|ت|تلك|نالك|تهولك)(?!ش)|رشحت|اخترت|اخترنا|ترشيح|أحسن عرض|احسن عرض|"
@@ -7634,6 +7714,9 @@ def _purpose(w: str) -> bool:
 # a price that fell a little under the shopper's range since our list read it is kept (good news); one far under it
 # is another class of product, never what they asked for (live 2026-12-19: 100 EGP wired earphones for 1000-2000)
 UNDER_SLACK = 0.85
+# a floor the shopper stated ("من 20 لـ 40 ألف") is theirs, not a band we made round an amount: only a price that
+# moved a little since our list read it stays under it (live 2026-12-23: a 17,777 phone for "من 20 لـ 40 ألف")
+FLOOR_SLACK = 0.95
 
 
 def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]]:
@@ -7641,7 +7724,7 @@ def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]
     our list or the search and the check: live 2026-12-02, 1,499 became 1,545 and was shown for "تحت 1500"). Over the
     top of the range: left out, and named in the answer. In range but over the amount of "في حدود X": kept and marked
     "a bit over your budget". A little cheaper than the range after the check: kept (a price that fell is good news);
-    far under it (UNDER_SLACK): left out.
+    far under it (UNDER_SLACK of a band we made, FLOOR_SLACK of a floor the shopper stated): left out.
     Returns (kept, names of the ones left out)."""
     hi, lo = _amount(hi), _amount(lo)
     said = around_amount(lo, hi)
@@ -7650,7 +7733,7 @@ def _keep_budget(picks: list[Product], lo, hi) -> tuple[list[Product], list[str]
         if hi is not None and _paid(p) > hi:
             over.append(p.title[:60])
             continue
-        if lo is not None and _paid(p) < lo * UNDER_SLACK:
+        if lo is not None and _paid(p) < lo * (UNDER_SLACK if said else FLOOR_SLACK):
             continue  # far under the range: another class of product (100 EGP wired earphones for 1000-2000)
         p.above_budget = said if said and _paid(p) > said else None
         kept.append(p)
@@ -7674,6 +7757,40 @@ def _budget_text(lo: float | None, hi: float | None) -> str:
     if hi:
         return f"لحد {hi:,.0f} ج.م"
     return f"من {lo:,.0f} ج.م وطالع" if lo else ""
+
+
+# "أحسن موبايل من 20 لـ 40 ألف", "افضل لابتوب للجرافيك", "best earbuds under 3000": the best of a kind, not one model
+# named. Never "أحسن سعر"/"best price" (that IS the cheapest offer of what they named).
+_BEST = re.compile(r"(?:^|\s|[،,.؟?!])(?:ال|و)?(?:احسن|افضل|اقوي|اجمد|احلي)(?!\s+(?:سعر|اسعار|عرض|عروض|خصم|"
+                   r"تخفيض|مكان|متجر|موقع))(?=\s|$|[،,.؟?!])"
+                   r"|\b(?:best|top|strongest)\b(?!\s+(?:price|prices|deal|deals|offer|offers|store|shop)\b)", re.I)
+# the order a "best of a kind" request wants: what that money buys at its strongest, never the cheapest that fits
+BEST_PREF = ("the strongest, best-reviewed models this budget buys first (newer chip, better camera, screen, battery "
+             "and build for the money); entry-level models of a lower class than the budget last")
+
+
+def wants_best(text: str) -> bool:
+    """The shopper asks for the best of a kind ("أحسن موبايل في حدود 30 ألف"), not the best price of a product."""
+    return bool(_BEST.search(_fold(text or "")))
+
+
+def _best_request(plan: dict, last: str) -> None:
+    """"أحسن موبايل من 20 لـ 40 ألف" is a request for the strongest models that money buys, compared, never "the
+    cheapest phone between 20 and 40" (mahdy, 2026-12-23: the answer led with a 17,777 phone, a Galaxy A17 first and
+    "أحسن" gone from the request). The request keeps "أحسن" (the judge reads it), the judge ranks the strongest first
+    (a preference, so nothing is dropped for it), the list is the shopper's choice across models (need_based: best
+    fit first) and the answer adds a comparison of the top ones (best_compare). One model named: left as it is."""
+    if plan.get("action") not in ("search", "recommend") or not wants_best(last):
+        return
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    if str(want.get("model") or "").strip() or plan.get("model_codes") and not plan.get("need_based"):
+        return
+    plan["need_based"] = plan["wants_best"] = True
+    prefs = [x for x in plan.get("preferences") or [] if isinstance(x, str)]
+    plan["preferences"] = [BEST_PREF] + [x for x in prefs if x != BEST_PREF]
+    request = str(plan.get("request") or "").strip()
+    if request and not wants_best(request):
+        plan["request"] = f"أحسن {request}"
 
 
 # the shopper asks for advice on what to get rather than naming it: "مش عارف اجيب ايه", "رشحلي", "هدية"...
