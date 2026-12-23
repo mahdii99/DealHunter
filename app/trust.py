@@ -20,9 +20,10 @@ KNOWN_STORES = {
     "elboghdadystore.com": "El Boghdady", "kaza.com.eg": "KAZA",
     # beauty and personal care
     "sourcebeauty.com": "Source Beauty", "bloompharmacy.com": "Bloom Pharmacy", "drdawoodstore.com": "Dr.Dawood",
-    "feel22.com": "Feel22", "pinkngreens.com": "Pinkngreens",
+    "feel22.com": "Feel22", "pinkngreens.com": "Pinkngreens", "alfouadpharmacies.com": "AlFouad Pharmacies",
 }
-BEAUTY_STORES = ("sourcebeauty.com", "bloompharmacy.com", "drdawoodstore.com", "feel22.com", "pinkngreens.com")
+BEAUTY_STORES = ("sourcebeauty.com", "bloompharmacy.com", "drdawoodstore.com", "feel22.com", "pinkngreens.com",
+                 "alfouadpharmacies.com")
 # Well-known retail sites: the agent searches them as one group and every other shop as a second group,
 # so the big names can't crowd the smaller (often cheaper) shops out of the results.
 # (beauty shops are searched for beauty products only: agent.BEAUTY_SEARCHES, and when the LLM names them)
@@ -51,7 +52,7 @@ def _match(host: str, d: str) -> bool:
 
 # Display names of other shops our price list reads (app/catalog.py): named on the deals page, not searched as a group.
 STORE_NAMES = {"kimostore.net": "Kimo Store", "cairosales.com": "Cairo Sales", "tradelinestores.com": "Tradeline",
-               "dreamstores-eg.com": "Dream Stores"}
+               "dreamstores-eg.com": "Dream Stores", "myxprs.com": "XPRS", "ennap.com": "ENNAP"}
 
 
 def store_name(url: str) -> str:

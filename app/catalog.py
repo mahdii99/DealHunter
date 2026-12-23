@@ -67,6 +67,11 @@ CATEGORIES: dict[str, dict] = {
             # memory low (its "before" prices run ~40% over: only the deals our own history backs reach /deals)
             "kaza.com.eg": ["https://kaza.com.eg/en/mobile-tablet/mobile-phones.html", "https://kaza.com.eg/en/mobile-tablet/mobile-phones.html?p=2",
                             "https://kaza.com.eg/en/mobile-tablet/mobile-phones.html?p=3"],
+            # El Ghazawy (45 phones a page, ~50 KB sent) and XPRS (Shopify): more stores for the same phones
+            # (2026-12-23: idealo had 69 offers for one phone, we had 5). A few pages once each: Render's bandwidth
+            "elghazawy.com": ["https://elghazawy.com/en/sub-category/smart-phone", "https://elghazawy.com/en/sub-category/smart-phone?page=2"],
+            "myxprs.com": ["https://myxprs.com/collections/mobile-phones-egypt/products.json?limit=50",
+                           "https://myxprs.com/collections/mobile-phones-egypt/products.json?limit=50&page=2"],
             "jumia.com.eg": "https://www.jumia.com.eg/mobile-phones/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?k=smartphone&i=electronics&language=en_AE&page={n}",
         },
@@ -78,6 +83,7 @@ CATEGORIES: dict[str, dict] = {
             "elboghdadystore.com": "https://elboghdadystore.com/d/tv?page={n}",
             "btech.com": ["https://btech.com/en/c/tvs-projectors", "https://btech.com/en/c/televisions", "https://btech.com/en/c/smart-tvs"],
             "cairosales.com": "https://cairosales.com/en/tvs-screens/",
+            "myxprs.com": "https://myxprs.com/collections/tvs/products.json?limit=50",
             "kimostore.net": "https://kimostore.net/collections/televisions/products.json?limit=50&page={n}",
             "dream2000.com": "https://dream2000.com/en/collections/tvs/products.json?limit=50&page={n}",
             "jumia.com.eg": "https://www.jumia.com.eg/televisions/?page={n}",
@@ -117,6 +123,9 @@ CATEGORIES: dict[str, dict] = {
         "stores": {
             "dream2000.com": "https://dream2000.com/en/collections/laptop/products.json?limit=50&page={n}",
             "kaza.com.eg": ["https://kaza.com.eg/en/computers/laptops.html", "https://kaza.com.eg/en/computers/laptops.html?p=2"],
+            "myxprs.com": "https://myxprs.com/collections/laptops-egypt/products.json?limit=50",
+            "ennap.com": ["https://ennap.com/collections/laptops-notebooks/products.json?limit=50",
+                          "https://ennap.com/collections/laptops-notebooks/products.json?limit=50&page=2"],
             "rayashop.com": ["https://www.rayashop.com/en/laptops", "https://www.rayashop.com/en/laptops-hp", "https://www.rayashop.com/en/laptops-lenovo"],
             # B.TECH lists 588 laptops, best sellers first: its cheapest-first pages are read too (sort=price_asc, the
             # one sort value its site takes: live 2026-12-11), so a student's budget finds its new Celeron laptops
@@ -227,6 +236,9 @@ CATEGORIES: dict[str, dict] = {
         # Pinkngreens (mahdy 2026-12-23: a cosmetics shop): its body care and summer clearance, Shopify data
         "pinkngreens.com": ["https://www.pinkngreens.com/collections/body-care/products.json?limit=50&page={n}",
                             "https://www.pinkngreens.com/collections/get-ready-for-summer/products.json?limit=50&page={n}"],
+        # AlFouad Pharmacies' offers (cosmetics and care, Shopify data, ~20 KB a page)
+        "alfouadpharmacies.com": ["https://alfouadpharmacies.com/en/collections/special-offers/products.json?limit=50",
+                                  "https://alfouadpharmacies.com/en/collections/special-offers/products.json?limit=50&page=2"],
             "jumia.com.eg": "https://www.jumia.com.eg/health-beauty/?page={n}",
             "amazon.eg": "https://www.amazon.eg/s?i=beauty&rh=p_8%3A30-&language=en_AE&page={n}",
         },

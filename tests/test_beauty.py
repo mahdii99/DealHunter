@@ -343,3 +343,20 @@ def test_kaza_is_read_lightly():
     phones = catalog.CATEGORIES["phones"]["stores"]["kaza.com.eg"]
     assert isinstance(phones, list) and len(phones) <= 3 and not any("{n}" in u for u in phones)
     assert trust.store_name("https://kaza.com.eg/en/x.html") == "KAZA"
+
+
+def test_stores_of_december_are_read_lightly():
+    """2026-12-23: El Ghazawy, XPRS, ENNAP and AlFouad: each address read once a run (Render's bandwidth), and every
+    store of the price list is read by some job of the scrape workflow."""
+    from pathlib import Path
+    new = {"elghazawy.com": "El Ghazawy", "myxprs.com": "XPRS", "ennap.com": "ENNAP", "alfouadpharmacies.com": "AlFouad Pharmacies"}
+    pages = []
+    for conf in catalog.CATEGORIES.values():
+        for d in new.keys() & conf["stores"].keys():
+            addrs = conf["stores"][d]
+            pages += [addrs] if isinstance(addrs, str) else addrs
+    assert 0 < len(pages) <= 10 and not any("{n}" in u for u in pages)
+    assert {d: trust.store_name(f"https://{d}/x") for d in new} == new
+    assert "alfouadpharmacies.com" not in trust.FAMOUS_SITES
+    workflow = (Path(__file__).parent.parent / ".github/workflows/scrape-prices.yml").read_text(encoding="utf-8")
+    assert [d for d in catalog.STORES if d not in workflow] == []

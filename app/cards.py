@@ -53,11 +53,22 @@ def _is_old_class(classes: str) -> bool:
     for c in classes.lower().split():
         if ":" in c or "[" in c:
             continue  # a utility class styling its children ("[&_.old-price]:hidden"), not this element
-        if c in ("strike", "strikethrough", "line-through", "crossed", "was", "old"):
+        if c in ("strike", "crossed", "was", "old") or c.endswith(("line-through", "strikethrough")):
             return True
         if ("price" in c or "amount" in c) and _OLD_WORD.search(c.replace("price", " ")):
             return True
     return False
+
+
+_CROSSED_STYLE = re.compile(r"text-decoration[^;]*line-through", re.I)
+
+
+def _crossed(node) -> bool:
+    """This element's own markup crosses its text out: its tag, its class or its style."""
+    if node.tag in ("del", "s", "strike"):
+        return True
+    has = node.attributes
+    return _is_old_class(has.get("class") or "") or bool(_CROSSED_STYLE.search(has.get("style") or ""))
 
 
 _PRICE_CLASS = re.compile(r"(?:^|[\s_-])(?:price|amount|money|final-price|special-price|sale-price)(?:$|[\s_-])", re.I)
@@ -150,13 +161,37 @@ def _text_prices(text: str) -> set[float]:
     first = {n for m in _CURRENCY_FIRST.finditer(text) if (n := _num(m.group(1)))}
     after = {n for m in _CURRENCY_AFTER.finditer(text) if (n := _num(m.group(1)))}
     if first and after and first != after:
-        # the same price read both ways is the price; otherwise the bigger numbers are the prices (a rating or a
-        # count beside the currency is small)
+        # the same price read both ways is a price, and so is any other number near its size: "50,399 EGP 60,000 EGP"
+        # reads 60,000 both ways, but the shopper pays 50,399. Otherwise the bigger numbers are the prices (a rating
+        # or a count beside the currency is small)
         both = first & after
         if both:
-            return both
+            return both | {n for n in first | after if n * 10 >= min(both)}
         return first if min(first) >= min(after) else after
     return first or after
+
+
+_SAVED = re.compile(r"(?:\bsav(?:e|ed|ing|ings)\b|\bdiscount\b|وفر|خصم)[\s:]*(?:" + _CURRENCY + r")?\s*(" + _NUMBER + r")(?!\s*%)|"
+                    r"(?<![\d.,])(" + _NUMBER + r")\s*(?:" + _CURRENCY + r")?\s*(?:\boff\b|خصم)", re.I)
+_SAVED_PERCENT = re.compile(r"(?<![\d.,])(\d{1,2}(?:\.\d+)?)\s*[%٪]|[%٪]\s*(\d{1,2}(?:\.\d+)?)(?![\d.,])")
+
+
+def _sale(text: str, prices: set[float]) -> tuple[float, float] | None:
+    """(price now, price before) of a card that shows both with nothing in its markup saying which is crossed out
+    (the store does it in its stylesheet): the card's own "4,826 EGP Off" or "-18%" must be exactly what lies between
+    the two. None when it isn't: the card's price stays unknown."""
+    text = latin_digits(text)
+    saved = {n for m in _SAVED.finditer(text) if (n := _num(m.group(1) or m.group(2)))}
+    amounts = sorted(prices - saved)
+    if len(amounts) != 2:
+        return None
+    now, before = amounts
+    if any(abs(before - now - n) < 1 for n in saved):
+        return now, before
+    percents = {float(m.group(1) or m.group(2)) for m in _SAVED_PERCENT.finditer(text)}
+    if any(p and abs((1 - now / before) * 100 - p) < 1 for p in percents):
+        return now, before
+    return None
 
 
 def _old(node, card) -> bool:
@@ -165,7 +200,7 @@ def _old(node, card) -> bool:
     while n is not None:
         if n.mem_id == card.mem_id:
             return False
-        if n.tag in ("del", "s", "strike") or _is_old_class(n.attributes.get("class") or ""):
+        if _crossed(n):
             return True
         n = n.parent
     return False
@@ -183,7 +218,7 @@ def _shown_text(card) -> str:
                 old = known
                 break
             path.append(n)
-            if n.tag in ("del", "s", "strike") or _is_old_class(n.attributes.get("class") or ""):
+            if _crossed(n):
                 old = True
                 break
             n = n.parent
@@ -264,7 +299,8 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
         if card is None or k in seen:
             continue
         prices = _prices(card)
-        if len(prices) != 1:
+        sale = _sale(_shown_text(card), prices) if len(prices) > 1 else None
+        if len(prices) != 1 and not sale:
             continue
         name = _name(card, [x for _, x in links])
         if not name:
@@ -275,11 +311,12 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
         text = _shown_text(card).lower()
         condition = next((label for label, words in CONDITION_WORDS.items()
                           if any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", text) for w in words)), None)
-        old = [v for node in card.css("*") if (node.tag in ("del", "s", "strike")
-                                               or _is_old_class(node.attributes.get("class") or ""))
+        old = [v for node in card.css("*") if _crossed(node)
                and (m := re.search(_NUMBER, latin_digits(node.text(deep=True))))
                and (v := _num(m.group(0)))]
-        price = prices.pop()
+        price = sale[0] if sale else prices.pop()
+        if sale:
+            old.append(sale[1])
         out.append(Product(store=store, title=name[:200], price=price, url=url, image=_image(card, base_url),
                            old_price=max(old) if old and price < max(old) <= price * 10 else None,
                            condition=condition,
