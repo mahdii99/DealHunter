@@ -970,7 +970,8 @@ function compareBox(d) {  // "أحسن موبايل": the top models side by sid
     rows: [[L('السعر', 'Price')].concat(cols.map(x => `${fmt(x.p.coupon_price || x.p.price)} (${x.p.store})`))]
       .concat(c.rows.map(r => [r[0]].concat(cols.map(x => r[x.i + 1] || '؟'))))};
   return `<div class="cmp-box"><div class="cmp-h">${L(`مقارنة بين أحسن ${cols.length}`, `Top ${cols.length} compared`)}</div>${table(tb)}` +
-    (c.pick ? `<div class="hint-line">${esc(c.pick)}</div>` : '') + '</div>';
+    (c.pick ? `<div class="hint-line">${esc(c.pick)}</div>` : '') +
+    (c.from_pages ? `<div class="hint-line">${L('المواصفات من صفحات المتاجر نفسها.', 'Specs are from the stores’ own pages.')}</div>` : '') + '</div>';
 }
 function noonBox(d) {  // noon's products that fit, from its public list: links only, noon's price isn't checked by us
   const n = (!d.pending && d.noon) || [];
