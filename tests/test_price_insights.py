@@ -35,7 +35,10 @@ def test_market_verdict():
     assert high["kind"] == "high" and "أعلى من المعتاد" in pricechart.market_text(high)
     assert "higher than usual" in pricechart.market_text(high, en=True)
     assert pricechart.market([_hist([10000] * 3, now)], 9000, now) is None  # under a week: we don't know yet
-    assert len(pricechart.market([a, b], 10000, now)["points"]) == 30
+    pts = pricechart.market([a, b], 9000, now)["points"]
+    assert len(pts) == 30 and pts[-1] == {"price": 9000, "seen_at": now}  # the line ends at today's price
+    flat = pricechart.market_text(pricechart.market([_hist([16000] * 30, now)], 17000, now))
+    assert "كان 16,000" in flat and "بين" not in flat  # one price all along isn't a range
 
 
 def test_product_page_box_and_cheaper(tmp_path, monkeypatch):

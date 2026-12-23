@@ -43,7 +43,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shoplist, sponsored, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shoplist, sponsored, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -4135,6 +4135,96 @@ async def list_api(s: str = Query("", max_length=4200)):
     return out
 
 
+async def _compare_rows(s: str) -> list[dict]:
+    slugs = list(dict.fromkeys(x for x in s.split(",") if re.fullmatch(r"[a-z0-9-]{1,100}", x)))[:compare.MAX]
+
+    def read():
+        got = [(slug, pages.get(slug)) for slug in slugs]
+        urls = [o["url"] for _, p in got if p for o in pages.fresh_offers(p)]
+        return got, (db.histories(urls, time.time() - (pricechart.DAYS + 1) * 86400) if urls else {})
+    out = await _db(read, default=None)
+    if out is None:
+        raise HTTPException(503, "حاول تاني كمان شوية")
+    rows = await asyncio.to_thread(compare.build, out[0], out[1] or {})
+    _remember_links([{"url": r["url"], "title": r["name"], "store": r["store"]} for r in rows])
+    return rows
+
+
+@app.get("/api/compare")
+async def compare_api(s: str = Query("", max_length=420)):
+    """Up to 4 products side by side (slugs joined by commas): the app's compare screen, the site's /compare."""
+    rows = await _compare_rows(s)
+    return {"items": [r | {"store_name": _store_name(r)} for r in rows], "labels": compare.LABELS}
+
+
+COMPARE_JS = """<script>(function(){var K='dh-cmp';function get(){try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return []}}
+function put(l){try{localStorage.setItem(K,JSON.stringify(l))}catch(e){}}
+function show(b){var l=get(),on=l.indexOf(b.dataset.cmp)>=0;b.setAttribute('aria-pressed',on);
+b.querySelector('span').textContent=on?'✓ في المقارنة ('+l.length+')':'⚖️ قارن';var a=document.getElementById('cmpgo');
+if(a){a.hidden=l.length<2;a.href='/compare?s='+encodeURIComponent(l.join(','))}}
+document.querySelectorAll('[data-cmp]').forEach(function(b){show(b);b.addEventListener('click',function(){var l=get(),
+i=l.indexOf(b.dataset.cmp);if(i>=0)l.splice(i,1);else{l.push(b.dataset.cmp);l=l.slice(-4)}put(l);show(b)})});
+var box=document.getElementById('cmpnone');if(box){var l=get();if(l.length>1)location.replace('/compare?s='+encodeURIComponent(l.join(',')))}
+document.querySelectorAll('[data-uncmp]').forEach(function(a){a.addEventListener('click',function(){var l=get(),
+i=l.indexOf(a.dataset.uncmp);if(i>=0){l.splice(i,1);put(l)}})})})();</script>"""
+
+
+def _compare_button(slug: str) -> str:
+    from html import escape as e
+    return (f'<p class="lrow"><button class="lbtn" type="button" data-cmp="{e(slug)}" aria-pressed="false">'
+            '<span>⚖️ قارن</span></button> <a id="cmpgo" href="/compare" hidden>شوف المقارنة ←</a></p>' + COMPARE_JS)
+
+
+COMPARE_STYLE = """<style>
+.cmpw{overflow-x:auto;margin:0 -4px}.cmp{border-collapse:separate;border-spacing:0;width:100%;min-width:520px;font-size:14px}
+.cmp th,.cmp td{border-bottom:1px solid var(--border);padding:8px;text-align:start;vertical-align:top}
+.cmp th{color:var(--muted);font-weight:500;width:110px;position:sticky;inset-inline-start:0;background:var(--bg,var(--card))}
+.cmp{table-layout:fixed}.cmp td{min-width:130px;overflow-wrap:anywhere}.cmp .pic{display:block;width:96px;height:96px;margin:0 0 6px}.cmp .nm{font-weight:700;color:inherit}
+.cmp .best{color:var(--ok,#16a34a);font-weight:800}.cmp .x{font-size:12.5px;color:var(--muted)}
+</style>"""
+
+
+@app.get("/compare")
+async def compare_page(request: Request, s: str = Query("", max_length=420)):
+    """Products side by side. The address holds the products (so it can be shared); with none, the shopper's
+    compare list on their device opens it."""
+    from html import escape as e
+    from urllib.parse import quote
+    rows = await _compare_rows(s) if s else []
+    keys = [k for k in compare.LABELS if any(k in r["specs"] for r in rows)]
+    if len(rows) >= 2:
+        def line(label, cells):
+            return f"<tr><th>{label}</th>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>"
+        mk = {"lowest": "🟢", "low": "🟢", "usual": "⚪", "high": "🟠"}
+        others = lambda r: ",".join(x["slug"] for x in rows if x is not r)
+        trs = [line("", [f'<span class="pic">{_pic(r["image"], "", _CATEGORY_ICON.get(r["category"], "🛒"))}</span>'
+                         f'<a class="nm" href="/p/{e(r["slug"])}" dir="auto">{e(r["name"])}</a>' for r in rows]),
+               line("أرخص سعر", [f'<a class="{"best" if r["cheapest"] else ""}" {_store_href(r["url"], "compare")} '
+                                 f'target="_blank" rel="noopener nofollow sponsored">{_money(r["price"])}</a>'
+                                 + (' <span class="x">الأرخص هنا</span>' if r["cheapest"] else "") for r in rows]),
+               line("في", [e(_store_name(r)) for r in rows]),
+               line("أغلى سعر", [_money(r["high"]) for r in rows]),
+               line("المتاجر", [count_ar(r["stores"], "متجر") for r in rows]),
+               line("السعر النهارده", [f'{mk[r["market"]["kind"]]} {e(r["market"]["text"])}' if r["market"] else
+                                       '<span class="x">لسه بنجمع تاريخ السعر</span>' for r in rows]),
+               line("البراند", [e(r["brand"]) or "—" for r in rows])]
+        trs += [line(compare.LABELS[k], [e(r["specs"].get(k, "—")) for r in rows]) for k in keys]
+        trs.append(line("", [f'<a class="x" data-uncmp="{e(r["slug"])}" href="/compare?s={quote(others(r))}">شيله من '
+                             'المقارنة</a>' for r in rows]))
+        body = (f'<div class="cmpw"><table class="cmp">{"".join(trs)}</table></div>'
+                '<p class="when">كل سعر هنا اتأكدنا منه في صفحة المتجر في آخر ساعات، والمواصفات من اسم المنتج في '
+                'المتجر. الأسعار بتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.</p>')
+        lead = f"{count_ar(len(rows), 'منتج')} جنب بعض: السعر والمتاجر والمواصفات."
+    else:
+        body = ('<p class="empty" id="cmpnone">اختار منتجين أو أكتر: افتح أي منتج من <a href="/p">الأسعار</a> ودوس '
+                '"⚖️ قارن"، أو دوس "قارن" جنب أي بديل أرخص.</p>')
+        lead = "قارن لحد 4 منتجات جنب بعض."
+    page = (_shell("compare", _site(request), INDEX_STYLE + COMPARE_STYLE + '<meta name="robots" content="noindex">')
+            .replace("{TITLE}", "قارن المنتجات | Catchna").replace("{DESC}", "قارن أسعار ومواصفات المنتجات جنب بعض.")
+            .replace("{H1}", "قارن المنتجات").replace("{LEAD}", lead).replace("{BODY}", body + COMPARE_JS))
+    return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/list")
 async def list_page(request: Request):
     """The shopper's list: drawn in the browser from /api/list (the list is on their device, so no indexing)."""
@@ -5051,6 +5141,7 @@ def _deals_link(category: str | None, n: int, en: bool = False) -> str:
 MARKET_STYLE = """<style>
 .mkt{border:1px solid var(--border);border-radius:14px;padding:10px 12px;margin:0 0 12px;background:var(--card)}
 .mkt b{display:block;font-size:15px;line-height:1.5}.mkt small{display:block;color:var(--muted);font-size:12.5px;margin-top:2px}
+.plist li small{display:block}.plist .cmpl{display:inline-block;margin-top:4px;font-size:12.5px;padding:2px 12px 8px;color:var(--accent)}
 .mkt.lowest,.mkt.low{border-color:var(--ok,#16a34a)}.mkt.high{border-color:#f59e0b}
 </style>"""
 _MARKET_ICON = {"lowest": "🟢", "low": "🟢", "usual": "⚪", "high": "🟠"}
@@ -5094,7 +5185,7 @@ def _cheaper(page: dict, price: float | None, index: dict, n: int = 4) -> list[d
     return out
 
 
-def _cheaper_html(items: list[dict], en: bool = False) -> str:
+def _cheaper_html(items: list[dict], en: bool = False, slug: str = "") -> str:
     from html import escape as e
     if not items:
         return ""
@@ -5104,7 +5195,9 @@ def _cheaper_html(items: list[dict], en: bool = False) -> str:
             f'</small></span><b>{_money_en(i["price"])}</b></a></li>' for i in items) + "</ul>")
     return ('<h2>بدايل أرخص</h2><ul class="plist">' + "".join(
         f'<li><a href="/p/{e(i["slug"])}"><span>{e(i["name"])}<small>في {e(_store_name(i))}</small></span>'
-        f'<b>{_money(i["price"])}</b></a></li>' for i in items) + "</ul>")
+        f'<b>{_money(i["price"])}</b></a>'
+        + (f'<a class="cmpl" href="/compare?s={e(slug)},{e(i["slug"])}">⚖️ قارنه بالمنتج ده</a>' if slug else "")
+        + '</li>' for i in items) + "</ul>")
 
 
 def _product_html(page: dict, site: str, hist: dict | None = None, index_links: list[dict] | None = None,
@@ -5151,7 +5244,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         lead = (f"أرخص سعر اتأكدنا منه: {_money(lo)} في {e(shop(offers[0]))}"
                 + (f"، من {len(offers)} عروض في {len(stores)} متاجر." if len(offers) > 1 else "."))
         body = (_market_html(_market(offers, hist)) + f'<ul class="offers">{"".join(rows)}</ul>'
-                + _list_button(page["slug"], name)
+                + _list_button(page["slug"], name) + _compare_button(page["slug"])
                 + '<p class="when">فتحنا صفحة كل عرض في المتجر وقرينا السعر منها. الأسعار بتتغير، فبص على السعر في صفحة '
                 'المتجر قبل ما تطلب. دوس "تابع السعر" ونقولك لما السعر ينزل.</p>')
         ld = {"@context": "https://schema.org", "@type": "Product", "name": name,
@@ -5177,7 +5270,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         head = '<meta name="robots" content="noindex">'  # listed again once a check confirms an offer
         desc = f"سعر {name} في مصر في أمازون وجوميا ونون وغيرهم."
     cheaper = _cheaper(page, offers[0]["price"] if offers else None, _PRICE_INDEX.get("index") or {})
-    body = (crumbs + body + _cheaper_html(cheaper) + _deals_link(page.get("category"), deals_n)
+    body = (crumbs + body + _cheaper_html(cheaper, slug=page["slug"]) + _deals_link(page.get("category"), deals_n)
             + (f'<h2>قارن بأسعار السوق</h2><ul class="plist">{more}</ul>' if more else "")
             + f'<a class="cta" href="{e(search)}">دوّر على {e(name)} في كل المتاجر دلوقتي ←</a>' + FOLLOW_JS)
     return (_shell(f"p/{page['slug']}", site, head)

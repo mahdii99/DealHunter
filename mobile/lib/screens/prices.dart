@@ -13,6 +13,8 @@ import '../widgets/offer_card.dart';
 import '../widgets/price_chart.dart';
 import '../widgets/sponsored.dart';
 import '../shoplist.dart';
+import '../compare.dart';
+import 'compare.dart';
 import 'shoplist.dart';
 import 'stores.dart';
 
@@ -469,7 +471,15 @@ class _ProductScreenState extends State<ProductScreen> {
             child: ListTile(
               title: Text(i['name']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text('في ${i['store_name'] ?? ''}'),
-              trailing: Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, color: cs.primary)),
+              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, color: cs.primary)),
+                IconButton(
+                  tooltip: 'قارنه بالمنتج ده',
+                  icon: const Icon(Icons.compare_arrows_rounded),
+                  onPressed: () => Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => CompareScreen([widget.slug, i['slug'].toString()]))),
+                ),
+              ]),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => ProductScreen(i['slug'].toString(), i['name']?.toString() ?? ''))),
             ),
@@ -499,6 +509,32 @@ class _ProductScreenState extends State<ProductScreen> {
               label: Text(on ? 'في قايمة مشترياتك' : 'ضيف لقايمة مشترياتك'),
               style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
             );
+          },
+        ),
+        const SizedBox(height: 8),
+        ValueListenableBuilder<List<String>>(
+          valueListenable: CompareList.instance,
+          builder: (context, list, _) {
+            final on = list.contains(widget.slug);
+            return Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () => CompareList.instance.toggle(widget.slug),
+                  icon: Icon(on ? Icons.check_rounded : Icons.compare_arrows_rounded),
+                  label: Text(on ? 'في المقارنة (${list.length})' : 'قارن'),
+                  style: OutlinedButton.styleFrom(minimumSize: const Size.fromHeight(46)),
+                ),
+              ),
+              if (list.length >= 2) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonal(
+                  onPressed: () => Navigator.of(context)
+                      .push(MaterialPageRoute(builder: (_) => CompareScreen(List<String>.from(list)))),
+                  style: FilledButton.styleFrom(minimumSize: const Size(0, 46)),
+                  child: const Text('شوف المقارنة'),
+                ),
+              ],
+            ]);
           },
         ),
       ],
