@@ -160,3 +160,15 @@ def count_ar(n: int, noun: str) -> str:
     if n == 0 or 3 <= n <= 10:
         return f"{n} {few}"
     return f"{n} {noun}"
+
+
+_PAGE = 4096
+
+
+def rss_mb() -> float:
+    """This process's memory in use now (MB), 0 where it can't be read (not Linux). Cheap: one small file read."""
+    try:
+        with open("/proc/self/statm") as f:
+            return int(f.read().split()[1]) * _PAGE / 1048576
+    except (OSError, ValueError, IndexError):
+        return 0.0

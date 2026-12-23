@@ -135,3 +135,29 @@ def test_a_held_loop_is_logged_from_a_python_thread_not_faulthandler(monkeypatch
     with caplog.at_level("WARNING", logger="uvicorn.error"):
         asyncio.run(go())
     assert any("event loop held" in r.getMessage() and "test_server_answers" in r.getMessage() for r in caplog.records)
+
+
+def test_background_work_waits_while_memory_is_near_the_limit(monkeypatch):
+    from app import llm, utils
+    seen = iter([500.0, 500.0, 300.0, 300.0])
+    monkeypatch.setattr(utils, "rss_mb", lambda: next(seen, 300.0))
+    monkeypatch.setattr(utils, "give_back_memory", lambda: None)
+    monkeypatch.setattr(llm, "MEMORY_SOFT_MB", 400.0)
+
+    async def go():
+        token = llm.background()
+        try:
+            t = time.monotonic()
+            await llm.shopper_first()
+            return time.monotonic() - t
+        finally:
+            llm.background_end(token)
+    assert 0.9 < asyncio.run(go()) < 5  # waited until memory came back
+
+    async def shopper():  # a shopper's own work never waits for memory
+        t = time.monotonic()
+        await llm.shopper_first()
+        return time.monotonic() - t
+    monkeypatch.setattr(utils, "rss_mb", lambda: 999.0)
+    assert asyncio.run(shopper()) < 0.5
+    assert utils.rss_mb.__module__  # (real rss_mb reads /proc on Linux)

@@ -163,7 +163,7 @@ def _named_line(page: dict) -> str:
     return " ".join(words)
 
 
-def groups(rows: list[dict]) -> list[dict]:
+def groups(rows) -> list[dict]:
     """The price list's products grouped by what they are, the ones most stores sell first."""
     by: dict[str, dict] = {}
     for r in rows:
@@ -273,12 +273,12 @@ async def build(limit: int = MAX_PAGES) -> dict:
     """Opens the offers of the top products on their store pages and saves each product's page with the offers whose
     page showed a price just now."""
     mk = market.current().code
-    rows = await asyncio.to_thread(db.catalog_since, mk, time.time() - LIST_HOURS * 3600)
+    since = time.time() - LIST_HOURS * 3600
     # grouping thousands of titles is seconds of CPU on the free server: in a worker thread, never on the event loop
     # (live 2026-12-12/13: groups() on the loop froze the server, Render's health check failed every 4 minutes and the
-    # instance was killed, then the clock ran the same overdue job again after the restart)
-    todo = await asyncio.to_thread(lambda: spread(groups(rows), limit))
-    del rows
+    # instance was killed, then the clock ran the same overdue job again after the restart). The rows come one at a
+    # time: only those that get a page are kept (the whole list as dicts ran the server out of memory, 2026-12-22)
+    todo = await asyncio.to_thread(lambda: spread(groups(db.catalog_since_iter(mk, since)), limit))
     picks, owner = [], {}
     for g in todo:
         for r in g["rows"]:
