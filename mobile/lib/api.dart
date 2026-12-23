@@ -409,6 +409,8 @@ class Api {
   Future<Map<String, dynamic>> stores() => get('/api/stores');
   Future<Map<String, dynamic>> store(String slug) => get('/api/stores/$slug');
   Future<Map<String, dynamic>> sponsored(String place) => get('/api/sponsored?place=$place');
+  Future<Map<String, dynamic>> compare(List<String> slugs) =>
+      get('/api/compare?s=${Uri.encodeQueryComponent(slugs.join(','))}');
   Future<Map<String, dynamic>> shopList(List<String> slugs) =>
       get('/api/list?s=${Uri.encodeQueryComponent(slugs.join(','))}');
 
