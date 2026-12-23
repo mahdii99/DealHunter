@@ -9,6 +9,7 @@ import 'screens/deals.dart';
 import 'screens/prices.dart';
 import 'screens/search.dart';
 import 'notify.dart';
+import 'revisit.dart';
 import 'saved.dart';
 import 'shoplist.dart';
 import 'compare.dart';
@@ -24,6 +25,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await ThemeChoice.instance.load(); // light/dark as the shopper left it, before the first frame
   Saved.instance.load();
+  Revisit.instance.load();
   ShopList.instance.load();
   CompareList.instance.load();
   PhoneAlerts.init().catchError((_) {});

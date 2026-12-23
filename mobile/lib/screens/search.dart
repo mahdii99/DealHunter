@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../api.dart';
 import '../format.dart';
+import '../revisit.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'brands.dart';
@@ -380,6 +381,7 @@ class ChatController extends ChangeNotifier {
     if ((d['action'] ?? 'search') == 'search' && turn.reply.isNotEmpty && (d['ask_after'] ?? '').toString().isEmpty) {
       d = {...d, 'understood': turn.reply};
     }
+    d = Revisit.instance.mark(d);
     turn.d = d;
     if ((d['action'] ?? 'search') == 'search' || (d['action'] == 'ask' && d['new_request'] == true)) {
       // (a question about a new request: the answer to it is read against that request)
@@ -858,6 +860,39 @@ class _SearchScreenState extends State<SearchScreen> {
         ]));
   }
 
+  /// Back for the same thing (site: revisitBox): follow the cheapest offer's price instead of checking again.
+  Widget _revisitBox(List<Map<String, dynamic>> all) {
+    final i = Revisit.cheapestExact(all);
+    if (i < 0) return const SizedBox.shrink();
+    final p = all[i], url = p['url']?.toString();
+    final s = Session.instance;
+    return ListenableBuilder(
+      listenable: s,
+      builder: (context, _) {
+        if (all.any((o) => o['url'] != url && s.watched.containsKey(o['url']?.toString()))) {
+          return const SizedBox.shrink();
+        }
+        final cs = Theme.of(context).colorScheme;
+        if (s.watched.containsKey(url)) {
+          return _box(cs.secondaryContainer,
+              const Text('✓ بتتابع سعره، وهنبلّغك أول ما ينزل. تقدر تشوف اللي بتتابعه من الجرس فوق.'));
+        }
+        return _box(
+            cs.secondaryContainer,
+            Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(Revisit.boxText(p), style: const TextStyle(height: 1.5)),
+              const SizedBox(height: 8),
+              Row(children: [
+                Expanded(
+                    child: Text('${money(asNum(p['price']))} في ${p['store'] ?? ''}',
+                        style: const TextStyle(fontWeight: FontWeight.w700))),
+                FollowButton(offer: p),
+              ]),
+            ]));
+      },
+    );
+  }
+
   Widget _hint(String text, {bool warn = false}) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
@@ -990,6 +1025,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 ? 'مفيش السعة اللي طلبتها متاحة بسعر مؤكد دلوقتي. دي نفس الموديل بسعة تانية${otherModel ? ' وموديلات قريبة' : ''}، متعلم على كل واحدة إنها بديل:'
                 : 'مفيش تطابق مؤكد للموديل ده. دي بدائل قريبة متعلم على كل واحدة إنها بديل:',
             warn: true),
+      if (d['revisit'] == true && !pending) _revisitBox(all),
       for (var r = 0; r < ordered.length; r++)
         OfferCard(offer: ordered[r].$2, index: ordered[r].$1, rank: r, query: q),
       if ((d['summary'] ?? '').toString().isNotEmpty) _sum(d['summary'].toString()),

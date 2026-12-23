@@ -272,6 +272,8 @@
   .hist { font-size:12.5px; color:var(--muted); }
   .hist.down { color:var(--deal); font-weight:600; }
   .hist.fake { color:var(--warn); font-weight:600; }
+  .revisit { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:12px 14px; border-radius:12px; background:var(--soft); border:1px solid var(--accent); font-size:14px; line-height:1.5; }
+  .revisit span { flex:1 1 240px; }
   .chk { font-size:12px; color:var(--muted); }
   .chart-box { padding:10px 2px 2px; color:var(--muted); font-size:13px; }
   .chart-box .chart-cap { margin:2px 0 6px; }
@@ -887,6 +889,60 @@ function histLine(p) {  // what this store's price was before (our own price lis
   if (p.previous_price && p.previous_price < p.price) return `<span class="hist">${L(`كان ${fmt(p.previous_price)} آخر مرة شفناه`, `Was ${fmt(p.previous_price)} last time we saw it`)}</span>`;
   return '';
 }
+// ---------- a shopper coming back to the same product: what changed since THEIR last visit ----------
+// Kept in this browser only (no account, nothing sent to us). Only prices checked on the store's page (checked_at)
+// are kept and compared, so "نزل 500 من آخر زيارة" compares two confirmed prices. A look an hour or more after the
+// last one is another visit; "prev" is the price at the visit before this one, so the line stays the same while the
+// answer is redrawn (first offers, then the full answer) in the same visit.
+const VISIT_GAP = 3600 * 1000, SEEN_MAX = 400, ASKED_MAX = 60;
+const askKey = s => String(s || '').toLowerCase().replace(/[٠-٩]/g, c => c.charCodeAt(0) - 1632).replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي')
+  .replace(/[\u064B-\u0652ـ]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const offerKey = p => p.url + (p.option ? '#' + p.option : '');
+function remembered(key, map, value, now, max) {  // map[key] = {v, at, prev?}: returns the entry from an earlier visit
+  const e = map[key];
+  const prev = e ? (now - e.at >= VISIT_GAP ? {v: e.v, at: e.at} : e.prev || null) : null;
+  delete map[key]; map[key] = prev ? {v: value, at: now, prev} : {v: value, at: now};  // newest last
+  const keys = Object.keys(map); keys.slice(0, Math.max(0, keys.length - max)).forEach(k => delete map[k]);
+  return prev;
+}
+function markRevisit(d, now = Date.now()) {  // adds p.since (the price at the shopper's last visit) and d.revisit
+  if (d.action !== 'search' || !(d.results || []).length) return d;
+  const seen = store.get('dh-seen', {}), asked = store.get('dh-asked', {});
+  let again = false;
+  d.results.forEach(p => {
+    if (!p.url || !p.checked_at || !(p.price > 0)) return;
+    const prev = remembered(offerKey(p), seen, p.price, now, SEEN_MAX);
+    if (prev) { p.since = {price: prev.v, at: prev.at}; again = true; }
+  });
+  const k = askKey(d.request || d.query);
+  if (k && remembered(k, asked, 1, now, ASKED_MAX)) again = true;
+  store.set('dh-seen', seen); store.set('dh-asked', asked);
+  if (again) d.revisit = true;
+  return d;
+}
+function sinceLine(p) {
+  const s = p.since; if (!s || !(s.price > 0)) return '';
+  const diff = Math.round(p.price - s.price), when = ago(s.at);
+  if (Math.abs(diff) < 1) return `<span class="hist">${L(`نفس سعره في آخر زيارة ليك (${when})`, `Same price as your last visit (${when})`)}</span>`;
+  return diff < 0 ? `<span class="hist down">${L(`نزل ${fmt(-diff)} من آخر زيارة ليك (كان ${fmt(s.price)}، ${when})`, `${fmt(-diff)} cheaper than your last visit (was ${fmt(s.price)}, ${when})`)}</span>`
+    : `<span class="hist">${L(`زاد ${fmt(diff)} من آخر زيارة ليك (كان ${fmt(s.price)}، ${when})`, `${fmt(diff)} more than your last visit (was ${fmt(s.price)}, ${when})`)}</span>`;
+}
+function cheapestExact(d) {  // index in d.results of the cheapest offer of what was asked for
+  let best = -1;
+  (d.results || []).forEach((p, i) => { if (!p.alternative && p.price > 0 && (best < 0 || p.price < d.results[best].price)) best = i; });
+  return best;
+}
+function revisitBox(d, turn) {  // back for the same thing: offer to follow its price instead of checking again and again
+  if (!d.revisit || d.pending || d.results.some(p => p.watched)) return '';
+  const i = cheapestExact(d); if (i < 0) return '';
+  const p = d.results[i], s = p.since, diff = s ? Math.round(p.price - s.price) : 0;
+  const change = !s ? '' : Math.abs(diff) < 1 ? L(' سعره زي آخر زيارة ليك.', ' Same price as your last visit.')
+    : diff < 0 ? L(` نزل ${fmt(-diff)} من آخر زيارة ليك.`, ` It dropped ${fmt(-diff)} since your last visit.`)
+    : L(` زاد ${fmt(diff)} من آخر زيارة ليك.`, ` It went up ${fmt(diff)} since your last visit.`);
+  return `<div class="revisit"><span>${L('دوّرت على ده قبل كده.', 'You looked for this before.')}${change} ` +
+    `${L('بدل ما ترجع تشيّك كل شوية، تابع أرخص عرض وهنبلّغك أول ما سعره ينزل.', 'Instead of checking back, follow the cheapest offer and we’ll tell you when it drops.')}</span>` +
+    `<button class="chip" type="button" data-follow-best="${turn}:${i}">${L(`تابع سعره (${fmt(p.price)} في ${esc(p.store)})`, `Follow it (${fmt(p.price)} at ${esc(p.store)})`)}</button></div>`;
+}
 function card(p, i, rank, turn) {  // i = position in the agent's list (0 = cheapest), rank = position as shown
   const sv = isSaved(p.url);
   return `
@@ -899,6 +955,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
           <span class="p">${fmt(p.price)}${p.old_price && p.old_price > p.price ? `<span class="old" title="${L('السعر قبل الخصم', 'Price before the discount')}">${fmt(p.old_price)}</span>` : ''}</span>
           ${p.old_price && p.old_price > p.price ? `<span class="save">${L(`وفّر ${fmt(p.old_price - p.price)}`, `Save ${fmt(p.old_price - p.price)}`)}${p.discount_pct ? ` · ${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}` : ''}</span>` : ''}
           ${p.checked_at ? `<span class="chk">✓ ${L('اتشيّك', 'Checked')} ${ago(p.checked_at * 1000)}</span>` : ''}
+          ${sinceLine(p)}
           ${histLine(p)}
           ${p.other_sellers_from ? `<span class="coupon" title="${L('مكتوب في نفس صفحة المنتج: بياعين تانيين على نفس المتجر بيبيعوه أرخص', 'Shown on the same product page: other sellers on this store sell it for less')}">${L(`بياعين تانيين على نفس الصفحة من ${fmt(p.other_sellers_from)}`, `Other sellers on this page from ${fmt(p.other_sellers_from)}`)}</span>` : ''}
           ${p.coupon_price ? `<span class="coupon">${L(`${fmt(p.coupon_price)} بعد كوبون ${fmt(p.price - p.coupon_price)} عند الدفع`, `${fmt(p.coupon_price)} after a ${fmt(p.price - p.coupon_price)} coupon at checkout`)}</span>` : ''}
@@ -1028,6 +1085,7 @@ function render(d, turn) {  // one assistant turn
       `<button class="sort" type="button" data-sort="${k}" aria-pressed="${sort === k}">${t(k)}</button>`).join('')}</div>` : '') +
     (d.summary ? `<div class="sum">${SPARK}<span>${esc(d.summary)}</span></div>` : '') +
     compareBox(d) +
+    revisitBox(d, turn) +
     (d.pending ? `<div class="hint-line pending">${L('لسه بدور في باقي المتاجر، ولو لقيت عروض تانية هتظهر هنا لوحدها.', 'Still searching other stores; more offers will appear here by themselves.')}</div>` : '') +
     (errs.length ? `<div class="err">${L('صفحات مقدرناش نفتحها: ', 'Pages we couldn’t open: ')}${errs.map(k => esc(k) + ' (' + esc(d.store_errors[k]).slice(0, 60) + ')').join('، ')}</div>` : '') +
     (alt && d.pending ? `<div class="hint-line">${L('لسه بندوّر على المطلوب بالظبط. دي أقرب بدائل لقيناها لحد دلوقتي، متعلم على كل واحدة إنها بديل:', 'Still looking for the exact match. These are the closest alternatives so far, each marked as one:')}</div>` : '') +
@@ -1228,6 +1286,7 @@ async function send(text, opts = {}) {
     if (d.action === 'ask' && d.new_request && d.request) currentRequest = d.request;  // a question about a new request
     const msg = {role: 'assistant', text: said(d).slice(0, 1500)};
     if (histIdx === null) { histIdx = history.length; history.push(msg); run.inHistory = true; } else history[histIdx] = msg;
+    markRevisit(d);
     const idx = earlyIdx ?? (interimShown ? Number(a.dataset.turn) : shown.length);
     a.dataset.turn = idx; shown[idx] = d;
     const kept = {u: [text, ...run.steered].join('، '), d: {...d, pending: false}};  // a refresh shows it as it is, not as still searching
@@ -1711,6 +1770,13 @@ acct.addEventListener('click', async e => {
 document.addEventListener('click', e => {  // a click outside closes the panel (a redrawn tab button is no longer on the page)
   if (!panel.hidden && e.target.isConnected && !acct.contains(e.target)) panel.hidden = true;
 });
+document.addEventListener('click', e => {  // "follow its price" on the back-again box: the same as that card's button
+  const b = e.target.closest('[data-follow-best]'); if (!b) return;
+  const [tn, i] = b.dataset.followBest.split(':');
+  const w = chat.querySelector(`.wrap[data-t="${tn}"][data-i="${i}"] .act.watch`); if (!w) return;
+  w.click();
+  if (!me) b.textContent = cfg.google_client_id ? t('signInToFollow') : t('error');
+});
 document.addEventListener('click', async e => {  // "follow price" on a result
   const btn = e.target.closest('.act.watch'); if (!btn) return;
   const w = btn.closest('.wrap'), p = shown[+w.dataset.t].results[+w.dataset.i], lbl = btn.querySelector('span');
@@ -1729,6 +1795,8 @@ document.addEventListener('click', async e => {  // "follow price" on a result
       p.watched = true;
     }
     btn.classList.toggle('on', p.watched); lbl.textContent = p.watched ? t('following') : t('follow');
+    const box = w.closest('.a')?.querySelector('.revisit');
+    if (box && p.watched) box.innerHTML = `<span>✓ ${L('تمام، هنبلّغك أول ما سعره ينزل. تقدر تشوف اللي بتتابعه من الجرس فوق.', 'Done: we’ll tell you when it drops. See what you follow under the bell above.')}</span>`;
   } catch (err) {
     if (err.status === 422 && typeof err.detail === 'string') { lbl.textContent = L('مش متاح', 'Not available'); toast(err.detail, 5000); }
     else lbl.textContent = t('error');
