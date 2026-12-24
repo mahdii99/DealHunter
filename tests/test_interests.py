@@ -1,0 +1,100 @@
+"""Interests picked at sign-up and deal alerts for those sections (app/interests.py)."""
+import time
+
+import pytest
+
+from app import accounts, db, interests, main
+from tests.test_accounts import _accounts_in_tmp, _signed_in  # noqa: F401  (the same temporary database)
+
+DAY = 86400
+
+
+def _deal(url, title, category, price, was, kind="drop", store="B.TECH"):
+    # "drop" = below our own 30-day low: a discount we measured ourselves
+    return {"url": url, "title": title, "category": category, "price": price, "was": was, "kind": kind,
+            "pct": round((was - price) / was * 100), "store": store}
+
+
+ROWS = [
+    _deal("https://s/a15", "Samsung Galaxy A15 128GB", "phones", 5000, 6000),
+    _deal("https://s/a25", "Samsung Galaxy A25 256GB", "phones", 8000, 9500),
+    _deal("https://s/dior", "Dior Sauvage 100ml", "perfumes", 4000, 5200),
+    _deal("https://s/tv", "Samsung 55 inch Smart TV", "flash", 15000, 18000),
+    _deal("https://s/claim", "Nike Air Max", "shoes", 3000, 6000, kind="store"),  # the store's word only
+]
+
+
+def test_groups_cover_only_real_sections_and_mixed_sections_go_by_title():
+    from app import catalog
+    known = set(catalog.CATEGORIES) | {"accessories"}
+    for g in interests.INTEREST_GROUPS:
+        assert set(g["cats"]) <= known, g["key"]
+    assert interests.groups_of(ROWS[0]) == ["phones"]
+    assert "electronics" in interests.groups_of(ROWS[3])  # a TV among the flash deals is for TV shoppers
+    assert interests.clean(["shoes", "nope", "phones", "shoes"]) == ["phones", "shoes"]
+
+
+def test_one_message_with_the_best_of_each_picked_section_in_turn():
+    now = time.time()
+    m = interests.message_for({"interests": ["phones", "perfumes"]}, ROWS, set(), now)
+    assert m["deals"] == ["https://s/a15", "https://s/dior", "https://s/a25"]  # phones, perfumes, then phones again
+    assert m["title"] == "3 عروض جديدة في موبايلات وتابلت وبرفانات"
+    assert "5,000" in m["body"] and "-17%" in m["body"] and "اتشيّكت" in m["body"]
+    assert m["url"] == "/deals"
+
+
+def test_store_claims_and_already_sent_deals_are_never_sent():
+    now = time.time()
+    assert interests.message_for({"interests": ["shoes"]}, ROWS, set(), now) is None  # unproven store discount
+    m = interests.message_for({"interests": ["phones"]}, ROWS, {"https://s/a15"}, now)
+    assert m["deals"] == ["https://s/a25"] and m["title"].startswith("عرض جديد في") and m["url"] == "/deals?cat=phones"
+    assert interests.message_for({"interests": []}, ROWS, set(), now) is None
+
+
+def test_frequency():
+    now = time.time()
+    assert interests.due({"deal_alerts": "instant"}, now - 60, now)
+    assert not interests.due({}, now - 3600, now) and interests.due({}, now - DAY, now)  # daily by default
+    assert not interests.due({"deal_alerts": "weekly"}, now - 3 * DAY, now)
+    assert not interests.due({"deal_alerts": "off"}, None, now)
+
+
+def test_settings_save_interests_and_alerts_go_once(monkeypatch):
+    c = _signed_in(monkeypatch)
+    d = c.patch("/api/me", json={"market": "EG", "prefs": {"interests": ["perfumes", "hack"], "deal_alerts": "weekly",
+                                                         "interests_asked": True}}).json()
+    p = d["user"]["prefs"]
+    assert p["interests"] == ["perfumes"] and p["deal_alerts"] == "weekly" and p["interests_asked"] is True
+    assert c.patch("/api/me", json={"prefs": {"deal_alerts": "hourly"}}).json()["user"]["prefs"]["deal_alerts"] == "weekly"
+    made = interests.make_all(ROWS)
+    assert len(made) == 1 and made[0]["kind"] == "deal" and "Dior" in made[0]["body"]
+    assert interests.make_all(ROWS) == []  # weekly: not again today (and Dior was already named)
+    notes = c.get("/api/notifications").json()["notifications"]
+    assert notes[0]["kind"] == "deal" and notes[0]["url"] == "/deals?cat=perfumes"
+    c.delete("/api/me")
+    assert accounts._db.run("SELECT COUNT(*) FROM interest_sent")[0][0] == 0  # deleting the account clears it
+
+
+def test_interests_list_counts_todays_measured_deals(monkeypatch):
+    async def now():
+        return {"checked_at": 1, "deals": ROWS}
+    monkeypatch.setattr(main, "_deals_now", now)
+    main._INTEREST_COUNTS.clear()
+    from fastapi.testclient import TestClient
+    d = TestClient(main.app).get("/api/interests").json()
+    by = {g["key"]: g["deals"] for g in d["groups"]}
+    assert by["phones"] == 2 and by["perfumes"] == 1 and by["shoes"] == 0 and by["electronics"] == 1
+    assert d["default"] == "daily" and "off" in d["frequencies"]
+
+
+def test_site_and_app_have_an_icon_for_every_section():
+    import re
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    site = (root / "static/index.html").read_text(encoding="utf-8")
+    icons = site[site.index("const INT_ICONS"):site.index("};", site.index("const INT_ICONS"))]
+    app = (root / "mobile/lib/screens/interests.dart").read_text(encoding="utf-8")
+    for key in interests.GROUP_KEYS:
+        assert re.search(rf"\b{key}:", icons), key
+        assert f"'{key}':" in app, key
+    assert list(interests.FREQUENCIES) == ["instant", "daily", "weekly", "off"]

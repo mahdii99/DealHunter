@@ -127,6 +127,12 @@ CREATE TABLE IF NOT EXISTS push_tokens (
     updated_at {FLOAT} NOT NULL
 );
 CREATE INDEX IF NOT EXISTS push_tokens_user ON push_tokens (user_id);
+CREATE TABLE IF NOT EXISTS interest_sent (
+    user_id TEXT NOT NULL,              -- a deal named to this shopper in a deals message (app/interests.py)
+    url TEXT NOT NULL,                  -- its product page: not named to them again for interests.SENT_DAYS
+    sent_at {FLOAT} NOT NULL
+);
+CREATE INDEX IF NOT EXISTS interest_sent_user ON interest_sent (user_id, sent_at);
 CREATE TABLE IF NOT EXISTS chats (
     id TEXT NOT NULL,                   -- made by the page (random), so it can save before the server answers
     user_id TEXT NOT NULL,
@@ -1501,6 +1507,10 @@ def usage_stats(days: int = 7, tz_minutes: int = 0, top: int = 25, *, since: flo
         "alerts": _db.run("SELECT COUNT(*) FROM notifications WHERE kind = 'price_drop' AND created_at > ? "
                           "AND created_at <= ?", WA)[0][0],
         "saved_chats": _db.run("SELECT COUNT(*) FROM chats")[0][0],
+        # picked sections at sign-up (app/interests.py) and the deals messages sent in the period
+        "interest_users": _db.run("SELECT COUNT(*) FROM users WHERE prefs LIKE ?", ('%"interests": ["%',))[0][0],
+        "deal_alerts": _db.run("SELECT COUNT(*) FROM notifications WHERE kind = 'deal' AND created_at > ? "
+                               "AND created_at <= ?", WA)[0][0],
     }
     feedback = _rows(f"SELECT at, kind, message, contact FROM feedback WHERE {W} ORDER BY at DESC LIMIT 20",
                      WA, "at kind message contact")

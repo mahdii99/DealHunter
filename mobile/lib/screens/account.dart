@@ -5,8 +5,10 @@ import '../api.dart';
 import '../format.dart';
 import '../session.dart';
 import '../theme.dart';
+import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import 'info.dart';
+import 'interests.dart';
 import '../notify.dart';
 import 'search.dart';
 
@@ -103,8 +105,10 @@ class _AccountScreenState extends State<AccountScreen> {
                 if (v == 'feedback' && mounted) _push(const FeedbackScreen());
                 if (v == 'delete') await _deleteAccount();
                 if (v == 'theme' && mounted) await pickTheme(context);
+                if (v == 'interests' && mounted) _push(const InterestsScreen());
               },
               itemBuilder: (_) => const [
+                PopupMenuItem(value: 'interests', child: Text('اهتماماتي: الأقسام اللي بتتابع عروضها')),
                 PopupMenuItem(value: 'theme', child: Text('المظهر: فاتح أو غامق')),
                 PopupMenuItem(value: 'out', child: Text('تسجيل الخروج')),
                 PopupMenuItem(value: 'feedback', child: Text('الشكاوى والمقترحات')),
@@ -227,14 +231,25 @@ class AlertsList extends StatelessWidget {
         return d['notifications'] as List? ?? [];
       },
       item: (c, n, _) => ListTile(
-        leading: Icon(n['kind'] == 'price_drop' ? Icons.trending_down_rounded : Icons.info_outline,
+        leading: Icon(
+            n['kind'] == 'price_drop'
+                ? Icons.trending_down_rounded
+                : n['kind'] == 'deal'
+                    ? Icons.local_offer_outlined
+                    : Icons.info_outline,
             color: n['seen'] == true ? null : Theme.of(c).colorScheme.primary),
         title: Text(n['title']?.toString() ?? '', style: TextStyle(fontWeight: n['seen'] == true ? null : FontWeight.w700)),
         subtitle: Text([n['body'], ago(asNum(n['created_at']))].where((x) => x != null && '$x'.isNotEmpty).join('\n')),
         isThreeLine: (n['body'] ?? '').toString().isNotEmpty,
         onTap: (n['url'] ?? '').toString().startsWith('http')
             ? () => openLink(c, goUrl(n['url'].toString(), q: 'alert'))
-            : null,
+            : (n['url'] ?? '').toString().startsWith('/deals')
+                ? () {
+                    // a deals message (app/interests.py): the deals tab
+                    Navigator.of(c).popUntil((r) => r.isFirst);
+                    goToTab.value = 1;
+                  }
+                : null,
       ),
     );
   }

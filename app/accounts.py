@@ -33,6 +33,9 @@ REGIONS = ("EG", "SA", "AE")
 # Preferences a shopper can save, with their defaults. Unknown keys sent by the page are ignored.
 PREFS = {
     "hide_unsure_shops": False,  # show only famous / trusted shops (trust 60+)
+    "interests": [],             # sections the shopper picked (app/interests.py INTEREST_GROUPS keys)
+    "deal_alerts": "daily",      # how often deals in those sections are sent: instant / daily / weekly / off
+    "interests_asked": False,    # the interests tiles were shown once (picked or skipped): not asked again
 }
 
 # The tables (users, watches, notifications) live in the same database as the prices: see app/db.py.
@@ -135,8 +138,22 @@ def _user(row) -> dict:
     uid, email, name, picture, mk, alerts, prefs, created = row
     saved = json.loads(prefs or "{}")
     return {"id": uid, "email": email, "name": name, "picture": picture, "market": mk,
-            "email_alerts": bool(alerts), "prefs": {k: saved.get(k, v) for k, v in PREFS.items()},
+            "email_alerts": bool(alerts), "prefs": {k: _pref(k, saved.get(k, v)) for k, v in PREFS.items()},
             "created_at": created}
+
+
+def _pref(key: str, value):
+    """A preference as its default's type; a bad value (an unknown section, a frequency we don't have) is dropped."""
+    default = PREFS[key]
+    if key == "interests":
+        from . import interests
+        return interests.clean(value if isinstance(value, (list, tuple)) else [])
+    if key == "deal_alerts":
+        from . import interests
+        return value if value in interests.FREQUENCIES else default
+    if isinstance(default, bool):
+        return bool(value)
+    return value
 
 
 def upsert_user(info: dict) -> dict:
@@ -168,7 +185,9 @@ def update_user(user_id: str, market: str | None = None, email_alerts: bool | No
     if email_alerts is not None:
         _db.run("UPDATE users SET email_alerts = ? WHERE id = ?", (int(bool(email_alerts)), user_id))
     if prefs:
-        merged = {**user["prefs"], **{k: type(PREFS[k])(v) for k, v in prefs.items() if k in PREFS}}
+        from . import interests
+        merged = {**user["prefs"], **{k: _pref(k, v) for k, v in prefs.items() if k in PREFS
+                                      and (k != "deal_alerts" or v in interests.FREQUENCIES)}}  # a bad one: kept as it was
         _db.run("UPDATE users SET prefs = ? WHERE id = ?", (json.dumps(merged), user_id))
     return get_user(user_id)
 
@@ -176,7 +195,8 @@ def update_user(user_id: str, market: str | None = None, email_alerts: bool | No
 def delete_user(user_id: str) -> None:
     """Everything we keep about a shopper goes (the "delete my account" button)."""
     for table, col in (("notifications", "user_id"), ("watches", "user_id"), ("chats", "user_id"),
-                       ("push_tokens", "user_id"), ("visitor_accounts", "user_id"), ("users", "id")):
+                       ("push_tokens", "user_id"), ("visitor_accounts", "user_id"), ("interest_sent", "user_id"),
+                       ("users", "id")):
         _db.run(f"DELETE FROM {table} WHERE {col} = ?", (user_id,))
 
 
@@ -364,14 +384,15 @@ def email_enabled() -> bool:
     return bool(os.getenv("BREVO_API_KEY") and os.getenv("MAIL_FROM"))
 
 
-async def send_email(client: httpx.AsyncClient, to: str, name: str, subject: str, text: str, url: str = "") -> bool:
+async def send_email(client: httpx.AsyncClient, to: str, name: str, subject: str, text: str, url: str = "",
+                     label: str = "افتح صفحة المنتج") -> bool:
     """Through Brevo's free plan (300 emails/day, no card). Render's free plan blocks SMTP ports, so Gmail SMTP
     won't work there; an HTTP email API does."""
     if not email_enabled():
         return False
-    link = f'<p><a href="{_esc(affiliate.link(url))}">افتح صفحة المنتج</a></p>' if url.startswith(("https://", "http://")) else ""
+    link = f'<p><a href="{_esc(affiliate.link(url))}">{_esc(label)}</a></p>' if url.startswith(("https://", "http://")) else ""
     html = (f'<div dir="rtl" style="font-family:Tahoma,sans-serif"><p>أهلاً {_esc(name)}،</p>'
-            f'<p>{_esc(text)}</p>{link}<p style="color:#888">Catchna - تقدر تقفل إيميلات التنبيه من الإعدادات في الموقع.</p></div>')
+            f'<p>{_esc(text).replace(chr(10), "<br>")}</p>{link}<p style="color:#888">Catchna - تقدر تقفل إيميلات التنبيه من الإعدادات في الموقع.</p></div>')
     try:
         r = await client.post("https://api.brevo.com/v3/smtp/email", timeout=15,
                               headers={"api-key": os.environ["BREVO_API_KEY"], "accept": "application/json"},

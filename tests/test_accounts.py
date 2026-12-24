@@ -74,7 +74,7 @@ def test_signup_region_and_preferences(monkeypatch):
     d = c.patch("/api/me", json={"market": "SA", "email_alerts": False, "prefs": {"hide_unsure_shops": True,
                                                                                     "unknown": True}}).json()
     assert d["user"]["market"] == "SA" and d["user"]["email_alerts"] is False
-    assert d["user"]["prefs"] == {"hide_unsure_shops": True}
+    assert d["user"]["prefs"]["hide_unsure_shops"] is True and "unknown" not in d["user"]["prefs"]
     # Saudi search isn't live yet: told so in a notification
     notes = c.get("/api/notifications").json()
     assert notes["unseen"] == 1 and "السعودية" in notes["notifications"][0]["title"]
