@@ -44,7 +44,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -134,8 +134,11 @@ async def _lifespan(app):
     _later(_load_saved_state())
     watch = asyncio.create_task(_watch_event_loop())
     clock = asyncio.create_task(_clock()) if clock_wanted() else None
+    shelf_watch = asyncio.create_task(_shelf_watch()) if clock_wanted() else None
     yield
     watch.cancel()
+    if shelf_watch:
+        shelf_watch.cancel()
     if clock:
         clock.cancel()
     await asyncio.to_thread(agent.llm.flush_usage)  # today's LLM counts, so a restart doesn't forget them
@@ -1132,6 +1135,7 @@ async def _chat_turn(turn: ChatTurn, client: str | None = None, user: dict | Non
         with agent.llm.live():  # background LLM work (cron jobs) waits while a shopper waits
             d = await _chat_turn_in_market(turn, client, USER_DAILY_LIMIT if user and USER_DAILY_LIMIT else DAILY_LIMIT)
     finally:
+        agent.end_instant()
         market.reset(token)
     used = agent.llm.usage()  # this turn's own calls (a saved answer served again carries its first run's count)
     d["llm_usage"] = {"calls": used["calls"], "tokens": used["tokens"], "cached": used.get("cached", 0),
@@ -1284,6 +1288,8 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     plan_key = (PLAN_VERSION + db.BUILD + ("en:" if answer_lang.english() else "")  # (each version plans anew)
                 + db.cache_key(newest, market.current().code)
                 if len(users) == len(messages) == 1 and not turn.shown and not turn.request and not rng else "")
+    if len(users) == len(messages) == 1 and not turn.shown and not turn.request and not rng and not DEMO:
+        agent.start_instant(newest)  # one model named: its cheapest offers in the small stores, while this is planned
     if agent.NO_LLM.get():
         log.info("chat: the live check asks for the answer with no model")
         failed = agent.llm.LLMError(details="no model (live check)")
@@ -2204,6 +2210,13 @@ async def _clock() -> None:
             _CLOCK["rounds"] += 1
             await _keep_awake(client)  # a long job ran: the site's own address is asked again right away
             await asyncio.sleep(CLOCK_EVERY)
+
+
+async def _shelf_watch() -> None:
+    """The small stores' price lists (app/shelf.py): the newest file taken at the start, then looked for every half hour."""
+    while True:
+        await asyncio.to_thread(shelf.refresh, True)
+        await asyncio.sleep(shelf.CHECK_EVERY if shelf.ready() else 180)  # (none yet, or caught while it was replaced)
 
 
 def clock_wanted() -> bool:

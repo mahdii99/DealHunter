@@ -1,0 +1,40 @@
+# Reads the small stores' own public product lists (app/shelf.py) into one file, kept on the "shelf-latest" release.
+# The site downloads it when it changed and searches it in milliseconds. Free: nothing of this runs on the server.
+name: shelf prices
+on:
+  schedule:
+    - cron: "41 1,5,9,13,17,21 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [app/shelf.py, scripts/build_shelf.py, .github/workflows/shelf.yml]
+concurrency:
+  group: shelf
+permissions:
+  contents: write
+jobs:
+  shelf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -q -r requirements.txt
+      - name: Read the stores
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p out
+          # the last file: a store that doesn't answer now keeps its products of the last day
+          gh release download shelf-latest -p shelf.db.gz -D out || echo "no earlier file"
+          python -m scripts.build_shelf out/shelf.db.gz
+      - name: Put it on the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view shelf-latest >/dev/null 2>&1 || gh release create shelf-latest --prerelease \
+            --title "Store price list" --notes "The stores' public prices the site searches. Replaced every few hours."
+          gh release upload shelf-latest out/shelf.db.gz --clobber

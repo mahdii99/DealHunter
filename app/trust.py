@@ -38,7 +38,8 @@ NOT_STORES = ("youtube.com", "facebook.com", "instagram.com", "tiktok.com", "wik
               # chat links ("order on WhatsApp" buttons on a shop's cards): a message, not a product page
               "wa.me", "whatsapp.com", "t.me", "telegram.me", "m.me", "messenger.com",
               # price-comparison sites: they list other stores' prices, you can't buy there
-              "pricena.com", "yaoota.com", "pricearena.com", "pricecheck.com", "priceoye.com", "compare.eg")
+              "pricena.com", "yaoota.com", "pricearena.com", "pricecheck.com", "priceoye.com", "compare.eg", "price-engine.com",
+              "arkhasfeen.com", "pricelens.store")
 
 
 def domain(url: str) -> str:
@@ -52,7 +53,15 @@ def _match(host: str, d: str) -> bool:
 
 # Display names of other shops our price list reads (app/catalog.py): named on the deals page, not searched as a group.
 STORE_NAMES = {"kimostore.net": "Kimo Store", "cairosales.com": "Cairo Sales", "tradelinestores.com": "Tradeline",
-               "dreamstores-eg.com": "Dream Stores", "myxprs.com": "XPRS", "ennap.com": "ENNAP"}
+               "dreamstores-eg.com": "Dream Stores", "myxprs.com": "XPRS", "ennap.com": "ENNAP",
+               # the shelf's shops (app/shelf.py)
+               "softlink-eg.com": "SoftLink", "elhodatell.com": "El Hoda Tell", "techmartme.com": "Tech Mart",
+               "pctech-eg.com": "PC Tech", "solidhardware.store": "Solid Hardware", "evotecheg.com": "EvoTech",
+               "compunilestore.com": "CompuNile", "compu-station.com": "Compu Station", "tpc-store.com": "TPC Store",
+               "vstore1.com": "V Store", "barakacomputer.net": "Baraka Computer", "meststores.com": "MEST Stores",
+               "alarabiya-computer.com": "Al Arabiya Computer", "wifigroup.shop": "WiFi Group",
+               "shikostore.com": "Shiko Store", "tharaastore.com": "Tharaa Store", "planetgate.net": "Planet Gate",
+               "moreshopping.com": "More Shopping", "smartkoshk.com": "Smart Koshk", "ahw.store": "AHW Store"}
 
 
 def store_name(url: str) -> str:
