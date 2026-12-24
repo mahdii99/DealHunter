@@ -12,7 +12,8 @@ from app.models import Product
 from app.stores import shopify
 
 URL = "https://dreamstores-eg.com/products/anker-soundcore-c30i"
-PAGE = ('<html><head><link href="https://dreamstores-eg.com/cdn/shop/t/1/x.css"></head><body><h1>Anker SoundCore C30I</h1>'
+PAGE = ('<html><head><link href="https://dreamstores-eg.com/cdn/shop/t/1/x.css">'
+        '<script>Shopify.currency = {"active":"EGP","rate":"1.0"};</script></head><body><h1>Anker SoundCore C30I</h1>'
         '<span class="price">LE 2,580.00 EGP</span><span class="badge price__badge-sold-out">Sold out</span>'
         '<script type="application/ld+json">{"@type": "Product", "name": "Anker SoundCore C30I", "url": "' + URL + '",'
         '"offers": [{"@type": "Offer", "availability": "http://schema.org/InStock", "price": 2580.0}]}</script></body></html>')

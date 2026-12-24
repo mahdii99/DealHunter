@@ -3029,26 +3029,34 @@ SHOP_CURRENCY_HOURS = 24
 _SHOP_CURRENCY: dict[str, tuple[str | None, float]] = {}
 
 
+SHOP_MONEY_UNKNOWN = "unknown"  # the home page didn't open or names no currency: not shown either
+SHOP_MONEY_RETRY_HOURS = 1
+
+
 async def _foreign_shop(client: httpx.AsyncClient, url: str) -> str | None:
-    """The currency of a shop that sells in another country's money (its home page says so: "EUR"), else None.
+    """None only when the shop's home page shows it sells in Egyptian pounds; else the currency it sells in ("EUR"),
+    or SHOP_MONEY_UNKNOWN when that can't be told (the page didn't open, robots.txt closes it, it names no currency).
     A Shopify shop's own product data (".js", products.json) carries bare numbers with no currency, so a European
     shop's 44.95 € read as 44.95 EGP (live 2026-12-24: dfvmobile.store belt holsters shown at 25-45 ج.م for "جراب
-    بوكو M4 Pro"). Stores we know are Egyptian aren't asked; the answer is kept a day per shop. None on any failure."""
+    بوكو M4 Pro"). A price whose money we can't confirm is never shown as pounds: unknown counts as foreign. Stores we
+    know are Egyptian aren't asked; an answer is kept a day per shop, an unknown one an hour."""
     if trust.is_known(url):
         return None
     host = trust.domain(url)
-    if (got := _SHOP_CURRENCY.get(host)) and time.time() - got[1] < SHOP_CURRENCY_HOURS * 3600:
+    if (got := _SHOP_CURRENCY.get(host)) and time.time() - got[1] < (
+            SHOP_MONEY_RETRY_HOURS if got[0] == SHOP_MONEY_UNKNOWN else SHOP_CURRENCY_HOURS) * 3600:
         return got[0]
     home = f"{urlparse(url).scheme or 'https'}://{urlparse(url).netloc}/"
-    cur = None
+    cur = SHOP_MONEY_UNKNOWN
     try:
         if await fetchers.robots_allows(client, home):
             r = await client.get(home, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
             if r.status_code == 200:
-                cur = await asyncio.to_thread(extract_mod.foreign_currency, r.text)
+                cur = await asyncio.to_thread(extract_mod.shop_currency, r.text) or SHOP_MONEY_UNKNOWN
     except Exception as e:
         log.info("agent: %s home page: %s", host, type(e).__name__)
-        return None
+    local = {a.upper() for a in market.current().currency_aliases} | {market.current().currency.upper()}
+    cur = None if cur.upper() in local else cur
     _SHOP_CURRENCY[host] = (cur, time.time())
     if cur:
         log.info("agent: %s sells in %s: its offers are left out", host, cur)

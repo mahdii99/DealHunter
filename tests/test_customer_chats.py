@@ -267,3 +267,27 @@ def test_an_accessorys_alternatives_are_accessories(monkeypatch):
     assert got and all("Case" in p.title for p in got)
     got = asyncio.run(agent._other_models_instead("Poco M4 Pro 5G", "Poco M4 Pro 5G", None, None, found=[phone, case]))
     assert all("Case" not in p.title for p in got)
+
+
+def test_a_shop_whose_money_cant_be_told_is_not_shown(monkeypatch):
+    """Review of #442: unknown money (home page closed, no currency named) must not pass as pounds."""
+    pages = {"https://eg-shop.example/": '<script>Shopify.currency = {"active":"EGP","rate":"1.0"};</script>',
+             "https://blank.example/": "<html>no money named</html>"}
+
+    class Resp:
+        def __init__(self, text):
+            self.status_code, self.text = (200, text) if text is not None else (500, "")
+
+    class Client:
+        async def get(self, url, **kw):
+            return Resp(pages.get(url))
+
+    async def allowed(client, url):
+        return url != "https://closed.example/"
+    monkeypatch.setattr(agent.fetchers, "robots_allows", allowed)
+    agent._SHOP_CURRENCY.clear()
+    ask = lambda u: asyncio.run(agent._foreign_shop(Client(), u))  # noqa: E731
+    assert ask("https://eg-shop.example/products/a") is None  # sells in pounds: shown
+    assert ask("https://blank.example/products/a") == agent.SHOP_MONEY_UNKNOWN
+    assert ask("https://closed.example/products/a") == agent.SHOP_MONEY_UNKNOWN
+    assert ask("https://down.example/products/a") == agent.SHOP_MONEY_UNKNOWN  # (500)
