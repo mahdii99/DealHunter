@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'screens/account.dart';
 import 'screens/brands.dart';
 import 'screens/deals.dart';
+import 'screens/interests.dart';
 import 'screens/prices.dart';
 import 'screens/search.dart';
 import 'notify.dart';
@@ -75,6 +76,8 @@ class _HomeState extends State<Home> {
     goToTab.addListener(_toTab);
     PhoneAlerts.openAlerts.addListener(_toAlerts); // a tapped notification opens the alerts list
     PhoneAlerts.checkLaunch().catchError((_) {});
+    Session.instance.addListener(_askInterests); // signed in for the first time: which sections they like
+    _askInterests();
     // while the app is open: the bell's count and a notification for a new alert, every 2 minutes
     _alerts = Timer.periodic(const Duration(minutes: 2), (_) => Session.instance.checkAlerts());
     newerBuild().then((yes) {
@@ -102,6 +105,18 @@ class _HomeState extends State<Home> {
     });
   }
 
+  bool _askedInterests = false;
+
+  void _askInterests() {
+    if (_askedInterests || !Session.instance.needsInterests || !mounted) return;
+    _askedInterests = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const InterestsScreen(first: true)));
+      }
+    });
+  }
+
   void _toSearch() {
     if (openSearchWith.value != null && mounted) setState(() => _tab = 0);
   }
@@ -112,6 +127,7 @@ class _HomeState extends State<Home> {
     openSearchWith.removeListener(_toSearch);
     goToTab.removeListener(_toTab);
     PhoneAlerts.openAlerts.removeListener(_toAlerts);
+    Session.instance.removeListener(_askInterests);
     _alerts?.cancel();
     super.dispose();
   }

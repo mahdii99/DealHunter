@@ -44,7 +44,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, interests, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -2822,7 +2822,24 @@ def me(request: Request):
 class Settings(BaseModel):
     market: str | None = Field(None, pattern="^(EG|SA|AE)$")
     email_alerts: bool | None = None
-    prefs: dict[str, bool] | None = None
+    prefs: dict[str, bool | str | list[str]] | None = None
+
+
+_INTEREST_COUNTS: dict = {}
+
+
+@app.get("/api/interests")
+async def interests_list():
+    """The sections a shopper can pick at sign-up and in settings (app/interests.py), each with how many deals we
+    measured in it today (the tiles say "12 عرض النهارده"), and the alert frequencies."""
+    got = await _deals_now() or {}
+    key = (got.get("checked_at"), len(got.get("deals") or []))
+    if _INTEREST_COUNTS.get("key") != key:  # the list changes twice a day: counted once per list
+        _INTEREST_COUNTS.update(key=key, n=await asyncio.to_thread(interests.counts, got.get("deals") or []))
+    n = _INTEREST_COUNTS["n"]
+    return {"groups": [{"key": g["key"], "ar": g["ar"], "en": g["en"], "deals": n.get(g["key"], 0)}
+                       for g in interests.INTEREST_GROUPS],
+            "frequencies": list(interests.FREQUENCIES), "default": interests.DEFAULT_FREQUENCY}
 
 
 @app.patch("/api/me")
@@ -3167,7 +3184,26 @@ async def _build_deals() -> dict:
         await asyncio.to_thread(give_back_memory)
     _later(keep_deal_pictures(before))  # every card's picture saved by us, shown from our copy (_pic)
     _later(_quiet(_post_telegram()))  # today's digest on the Telegram channel, when it's set up (app/telegram.py)
+    _later(_quiet(_alert_interests()))  # each shopper: the new deals in the sections they picked (app/interests.py)
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
+
+
+async def _alert_interests() -> int:
+    """The new deals list to the shoppers who picked its sections: a notification in the bell, on the phone, and an
+    email when they allowed alert emails. One message per shopper at most, as often as they chose."""
+    got = await asyncio.to_thread(deals.current)
+    made = await _db(interests.make_all, got.get("deals") or [], market.current().code, default=[]) or []
+    site = (os.getenv("SITE_URL") or "https://catchna.com").rstrip("/")
+    for n in made:
+        if n["email_alerts"] and accounts.email_enabled():
+            await accounts.send_email(_mail_client, n["email"], n["name"], n["title"], n["body"], site + n["url"],
+                                      label="شوف العروض")
+        if push.enabled():
+            try:
+                await push.send(_mail_client, n)
+            except Exception:
+                log.exception("push failed")
+    return len(made)
 
 
 async def _post_telegram() -> None:

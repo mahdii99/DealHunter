@@ -62,6 +62,17 @@ class Session extends ChangeNotifier {
     } catch (_) {}
   }
 
+  /// The interests tiles were never shown to this account (picked or skipped): the app asks once.
+  bool get needsInterests => user != null && (user!['prefs'] as Map?)?['interests_asked'] != true;
+
+  /// Saves preferences (interests, how often deals are sent) like the site's settings.
+  Future<void> savePrefs(Map<String, dynamic> prefs) async {
+    final d = await Api.instance.patch('/api/me', {'prefs': prefs});
+    final u = d is Map ? d['user'] : null;
+    if (u is Map) user = u.cast<String, dynamic>();
+    notifyListeners();
+  }
+
   Future<void> loadWatches() async {
     try {
       final list = await Api.instance.watches();

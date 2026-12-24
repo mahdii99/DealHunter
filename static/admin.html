@@ -727,6 +727,7 @@ function draw() {
   $('#accounts').innerHTML = table([
     ['حسابات كلهم', a.users], ['حسابات جديدة في المدة دي', a.new_users], ['سجلوا دخول في المدة دي', a.active_users],
     ['منتجات بيتابعوا سعرها', a.watches], ['تنبيهات نزول سعر اتبعتت في المدة دي', a.alerts], ['محادثات محفوظة', a.saved_chats],
+    ['اختاروا أقسام يتابعوا عروضها', a.interest_users ?? 0], ['إشعارات عروض الأقسام اتبعتت في المدة دي', a.deal_alerts ?? 0],
     ['مواقع متقفلة (مش بتفتح)', data.blocked_sites]].map(([k, n]) => ({k, n})),
     [['', r => `<td>${r.k}</td>`], ['', r => `<td class="n">${num(r.n)}</td>`]]);
   // feedback

@@ -444,6 +444,33 @@
   .regions button { min-height:48px; padding:0 12px; border-radius:12px; font-size:16px; background:var(--bg); border:1px solid var(--border); }
   .regions button.on { border-color:var(--accent); color:var(--ink); font-weight:700; }
   .regions small { color:var(--muted); font-size:12px; }
+  /* interests: big tiles at sign-up and in settings (app/interests.py) */
+  .ints { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; margin:14px 0 10px; }
+  .ints button { position:relative; display:grid; justify-items:center; align-content:start; gap:6px; min-height:104px; padding:12px 6px 10px;
+    border-radius:14px; background:var(--bg); border:1.5px solid var(--border); color:var(--text); font-size:13px; font-weight:600; line-height:1.3;
+    text-align:center; transition:border-color .15s, background .15s, transform .15s; }
+  .ints button:hover { transform:translateY(-1px); border-color:var(--border2); }
+  .ints .ic { display:grid; place-items:center; width:44px; height:44px; border-radius:50%; background:var(--soft); color:var(--ink); }
+  .ints small { color:var(--muted); font-size:11px; font-weight:500; }
+  .ints button[aria-pressed="true"] { border-color:var(--accent); background:var(--soft); color:var(--ink); }
+  .ints button[aria-pressed="true"] .ic { background:var(--accent); color:var(--on-accent); }
+  .ints button[aria-pressed="true"]::after { content:"✓"; position:absolute; top:6px; inset-inline-end:8px; width:20px; height:20px; border-radius:50%;
+    background:var(--accent); color:var(--on-accent); font-size:12px; line-height:20px; }
+  .ints-freq { display:grid; gap:6px; font-size:13px; }
+  .ints-freq .seg button { min-height:40px; border-radius:10px; font-size:13px; background:var(--bg); border:1px solid var(--border); }
+  .ints-freq .seg button[aria-checked="true"] { border-color:var(--accent); background:var(--soft); color:var(--ink); font-weight:700; }
+  .ints-note { font-size:12px; color:var(--muted); line-height:1.6; margin:8px 0 0; }
+  .ints-acts { display:flex; gap:8px; margin:14px -24px -24px; padding:12px 24px 24px; position:sticky; bottom:-24px; background:var(--card);
+    border-top:1px solid var(--border); }
+  #interests .dialog { max-width:680px; }
+  @media (min-width:620px) { #interests .ints { grid-template-columns:repeat(5, minmax(0, 1fr)); } }
+  .ints-acts .primary { flex:1; height:48px; }
+  .ints-acts .btn:not(.primary) { height:48px; padding:0 18px; }
+  .set .ints { grid-template-columns:repeat(2, minmax(0, 1fr)); margin:4px 0; }
+  .set .ints button { min-height:0; grid-template-columns:auto 1fr; justify-items:start; text-align:start; align-items:center; padding:8px; font-size:12px; }
+  .set .ints .ic { width:30px; height:30px; } .set .ints .ic svg { width:16px; height:16px; }
+  .set .ints small, .set .ints button::after { display:none; }
+  @media (max-width:380px) { .ints { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
   @media (max-width:760px) {
     .acct .me span.nm { display:none; }
     .acct .me { width:40px; height:40px; padding:0; border-radius:11px; }
@@ -648,6 +675,20 @@
   </div>
 </div>
 
+<!-- after sign-up (and once for older accounts): which sections do you care about? deals in them are sent -->
+<div class="overlay" id="interests" hidden>
+  <div class="scrim"></div>
+  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="iTitle">
+    <h2 class="display" id="iTitle" data-t="intTitle"></h2>
+    <p class="sub" data-t="intSub"></p>
+    <div class="ints" id="intsBox" role="group" data-t-aria="intTitle"></div>
+    <div class="ints-freq"><span data-t="intHowOften"></span><div class="seg" role="radiogroup" id="intsFreq"></div></div>
+    <p class="ints-note" data-t="intNote"></p>
+    <div class="ints-acts"><button class="btn" type="button" id="intsSkip" data-t="intSkip"></button>
+      <button class="btn primary" type="button" id="intsSave" disabled></button></div>
+  </div>
+</div>
+
 <script>
 // ---------- UI text (the agent's own answers stay in Arabic) ----------
 const T = {
@@ -675,7 +716,11 @@ const T = {
     fbThanksSub: 'هنراجعها في أقرب وقت، ولو سبت وسيلة تواصل هنرد عليك.', ok: 'تمام',
     dealsLink: 'أحسن العروض النهارده', couponsLink: 'أكواد الخصم', dealsBtn: 'شوف أحسن العروض النهارده', dealsShort: 'العروض', pricesShort: 'مؤشر الأسعار', pricesLink: 'مؤشر أسعار السوق', guidesLink: 'أدلة الشراء', storesLink: 'المتاجر وأسعارها', forStores: 'عندك متجر؟', pricesBtn: 'أسعار السوق النهارده: تلفزيونات وموبايلات وأجهزة', about: 'عن الموقع', contact: 'تواصل معانا', privacy: 'الخصوصية', terms: 'شروط الاستخدام', follow: 'تابع السعر', following: 'بتتابعه', signInToFollow: 'سجّل دخول بجوجل فوق عشان نبلغك',
     hello: 'أهلاً', whereShop: 'انت بتشتري منين؟ هندورلك في متاجر بلدك وبعملتها.', mailAlerts: 'ابعتلي إيميل لما سعر منتج بتابعه ينزل',
-    letsGo: 'يلا نبدأ', notes: 'الإشعارات', notesOut: 'دوس "تابع السعر" على أي منتج، وأول ما سعره ينزل هنبلغك هنا وعلى إيميلك. سجّل دخولك بجوجل عشان نقدر نبلغك.', watches: 'بتتابعها', settings: 'الإعدادات', account: 'حسابك', wait: 'ثانية...',
+    letsGo: 'يلا نبدأ', intTitle: 'إيه اللي يهمك تشتريه؟', intSub: 'اختار الأقسام اللي بتحبها، وأول ما نلاقي فيها خصم حقيقي هنبعتلك إشعار.',
+    intHowOften: 'نبعتلك كل قد إيه؟', freq_instant: 'أول ما نلاقي', freq_daily: 'مرة في اليوم', freq_weekly: 'مرة في الأسبوع', freq_off: 'متبعتش',
+    intNote: 'بنبعت بس الخصومات اللي اتأكدنا منها بنفسنا من تاريخ السعر، مش أي «خصم» المتجر بيكتبه. تقدر تغيّر اختياراتك من الإعدادات في أي وقت.',
+    intSkip: 'بعدين', intSave: 'احفظ', intSaveN: n => `تابع ${n === 1 ? 'القسم ده' : n === 2 ? 'القسمين دول' : n + (n <= 10 ? ' أقسام' : ' قسم')}`, intDeals: n => !n ? '' : (n === 1 ? 'عرض واحد' : n === 2 ? 'عرضين' : n + (n <= 10 ? ' عروض' : ' عرض')) + ' النهارده',
+    intSettings: 'الأقسام اللي بتتابع عروضها', intSaved: 'تمام! هنبعتلك أحسن العروض في الأقسام دي.', notes: 'الإشعارات', notesOut: 'دوس "تابع السعر" على أي منتج، وأول ما سعره ينزل هنبلغك هنا وعلى إيميلك. سجّل دخولك بجوجل عشان نقدر نبلغك.', watches: 'بتتابعها', settings: 'الإعدادات', account: 'حسابك', wait: 'ثانية...',
     noNotes: 'مفيش إشعارات لسه. دوس «تابع السعر» على أي منتج وهنبلغك هنا أول ما سعره ينزل.', noWatches: 'مش بتتابع حاجة لسه.',
     cancelWatch: 'إلغاء', nowAt: 'دلوقتي', was: 'كان', yourRegion: 'بلدك', onlyTrusted: 'وريني المتاجر المشهورة والموثوقة بس',
     logout: 'تسجيل خروج', deleteMe: 'امسح حسابي وكل بياناتي', sureDelete: 'متأكد؟ هنمسح حسابك والمنتجات اللي بتتابعها والإشعارات.',
@@ -715,7 +760,11 @@ const T = {
     fbThanksSub: 'We’ll review it soon, and reply if you left a way to reach you.', ok: 'Done',
     dealsLink: 'Today’s best deals', couponsLink: 'Promo codes', dealsBtn: 'See today’s best deals', dealsShort: 'Deals', pricesShort: 'Price index', pricesLink: 'Market price index', guidesLink: 'Buying guides (Arabic)', storesLink: 'Stores (Arabic)', forStores: 'List your store (Arabic)', pricesBtn: 'Today’s market prices: TVs, phones, appliances', about: 'About', contact: 'Contact', privacy: 'Privacy', terms: 'Terms', follow: 'Follow price', following: 'Following', signInToFollow: 'Sign in with Google above to get alerts',
     hello: 'Welcome', whereShop: 'Where do you shop? We’ll search your country’s stores in its currency.', mailAlerts: 'Email me when a followed product gets cheaper',
-    letsGo: 'Let’s go', notes: 'Notifications', notesOut: 'Tap “Follow price” on any product and we’ll tell you here and by email as soon as it drops. Sign in with Google so we can tell you.', watches: 'Following', settings: 'Settings', account: 'Your account', wait: 'One moment...',
+    letsGo: 'Let’s go', intTitle: 'What do you like to shop for?', intSub: 'Pick the sections you care about, and we’ll notify you as soon as we find a real discount in them.',
+    intHowOften: 'How often?', freq_instant: 'Right away', freq_daily: 'Once a day', freq_weekly: 'Once a week', freq_off: 'Never',
+    intNote: 'We only send discounts we verified ourselves from price history, not every “sale” a store claims. Change your picks in settings any time.',
+    intSkip: 'Later', intSave: 'Save', intSaveN: n => `Follow ${n} section${n === 1 ? '' : 's'}`, intDeals: n => n ? `${n} deal${n === 1 ? '' : 's'} today` : '',
+    intSettings: 'Sections you get deals for', intSaved: 'Done! We’ll send you the best deals in these sections.', notes: 'Notifications', notesOut: 'Tap “Follow price” on any product and we’ll tell you here and by email as soon as it drops. Sign in with Google so we can tell you.', watches: 'Following', settings: 'Settings', account: 'Your account', wait: 'One moment...',
     noNotes: 'No notifications yet. Tap “Follow price” on any product and we’ll tell you here when it drops.', noWatches: 'You’re not following anything yet.',
     cancelWatch: 'Remove', nowAt: 'now', was: 'was', yourRegion: 'Your country', onlyTrusted: 'Show only well-known and trusted stores',
     logout: 'Sign out', deleteMe: 'Delete my account and all my data', sureDelete: 'Sure? This deletes your account, followed products and notifications.',
@@ -1711,6 +1760,64 @@ function signedIn(d) {
   if (first) { drawChats(); if (turns.length) saveChat(); }  // the chat started before signing in is kept too
   if (me && me.market && markets.some(m => m.code === me.market)) { marketCode = me.market; drawRegion(); }
   if (me && !me.market) welcome();
+  else if (me && !me.prefs.interests_asked && $('#interests').hidden && !askedInterests) { askedInterests = true; askInterests(); }
+}
+// ---------- interests: sections the shopper follows deals of (app/interests.py) ----------
+let askedInterests = false, intGroups = null;
+const INT_ICONS = {
+  phones: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>',
+  computers: '<rect x="4" y="4" width="16" height="11" rx="1.5"/><path d="M2 19h20"/>',
+  electronics: '<rect x="2" y="5" width="20" height="13" rx="2"/><path d="M8 21h8"/>',
+  appliances: '<rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="13" r="4.5"/><path d="M8 6h.01M11 6h.01"/>',
+  kitchen: '<path d="M4 10h16v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path d="M2 10h20M9 6V4M15 6V4"/>',
+  accessories: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1v-6h3zM3 19a2 2 0 0 0 2 2h1v-6H3z"/>',
+  fashion: '<path d="M20.4 3.5 16 2a4 4 0 0 1-8 0L3.6 3.5a2 2 0 0 0-1.3 2.2l.6 3.5a1 1 0 0 0 1 .8H6v10a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V10h2.1a1 1 0 0 0 1-.8l.6-3.5a2 2 0 0 0-1.3-2.2z"/>',
+  shoes: '<path d="M3 16V9l4-1 3 3 5 1.5 5 2a2 2 0 0 1 1 1.8V17H3z"/><path d="M3 20h18"/>',
+  perfumes: '<rect x="6" y="9" width="12" height="13" rx="2"/><path d="M10 9V6h4v3M9 3h6"/>',
+  beauty: '<path d="M9 22h6V11H9z"/><path d="M10 11V6l4-3v8"/>',
+  kids: '<circle cx="12" cy="9" r="6"/><path d="M12 15l-1.2 2h2.4zM12 17v5"/>',
+  gaming: '<rect x="2" y="6" width="20" height="12" rx="6"/><path d="M6 12h4M8 10v4M15 12h.01M18 10h.01"/>',
+  sports: '<path d="M6 7v10M18 7v10M3 9v6M21 9v6M6 12h12"/>',
+  grocery: '<circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2 3h3l2.7 12.4a2 2 0 0 0 2 1.6h7.7a2 2 0 0 0 2-1.6L21 7H6"/>',
+  auto: '<path d="M5 17h14v-5l-2-5H7l-2 5z"/><circle cx="8" cy="17" r="2"/><circle cx="16" cy="17" r="2"/><path d="M5 12h14"/>',
+};
+async function interestGroups() {
+  if (!intGroups) intGroups = await api('/api/interests');
+  return intGroups;
+}
+function intTiles(groups, picked) {
+  return groups.map(g => `<button type="button" data-int="${esc(g.key)}" aria-pressed="${picked.includes(g.key)}">` +
+    `<span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${INT_ICONS[g.key] || ''}</svg></span>` +
+    `<span>${esc(lang === 'ar' ? g.ar : g.en)}</span><small>${esc(t('intDeals')(g.deals))}</small></button>`).join('');
+}
+function intFreqs(d, cur, withOff) {
+  return d.frequencies.filter(f => withOff || f !== 'off').map(f =>
+    `<button type="button" role="radio" data-freq="${f}" aria-checked="${f === cur}">${t('freq_' + f)}</button>`).join('');
+}
+async function settingsInterests() {  // the same tiles in settings, small: change them any time
+  let d; try { d = await interestGroups(); } catch (e) { return ''; }
+  const picked = me.prefs.interests || [];
+  return `<div><div style="margin-bottom:4px">${t('intSettings')}</div><div class="ints" id="sints">${intTiles(d.groups, picked)}</div>
+    <div class="ints-freq"><span>${t('intHowOften')}</span><div class="seg" role="radiogroup" id="sfreq">${intFreqs(d, me.prefs.deal_alerts || d.default, true)}</div></div></div>`;
+}
+async function askInterests() {
+  let d; try { d = await interestGroups(); } catch (e) { return; }
+  const box = $('#intsBox'), freq = $('#intsFreq'), save = $('#intsSave');
+  let picked = [...(me.prefs.interests || [])], often = me.prefs.deal_alerts && me.prefs.deal_alerts !== 'off' ? me.prefs.deal_alerts : d.default;
+  const draw = () => {
+    box.innerHTML = intTiles(d.groups, picked); freq.innerHTML = intFreqs(d, often, false);
+    save.disabled = !picked.length; save.textContent = picked.length ? t('intSaveN')(picked.length) : t('intSave');
+  };
+  box.onclick = e => { const b = e.target.closest('[data-int]'); if (!b) return;
+    const k = b.dataset.int; picked = picked.includes(k) ? picked.filter(x => x !== k) : [...picked, k]; draw(); };
+  freq.onclick = e => { const b = e.target.closest('[data-freq]'); if (b) { often = b.dataset.freq; draw(); } };
+  const done = async prefs => {
+    $('#interests').hidden = true;
+    try { signedIn(await api('/api/me', {method: 'PATCH', body: JSON.stringify({prefs: {...prefs, interests_asked: true}})})); } catch (e) {}
+  };
+  $('#intsSkip').onclick = () => { done({}); };
+  save.onclick = async () => { await done({interests: picked, deal_alerts: often}); toast(t('intSaved')); };
+  draw(); $('#interests').hidden = false;
 }
 async function onGoogle(resp) {
   try { signedIn(await api('/api/auth/google', {method: 'POST', body: JSON.stringify({credential: resp.credential})})); }
@@ -1727,6 +1834,7 @@ function welcome() {  // the region is needed: this dialog has no close button
   save.onclick = async () => {
     signedIn(await api('/api/me', {method: 'PATCH', body: JSON.stringify({market: pick, email_alerts: $('#wmail').checked})}));
     $('#welcome').hidden = true;
+    if (!me.prefs.interests_asked && !askedInterests) { askedInterests = true; askInterests(); }  // next: what they like
   };
   $('#welcome').hidden = false;
 }
@@ -1739,8 +1847,9 @@ async function drawPanel() {
   try {
     if (tab === 'notes') {
       const d = await api('/api/notifications');
-      body = d.notifications.map(n => `<div class="row ${n.seen ? '' : 'new'}">${n.url ? `<a href="${link(n.url)}" target="_blank" rel="noopener nofollow sponsored">${esc(n.title)}</a>` : esc(n.title)}` +
-        `<div>${esc(n.body)}</div><div class="when">${agoSec(n.created_at)}</div></div>`).join('') || `<div class="panel-hint">${t('noNotes')}</div>`;
+      body = d.notifications.map(n => `<div class="row ${n.seen ? '' : 'new'}">${/^\/[a-z]/.test(n.url || '') ? `<a href="${esc(n.url)}">${esc(n.title)}</a>`
+          : n.url ? `<a href="${link(n.url)}" target="_blank" rel="noopener nofollow sponsored">${esc(n.title)}</a>` : esc(n.title)}` +
+        `<div style="white-space:pre-line">${esc(n.body)}</div><div class="when">${agoSec(n.created_at)}</div></div>`).join('') || `<div class="panel-hint">${t('noNotes')}</div>`;
       if (d.unseen) { api('/api/notifications/seen', {method: 'POST'}); unseen = 0; drawAcct(); }
     } else if (tab === 'watches') {
       const d = await api('/api/watches');
@@ -1754,6 +1863,7 @@ async function drawPanel() {
         <label>${t('yourRegion')}: <select id="smarket">${cfg.regions.map(r => `<option value="${r.code}" ${r.code === me.market ? 'selected' : ''}>${esc(r.name)}${r.live ? '' : ' (' + t('soon') + ')'}</option>`).join('')}</select></label>
         ${cfg.email_alerts ? `<label><input type="checkbox" id="smail" ${me.email_alerts ? 'checked' : ''}> ${t('mailAlerts')}</label>` : ''}
         <label><input type="checkbox" id="sunsure" ${me.prefs.hide_unsure_shops ? 'checked' : ''}> ${t('onlyTrusted')}</label>
+        ${await settingsInterests()}
         <button class="plain" type="button" id="slogout">${t('logout')}</button>
         <button class="danger" type="button" id="sdelete">${t('deleteMe')}</button></div>`;
     }
@@ -1781,6 +1891,16 @@ acct.addEventListener('click', async e => {
     panel.hidden = !panel.hidden;
     if (!panel.hidden) { panel.style.setProperty('--panel-top', Math.round($('header').getBoundingClientRect().bottom + 8) + 'px'); drawPanel(); }
   } else if (b2.dataset.tab) { tab = b2.dataset.tab; drawPanel(); }
+  else if (b2.dataset.int && b2.closest('#sints')) {
+    const k = b2.dataset.int, cur = me.prefs.interests || [];
+    const next = cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k];
+    b2.setAttribute('aria-pressed', String(!cur.includes(k)));
+    signedIn(await api('/api/me', {method: 'PATCH', body: JSON.stringify({prefs: {interests: next, interests_asked: true}})}));
+  }
+  else if (b2.dataset.freq && b2.closest('#sfreq')) {
+    b2.parentNode.querySelectorAll('[data-freq]').forEach(x => x.setAttribute('aria-checked', String(x === b2)));
+    signedIn(await api('/api/me', {method: 'PATCH', body: JSON.stringify({prefs: {deal_alerts: b2.dataset.freq}})}));
+  }
   else if (b2.dataset.unwatch) { await api('/api/watches/' + b2.dataset.unwatch, {method: 'DELETE'}).catch(() => {}); drawPanel(); }
   else if (b2.id === 'slogout') { await api('/api/auth/logout', {method: 'POST'}); location.reload(); }
   else if (b2.id === 'sdelete' && confirm(t('sureDelete'))) { await api('/api/me', {method: 'DELETE'}); location.reload(); }
