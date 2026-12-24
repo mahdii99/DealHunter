@@ -30,6 +30,7 @@ def _debug_files_in_tmp(tmp_path, monkeypatch):
     from app import agent
     monkeypatch.setattr(agent, "DEBUG_DIR", tmp_path / "debug")
     monkeypatch.setattr(agent, "WEB_DEBUG", tmp_path / "debug" / "web")
+    agent._SHOP_CURRENCY.clear()  # (one test's shop money never answers another's)
 
 
 @pytest.fixture(autouse=True)

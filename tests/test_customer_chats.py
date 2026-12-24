@@ -212,3 +212,39 @@ def test_the_no_match_line_is_said_once():
     once = agent._honest_summary("", [alt])
     again = agent._honest_summary(once, [alt])
     assert again.count("مفيش تطابق مؤكد") == 1 and once.count("مفيش تطابق مؤكد") == 1
+
+
+def test_a_shop_selling_in_another_money_is_never_shown(monkeypatch):
+    """Live 2026-12-24: dfvmobile.store (a European Shopify shop) belt holsters at 25-45 "ج.م" for "جراب بوكو M4 Pro":
+    its ".js" data has bare numbers in euros."""
+    from app.stores import shopify
+    home = '<script>Shopify.currency = {"active":"EUR","rate":"1.0"}; meta.currency = \'EUR\';</script>'
+    opened = []
+
+    class Resp:
+        status_code, text = 200, home
+
+    class Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, **kw):
+            opened.append(url)
+            return Resp()
+
+    async def allowed(client, url):
+        return True
+    monkeypatch.setattr(agent.fetchers, "robots_allows", allowed)
+    monkeypatch.setattr(agent.netguard, "guarded_client", lambda: Client())
+    agent._SHOP_CURRENCY.clear()
+    p = Product("dfvmobile.store", "Holster Case for Poco M4 Pro 5G", 44.95,
+                "https://dfvmobile.store/products/holster-poco-m4-pro")
+    assert shopify.maybe(p.url)
+    shown, gone = asyncio.run(agent._verify_stock([p]))
+    assert not any(q.verified for q in shown) and opened == ["https://dfvmobile.store/"]
+    assert asyncio.run(agent._foreign_shop(Client(), p.url)) == "EUR" and len(opened) == 1  # kept a day
+    # a store we know is Egyptian is never asked
+    assert asyncio.run(agent._foreign_shop(Client(), "https://www.btech.com/products/x")) is None
