@@ -3011,6 +3011,36 @@ SHOP_TRUST_PREFIX = "__shoptrust__:"  # `searches` rows: a shop's real-shop sign
 SHOP_TRUST_DAYS = 7
 
 
+SHOP_CURRENCY_HOURS = 24
+_SHOP_CURRENCY: dict[str, tuple[str | None, float]] = {}
+
+
+async def _foreign_shop(client: httpx.AsyncClient, url: str) -> str | None:
+    """The currency of a shop that sells in another country's money (its home page says so: "EUR"), else None.
+    A Shopify shop's own product data (".js", products.json) carries bare numbers with no currency, so a European
+    shop's 44.95 € read as 44.95 EGP (live 2026-12-24: dfvmobile.store belt holsters shown at 25-45 ج.م for "جراب
+    بوكو M4 Pro"). Stores we know are Egyptian aren't asked; the answer is kept a day per shop. None on any failure."""
+    if trust.is_known(url):
+        return None
+    host = trust.domain(url)
+    if (got := _SHOP_CURRENCY.get(host)) and time.time() - got[1] < SHOP_CURRENCY_HOURS * 3600:
+        return got[0]
+    home = f"{urlparse(url).scheme or 'https'}://{urlparse(url).netloc}/"
+    cur = None
+    try:
+        if await fetchers.robots_allows(client, home):
+            r = await client.get(home, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
+            if r.status_code == 200:
+                cur = await asyncio.to_thread(extract_mod.foreign_currency, r.text)
+    except Exception as e:
+        log.info("agent: %s home page: %s", host, type(e).__name__)
+        return None
+    _SHOP_CURRENCY[host] = (cur, time.time())
+    if cur:
+        log.info("agent: %s sells in %s: its offers are left out", host, cur)
+    return cur
+
+
 async def _shop_trust(client: httpx.AsyncClient, url: str) -> tuple[int, list[str]] | None:
     """A shop's trust (trust.page_signals) when its offers came as data with no page to read the signals from: its
     home page read once a week. None when it can't be read now."""
@@ -3107,6 +3137,8 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
                         if r.status_code == 200 else []
                 except httpx.HTTPError:
                     got = []
+                if got and (cur := await _foreign_shop(client, u)):
+                    return [], ""  # (another money: nothing of it is shown)
                 score = (100, ["متجر مشهور"]) if trust.is_known(u) else await _shop_trust(client, u) if got else None
                 if got and score is not None:
                     shopify.remember(u)
@@ -6595,6 +6627,8 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
         async with _host_sem(url), sem:
             r = await client.get(url, headers=catalog.BOT_HEADERS, follow_redirects=True, timeout=PAGE_TIMEOUT)
         got = shopify.parse_product_js(r.text, p.url, p.store) if r.status_code == 200 else []
+        if got and extract_mod.foreign_currency(html):  # (the page itself says it's in another money)
+            return res
         if got:
             _shop_specs(p.url, p.title, r.text)
         for q in got:
@@ -6693,6 +6727,12 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
         sem = asyncio.Semaphore(8)
         deadline = PATIENT_DEADLINE if patient else QUICK_DEADLINE if quick else VERIFY_DEADLINE
         retry = []
+        # a Shopify shop's own data has bare prices: one that sells in another money isn't checked, so never shown
+        hosts = {trust.domain(p.url): p.url for p in todo if shopify.known(p.url) or shopify.maybe(p.url)}
+        if hosts:
+            moneys = await asyncio.gather(*(_foreign_shop(client, u) for u in hosts.values()))
+            foreign = {h for h, cur in zip(hosts, moneys) if cur}
+            todo = [p for p in todo if trust.domain(p.url) not in foreign]
 
         def check_page(p: Product, res) -> None:  # CPU work: in a worker thread, the server keeps answering
             products, html = res

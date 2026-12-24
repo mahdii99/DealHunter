@@ -85,7 +85,7 @@ def test_a_known_shopify_shop_is_checked_with_its_small_data_not_its_huge_page(m
     data = json.dumps({"title": "Anker SoundCore C30I", "featured_image": "//cdn.shopify.com/a.jpg", "variants": [
         {"title": "White", "price": 249900, "compare_at_price": 300000, "available": True}]})
     (shown, unchecked, gone), asked = _count(monkeypatch, data, URL)
-    assert asked == ["/products/anker-soundcore-c30i.js"]  # the page itself never opened
+    assert asked == ["/", "/products/anker-soundcore-c30i.js"]  # (its money once a day) the page itself never opened
     assert [(p.price, p.old_price) for p in shown] == [(2499.0, 3000.0)]  # the shop's own data: its new price taken
     assert shown[0].image == "https://cdn.shopify.com/a.jpg"
 
@@ -98,7 +98,8 @@ def test_a_new_shopify_shop_is_learned_from_its_data(monkeypatch):
     monkeypatch.setattr(shopify, "_NOT_HOSTS", set())
     assert not shopify.known(url)
     (shown, _, _), asked = _count(monkeypatch, _data(("White", 258000, True)), url)
-    assert asked == ["/products/anker-soundcore-c30i.js"] and shown  # the page itself never opened
+    # (its home page once, to know it sells in EGP, then its data; the product page itself never opened)
+    assert asked == ["/", "/products/anker-soundcore-c30i.js"] and shown
     assert shopify.known(url) and not shopify.known("https://newshop.example/collections/all")
 
 
@@ -108,5 +109,5 @@ def test_a_shop_whose_data_isnt_shopify_is_opened_and_remembered(monkeypatch):
     monkeypatch.setattr(shopify, "_NOT_HOSTS", set())
     page = PAGE.replace("https://dreamstores-eg.com/cdn/shop/t/1/x.css", "/x.css").replace(URL, url)
     (shown, _, _), asked = _count(monkeypatch, "<html>not found</html>", url, page=page)
-    assert asked == ["/products/anker-soundcore-c30i.js", "/products/anker-soundcore-c30i"]
+    assert asked == ["/", "/products/anker-soundcore-c30i.js", "/products/anker-soundcore-c30i"]
     assert not shopify.maybe(url)  # next time its page straight away
