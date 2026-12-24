@@ -23,6 +23,8 @@ Rules:
   unmistakable (e.g. an iPhone's camera block, a PlayStation 5). Never guess a brand from a style or color.
 - Say what matters to buy the right thing: the kind of product, for men / women / kids when clear, color, material,
   style (e.g. "جاكيت جلد اسود رجالي بسوستة", "ايفون 15 برو ماكس", "غسالة فوق اتوماتيك 7 كيلو" only if written).
+- Name the kind with the word Egyptian shoppers really use for it ("كاتيل" or "غلاية مياه" for a kettle, "مكواة"
+  for an iron), never a word that only looks close; unsure of the Arabic word, write the kind in English in "query".
 - The shopper's own words (if any, below) are part of the request: keep what they add (size, budget, "cheaper",
   another color) in the query.
 - product=false when no product to buy is shown (a face only, a place, a pet, a blank or unclear photo).

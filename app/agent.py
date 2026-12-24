@@ -19,6 +19,7 @@ import hashlib
 import json
 import logging
 import re
+from itertools import zip_longest
 import os
 import random
 import threading
@@ -8740,6 +8741,55 @@ OPEN_ASK = ("الموديلات الذكية مشغولة دلوقتي، وطل�
             "تعرفهم) وأنا أدورلك عليها دلوقتي، أو ابعت طلبك تاني {later} وأنا أفهمه وأرشحلك.")
 
 
+_GIFT_WORDS = re.compile(r"هدي[هة]|هدايا|\bgifts?\b", re.I)
+_FOR_HER = re.compile(r"ماما|مامتي|امي|والدتي|مراتي|زوجتي|اختي|خطيبتي|بنتي|صاحبتي|حبيبتي|عمتي|خالتي|جدتي|تيتا"
+                      r"|\b(?:mom|mother|wife|sister|girlfriend|daughter)\b", re.I)
+_FOR_HIM = re.compile(r"بابا|ابويا|والدي|جوزي|زوجي|اخويا|خطيبي|ابني|صاحبي|عمي|خالي|جدي"
+                      r"|\b(?:dad|father|husband|brother|boyfriend|son)\b", re.I)
+GIFT_IDEAS = {  # what's commonly given, as our price list and the stores' search can find it with no model
+    "her": [("برفان حريمي", "women perfume"), ("شنطة حريمي", "women bag"), ("ساعة حريمي", "women watch")],
+    "him": [("برفان رجالي", "men perfume"), ("ساعة رجالي", "men watch"), ("ماكينة حلاقة", "men shaver")],
+    "": [("برفان", "perfume"), ("ساعة سمارت", "smart watch"), ("سماعة بلوتوث", "bluetooth earbuds")],
+}
+GIFT_EACH = 4
+
+
+async def _outage_gift_ideas(raw: str, wait: float | None, note: str) -> dict | None:
+    """Every model resting and the shopper asks for a gift ("عايز هدية لماما في حدود 1000 جنيه"): instead of only
+    "the models are busy" (live 2026-12-24 16:10 Cairo, while the same request gave 8 offers minutes later), the
+    gifts people commonly give someone like that (perfume, a bag, a watch...), each searched like any request with
+    no model, in their budget, checked on the store page, marked "check it suits". None when it isn't a gift or none
+    of the ideas found a checked offer (the shopper is then asked what they have in mind)."""
+    folded = _fold(raw or "")
+    if not _GIFT_WORDS.search(folded):
+        return None
+    who = "her" if _FOR_HER.search(folded) else "him" if _FOR_HIM.search(folded) else ""
+    _, _, said = budget_in(raw)
+    ideas = GIFT_IDEAS[who]
+    got = await asyncio.gather(*(_outage_answer(f"{ar} {said[0]}" if said else ar, en, wait, note) for ar, en in ideas),
+                               return_exceptions=True)
+    lists = [g.get("results") or [] for g in got if isinstance(g, dict)]
+    lists = [[r for r in rows if not r.get("alternative")][:GIFT_EACH] for rows in lists]
+    rows = [r for group in zip_longest(*lists) for r in group if r]  # the ideas take turns on the list
+    if not rows:
+        return None
+    base = next(g for g in got if isinstance(g, dict))
+    lo, hi = base.get("min_price"), base.get("max_price")
+    budget = _budget_text(lo, hi)
+    names = "، ".join(ar for (ar, _), rows_of in zip(ideas, lists) if rows_of)
+    for r in rows:
+        r["note"] = r.get("note") or GIFT_IDEA_NOTE
+    log.info("agent: every model resting, a gift asked: %d checked offers of %s", len(rows), names)
+    return {**base, "understood": note, "request": raw, "queries": [en for _, en in ideas], "results": rows,
+            "over_budget": [], "compare": None,
+            "summary": (f"الموديلات الذكية مشغولة دلوقتي، فدي أفكار هدايا {budget + ' ' if budget else ''}بيجيبها ناس "
+                        f"كتير ({names})، من فهرس الأسعار بتاعنا واتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً. "
+                        f"جرب تاني {_wait_text(wait)} وأنا أفهم طلبك كويس وأرشحلك حاجة مناسبة بالظبط.")}
+
+
+GIFT_IDEA_NOTE = "فكرة هدية من غير مراجعة الموديلات الذكية: اتأكد إنها تناسب"
+
+
 def _wait_text(wait: float | None) -> str:
     if wait is None or wait > 3 * 3600:
         return "بعد شوية"
@@ -8763,6 +8813,8 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     price (no model guesses anything), marked "check the model" since no model compared them to the request; with
     none, an honest message and today's deals."""
     t0 = time.monotonic()
+    if open_request(raw) and (gift := await _outage_gift_ideas(raw, wait, note)):
+        return gift
     if open_request(raw):  # what to get is the question: no model can answer it, word matches would only mislead
         log.info("agent: every model resting and %r names no product: asking what they have in mind", raw[:80])
         return {"mode": "rules", "source": "catalog", "outage": True, "ask": OPEN_ASK.format(later=_wait_text(wait)),
