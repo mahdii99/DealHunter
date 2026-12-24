@@ -103,3 +103,46 @@ def test_app_gets_the_real_deals_first_with_our_own_before_price():
     assert [d["title"] for d in got] == ["Maybelline Lipstick", "Claimed TV"]
     assert got[0]["proven"] and got[0]["sure"] and got[0]["was"] == 250 and got[0]["pct"] == 20
     assert not got[1]["proven"] and got[1]["sure"] is None
+
+
+def _read(*prices, last_hours=5):
+    """Readings a little under a day apart, the last one some hours ago."""
+    now = time.time()
+    return [[now - last_hours * 3600 - (len(prices) - 1 - i) * 22 * 3600, p] for i, p in enumerate(prices)]
+
+
+def test_one_odd_reading_never_proves_a_discount():
+    """Live 2026-12-24: a phone at 11,970 was shown (and could be sent in alerts) as a confirmed -80% from 61,000."""
+    from app import interests, telegram
+    now = time.time()
+    phone = _deal("Infinix Smart 20", price=11970, was=61000, hist=_read(13970, 59970, 21970, 9970, 11970), kind="drop", real=True,
+                  was_from="store", checked_at=now)
+    assert deals.settled(phone) is None  # dearer than two days ago, and 61,000 was read once: no deal at all
+    spike = _deal("Headphones", price=1699, was=4999, hist=_read(2000, 2000, 2000, 4999, 1699), was_from="store", checked_at=now)
+    assert not deals.proven(phone) and not deals.proven(spike) and deals.settled(spike) is None
+    assert not interests.good(phone, now) and telegram.picks([phone, spike], now) == []
+    # the same small claim stays listed as the store's word, never as ours
+    small = deals.settled(_deal("Kettle", price=850, was=1000, hist=_read(850, 1000, 850), was_from="store"))
+    assert small["kind"] == "store" and not deals.proven(small)
+
+
+def test_a_drop_is_measured_from_a_price_we_read_not_the_stores_claim():
+    shoes = _deal("Reebok", price=1850, was=6179, hist=_read(4325, 4325, 1850), kind="drop", real=True, was_from="store")
+    got = deals.settled(shoes)
+    assert (got["was"], got["pct"], got["was_from"], got["kind"]) == (4325, 57, "ours", "drop") and deals.proven(got)
+    # the store's own number stays when we saw the page ask it
+    held = deals.settled(_deal("Shampoo", price=180, was=360, hist=_read(360, 360, 180), kind="drop", was_from="store"))
+    assert (held["was"], held["pct"], held["was_from"]) == (360, 50, "store") and deals.proven(held)
+    # a product we read once before today: only the store's claim, and too big a one to list unproven
+    assert deals.settled(_deal("Nike", price=9000, was=22000, hist=_read(11800, 9000), kind="drop", was_from="store")) is None
+    assert deals.settled(_deal("Nike", price=9000, was=11800, hist=_read(11800, 9000), kind="drop", was_from="ours")) is None
+
+
+def test_two_readings_of_one_day_are_one_proof():
+    now = time.time()
+    d = _deal("Phone", price=8000, was=10000, hist=[[now - 30 * 3600, 10000], [now - 26 * 3600, 10100], [now, 8000]], kind="drop")
+    assert not deals.proven(d)
+
+
+def test_a_price_equal_to_todays_does_not_back_a_small_before_price():
+    assert not deals.proven(_deal("Soap", price=950, was=1000, hist=_read(950, 950, 950)))

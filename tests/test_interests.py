@@ -10,9 +10,10 @@ DAY = 86400
 
 
 def _deal(url, title, category, price, was, kind="drop", store="B.TECH"):
-    # "drop" = below our own 30-day low: a discount we measured ourselves
+    # "drop" = below a price we read ourselves on two days: a discount we measured
+    seen = [[time.time() - d * DAY, was] for d in (3, 2)] if kind == "drop" else []
     return {"url": url, "title": title, "category": category, "price": price, "was": was, "kind": kind,
-            "pct": round((was - price) / was * 100), "store": store, "checked_at": time.time()}
+            "pct": round((was - price) / was * 100), "store": store, "checked_at": time.time(), "hist": seen}
 
 
 ROWS = [

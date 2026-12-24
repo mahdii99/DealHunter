@@ -104,7 +104,8 @@ def test_the_feed_is_off_without_keys(monkeypatch):
 def test_deals_page_has_store_and_category_filters_and_a_verified_badge(monkeypatch):
     payload = {"checked_at": time.time(), "deals": [
         {"title": "Galaxy A56", "store": "Jumia", "url": "https://www.jumia.com.eg/a.html", "image": None,
-         "price": 23000, "was": 26000, "pct": 12, "kind": "drop", "category": "phones"},
+         "price": 23000, "was": 26000, "pct": 12, "kind": "drop", "category": "phones",
+         "hist": [[time.time() - d * 86400, 26000] for d in (3, 2)]},
         {"title": "LG TV", "store": "Amazon.eg", "url": "https://www.amazon.eg/dp/B1", "image": None,
          "price": 9000, "was": 12000, "pct": 25, "kind": "store", "category": "tvs"}]}
     monkeypatch.setattr(deals, "current", lambda: payload)

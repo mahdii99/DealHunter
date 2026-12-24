@@ -40,7 +40,7 @@ def test_search_finds_english_titles_by_the_arabic_words_shoppers_type():
 
 def test_page_has_search_sort_and_store_filters():
     html = main._deals_html({"checked_at": time.time(), "deals": [
-        _deal("Samsung Galaxy A56"), _deal("LG 43 inch Smart TV", "tvs", 9000, 12000, hist=[[time.time() - 9 * DAY, 12000]])]},
+        _deal("Samsung Galaxy A56"), _deal("LG 43 inch Smart TV", "tvs", 9000, 12000, hist=[[time.time() - d * DAY, 12000] for d in (9, 8)])]},
         "https://x.test")
     for bit in ('id="q"', 'id="sort"', 'id="store"', 'id="sub"', 'data-brand="samsung"',
                 'data-price="9000"', 'data-save="3000"', "توفّر 3,000 ج.م", "-25%"):  # we saw it ask 12,000: proven
@@ -175,7 +175,7 @@ def test_store_claims_are_not_shown_like_our_measured_discounts():
     crossed-out price we never saw. Now only what we measured gets the badge; the store's claim says it's theirs and
     sits on its own tab, and the page opens on our measured ones when there are enough of them."""
     now = time.time()
-    ours = [_deal(f"Measured {i}", price=80, was=100, kind="drop") for i in range(main.MIN_PROVEN_SHOWN)]
+    ours = [_deal(f"Measured {i}", price=80, was=100, kind="drop", hist=[[now - 9 * DAY, 100], [now - 8 * DAY, 100]]) for i in range(main.MIN_PROVEN_SHOWN)]
     claim = _deal("Claimed Phone", price=8500, was=10000)  # -15%, a "before" price we never saw
     html = main._deals_html({"checked_at": now, "deals": ours + [claim]}, "x")
     card = html[html.index('data-u="' + claim["url"]):]
@@ -195,7 +195,7 @@ def test_a_big_store_discount_we_never_saw_is_not_listed():
     from app import deals as d
     now = time.time()
     big = _deal("A37", price=25595, was=50000)  # -49% from a "before" price we never saw
-    seen = _deal("A36", price=7000, was=10000, hist=[[now - 9 * DAY, 10000], [now, 7000]])  # -30%, and we saw 10,000
+    seen = _deal("A36", price=7000, was=10000, hist=[[now - 9 * DAY, 10000], [now - 8 * DAY, 10000], [now, 7000]])  # -30%, and we saw 10,000
     small = _deal("A17", price=8500, was=10000)  # -15%: the store's claim, listed as such
-    assert [x["title"] for x in (big, seen, small) if d._believable(x)] == ["A36", "A17"]
+    assert [x["title"] for x in (big, seen, small) if d.settled(x)] == ["A36", "A17"]
     assert d.proven(seen) and not d.proven(small)

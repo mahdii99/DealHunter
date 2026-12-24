@@ -4,7 +4,7 @@ store page just before they're listed.
 A shopper trusts a deal only when it's real. Stores often show a high "old price" that the product never sold at, so
 what counts most here is our own history: a price below what the same store page asked for it in the last 30 days.
 A store's own discount is listed after those (its own tab), and says it's the store's number, not ours: no big "-N%"
-badge or crossed-out price on its card unless our history backs it (proven). One from a "before" price the page
+badge or crossed-out price on its card unless our history backs it (proven: read twice or more, a day apart). One from a "before" price the page
 never asked in our 30 days of history is left out (app/pricechart.verdict says "fake"), and so is any over
 UNPROVEN_MAX% that our history doesn't back.
 
@@ -65,6 +65,11 @@ SURE_SEEN = 3               # readings of the page before the drop (one a day at
 SURE_RECENT_DAYS = 7        # the drop is this recent (older: today's price is its usual one now)
 SURE_LEVEL = 1.02           # readings this close to today's price are the drop already
 SURE_MAX = 70               # % : a bigger "drop" is a misread, not a deal
+# A price backs a discount only when it held: read on the page twice or more, a day apart. One reading is no proof (live
+# 2026-12-24: a phone read at 13,970, 59,970, 21,970 and 9,970 in three days, sellers taking turns on one page, was
+# shown as a confirmed -80% from the store's 61,000).
+HELD_SEEN = 2
+HELD_APART = 20 * 3600      # (a day's readings are a little under 24 h apart)
 BEAUTY = {"perfumes", "makeup", "skincare", "haircare", "hair_tools", "deodorants", "beauty"}
 FOCUS = BEAUTY | {"shoes"}  # mahdy 2026-12-11: more of these on the deals page, real deals or not
 FOCUS_TURNS = 2             # deals a focus section gets in each turn of the page's order (others get 1)
@@ -145,24 +150,72 @@ def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
     held = sure({"price": r["price"], "hist": [[p["seen_at"], p["price"]] for p in points]}, now)
     if held:  # a drop of the last few days we saw ourselves (the 20-hour rule below sees only today's)
         return {**r, "kind": "drop", "was": held["was"], "pct": held["pct"], "sure": True}
-    before = [p["price"] for p in points if now - HISTORY_DAYS * 86400 <= p["seen_at"] < now - 20 * 3600]
-    low = min(before) if before else None
-    drop = round((low - r["price"]) / low * 100) if low and low > r["price"] else 0
+    pts = _points([[p["seen_at"], p["price"]] for p in points if p["seen_at"] >= now - HISTORY_DAYS * 86400])
+    low = low_before(pts, r["price"])
+    drop = round((low - r["price"]) / low * 100) if low else 0
     off = (round((r["old_price"] - r["price"]) / r["old_price"] * 100)
            if r.get("old_price") and r["old_price"] > r["price"] else 0)
-    if drop >= MIN_DROP and drop <= 70:
+    if MIN_DROP <= drop <= SURE_MAX:
         return {**r, "kind": "drop", "was": low, "pct": drop}
     if off:
         judged = pricechart.verdict(points, r["price"], r.get("old_price"), now)
-        asked = bool(judged and judged["high"] >= r["old_price"] * 0.9)
-        if _store_deal(r["price"], r["old_price"], judged) and (asked or not r.get("made_up")):
+        backed = asked(pts, r["price"], r["old_price"])
+        if _store_deal(r["price"], r["old_price"], judged, backed) and (backed or not r.get("made_up")):
             # a "before" price this page never asked in 30 days is no deal (stores inflate it)
             return {**r, "kind": "store", "was": r["old_price"], "pct": off,
-                    "real": bool(judged and judged["kind"] == "real")}
+                    "real": backed and bool(judged and judged["kind"] == "real")}
     return None
 
 
-def _store_deal(price: float, old: float, judged: dict | None) -> bool:
+def _points(hist: list | None) -> list[tuple[float, float]]:
+    """A deal's price readings as (time, price), oldest first."""
+    return sorted((float(p[0]), float(p[1])) for p in hist or []
+                  if isinstance(p, (list, tuple)) and len(p) == 2 and p[0] and p[1])
+
+
+def _held(pts: list[tuple[float, float]]) -> bool:
+    return len(pts) >= HELD_SEEN and pts[-1][0] - pts[0][0] >= HELD_APART
+
+
+def asked(pts: list[tuple[float, float]], price: float, was: float | None) -> bool:
+    """We saw the page really ask about `was` (within 10%), above today's price, for a day or more. A spike of one
+    reading is no proof: a misread, or another seller's price for some hours."""
+    return bool(was) and _held([p for p in pts if p[1] >= was * 0.9 and p[1] > price * SURE_LEVEL])
+
+
+def low_before(pts: list[tuple[float, float]], price: float) -> float | None:
+    """The lowest price we read before the drop to today's price, or None when it isn't a drop we can vouch for: too
+    few readings before it, or the page was cheaper than today some time in these readings."""
+    if not pts or min(p for _, p in pts) < price / SURE_LEVEL:
+        return None
+    i = len(pts)
+    while i and pts[i - 1][1] <= price * SURE_LEVEL:  # the readings already at today's price: the drop
+        i -= 1
+    low = min((p for _, p in pts[:i]), default=0)
+    return low if _held(pts[:i]) and low > price * SURE_LEVEL else None
+
+
+def settled(d: dict, now: float | None = None) -> dict | None:
+    """A listed deal with its "before" price and kind as our own readings back them, or None when nothing makes it a
+    deal. A drop's "before" price is the store's only when we saw the page ask it, else the lowest we read before the
+    drop; a "drop" our readings don't hold up is only the store's claim, under that claim's rules (UNPROVEN_MAX)."""
+    price, was = float(d.get("price") or 0), float(d.get("was") or 0)
+    pts = _points(d.get("hist"))
+    backed = asked(pts, price, was)
+    held = sure(d, now)
+    low = held["was"] if held else low_before(pts, price)
+    drop = round((low - price) / low * 100) if low else 0
+    pct = round((was - price) / was * 100) if was > price else 0
+    if d.get("kind") == "drop" and MIN_DROP <= drop <= SURE_MAX:
+        if backed and pct <= SURE_MAX:
+            return {**d, "pct": pct, "real": True}
+        return {**d, "was": low, "was_from": "ours", "pct": drop, "real": True}
+    if not pct or pct > SURE_MAX or d.get("was_from") == "ours" or (pct > UNPROVEN_MAX and not backed):
+        return None
+    return {**d, "kind": "store", "pct": pct, "real": backed and bool(d.get("real")) and d.get("kind") == "store"}
+
+
+def _store_deal(price: float, old: float, judged: dict | None, backed: bool) -> bool:
     """A store's own discount worth listing: 15% off, or 8% off when that is 1,000 pounds or more (big-ticket things
     rarely go 15% off, and 1,500 pounds off a phone draws shoppers). Never one our history calls fake, and a very big
     one (over UNPROVEN_MAX: "50,000 -> 25,595") only when our own history saw the page ask about that "before" price."""
@@ -171,7 +224,7 @@ def _store_deal(price: float, old: float, judged: dict | None) -> bool:
         return False
     if not (off >= MIN_STORE_DISCOUNT or (off >= BIG_SAVING_PCT and old - price >= BIG_SAVING)) or off > 70:
         return False
-    return off <= UNPROVEN_MAX or bool(judged and judged["high"] >= old * 0.9)
+    return off <= UNPROVEN_MAX or backed
 
 
 MADE_UP_MIN = 8             # products of one store's section needed to tell a formula from chance
@@ -309,7 +362,8 @@ def _confirmed(shown: list[Product], by_url: dict, every: list[dict], picks: lis
             continue
         # the crossed-out price is the store's own (what its page shows next to today's price), never our
         # history's: amazon.eg showed 25,011 for a TV we listed "was 25,894" (live 2026-12-02). A drop the
-        # store shows no "before" price for has no crossed-out price: the card says our lowest in 30 days
+        # store shows no "before" price for has no crossed-out price: the card says our lowest in 30 days (as for a
+        # drop whose store price we never saw asked: settled)
         store_was = p.old_price if p.old_price and p.old_price > p.price else None
         if d["kind"] == "store" and not store_was:  # its page no longer shows the discount
             continue
@@ -318,13 +372,15 @@ def _confirmed(shown: list[Product], by_url: dict, every: list[dict], picks: lis
             continue
         about = _attrs(d)
         key = pages.product_key(about, d["title"], pages.section(d["category"], about) or d["category"])
-        deals.append({"pkey": key[0] if key else None, "title": tidy_title(p.title), "store": p.store, "url": p.url,
-                      "image": _secure(p.image) or _secure(d["image"]), "price": p.price, "was": was,
-                      "was_from": "store" if store_was else "ours",
-                      "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
-                      "checked_at": p.checked_at, "hist": d.get("hist") or [],
-                      "real": d["kind"] == "drop" or bool(d.get("real")),
-                      "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
+        deal = settled({"pkey": key[0] if key else None, "title": tidy_title(p.title), "store": p.store, "url": p.url,
+                        "image": _secure(p.image) or _secure(d["image"]), "price": p.price, "was": was,
+                        "was_from": "store" if store_was else "ours",
+                        "pct": round((was - p.price) / was * 100), "kind": d["kind"], "category": d["category"],
+                        "checked_at": p.checked_at, "hist": d.get("hist") or [],
+                        "real": d["kind"] == "drop" or bool(d.get("real")),
+                        "brand": about.get("brand"), "kind_ar": about.get("kind_ar")})
+        if deal:
+            deals.append(deal)
     before = _saved()
     carried = _carried(before, deals, unchecked, {d["url"] for d in every[CHECK:]}, {p.url for p in picks}, listed)
     deals = shopper_order(one_per_product(deals + carried))
@@ -346,7 +402,7 @@ def _carried(before: dict, new: list[dict], unchecked: list[dict], not_opened: s
     out = []
     for d in _timed(before):
         url = d.get("url")
-        if not url or url in have or not _fresh(d, now) or not _believable(d):
+        if not url or url in have or not _fresh(d, now) or (d := settled(d, now)) is None:
             continue
         if url in waiting or url in not_opened or (url not in opened and url not in listed):
             out.append(d)
@@ -529,20 +585,19 @@ def current() -> dict:
     if not got:
         return {"checked_at": None, "deals": []}
     now = time.time()
-    rows = [{**d, "title": tidy_title(d.get("title") or "")} for d in _timed(got) if _believable(d) and _fresh(d, now)]
+    # (settled: a list made before today's rules is held to them too)
+    rows = [{**s, "title": tidy_title(s.get("title") or "")} for d in _timed(got)
+            if _fresh(d, now) and (s := settled(d, now))]
     made_up = made_up_before([d for d in rows if d.get("kind") == "store"])  # (a list made before this rule too)
     rows = [d for d in rows if d["url"] not in made_up or proven(d)]
     return {**got, "deals": shopper_order(one_per_product(rows))}
 
 
 def proven(d: dict) -> bool:
-    """We measured this deal ourselves: a drop below the lowest price we saw in 30 days, or a store discount our history
-    calls real (cheaper than any price of 30 days) or whose "before" price we saw the page really ask. Only these get
-    the big "-N%" badge and a crossed-out price; the rest are the store's own claim and say so."""
-    if d.get("kind") == "drop" or d.get("real"):
-        return True
-    seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
-    return bool(seen) and max(seen) >= (d.get("was") or 0) * 0.9
+    """We measured this deal ourselves: the page really asked its "before" price, for a day or more, before today's
+    (asked). Only these get the big "-N%" badge, a crossed-out price and a place in alerts; the rest are the store's
+    own claim and say so."""
+    return asked(_points(d.get("hist")), float(d.get("price") or 0), d.get("was"))
 
 
 def sure(d: dict, now: float | None = None) -> dict | None:
@@ -550,8 +605,7 @@ def sure(d: dict, now: float | None = None) -> dict | None:
     lowest price we read on this same page in the 30 days before the drop, `since` our first reading of it, `dropped`
     when we first read today's price, `seen` how many readings back it. None otherwise."""
     price = float(d.get("price") or 0)
-    pts = sorted((float(p[0]), float(p[1])) for p in d.get("hist") or []
-                 if isinstance(p, (list, tuple)) and len(p) == 2 and p[0] and p[1])
+    pts = _points(d.get("hist"))
     if not price or not pts:
         return None
     now = now or time.time()
@@ -582,15 +636,6 @@ def sure_first(rows: list[dict]) -> list[dict]:
     held = [d for d in rows if sure(d)]
     ids = {id(d) for d in held}
     return [d for d in held if focus(d)] + [d for d in held if not focus(d)] + [d for d in rows if id(d) not in ids]
-
-
-def _believable(d: dict) -> bool:
-    """A listed deal still passes today's rule (a list made before it is filtered too): a store's "before" price
-    more than UNPROVEN_MAX% above today's must be one our history saw the page ask."""
-    if d.get("kind") != "store" or (d.get("pct") or 0) <= UNPROVEN_MAX:
-        return True
-    seen = [p[1] for p in d.get("hist") or [] if isinstance(p, (list, tuple)) and len(p) == 2]
-    return bool(seen) and max(seen) >= (d.get("was") or 0) * 0.9
 
 
 # What a shopper sees first. Sorting by the biggest % put a 609-pound baby cardigan, a 22-pound pencil and batteries

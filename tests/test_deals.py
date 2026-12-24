@@ -18,12 +18,15 @@ def _own_database(tmp_path, monkeypatch):
     db.close()
 
 
-def _seen(url, title, price, old=None, days_ago=0.0, store="Jumia"):
+def _seen(url, title, price, old=None, days_ago=0.0, store="Jumia", held=True):
     rows = [{"url": url, "store": store, "title": title, "price": price, "old_price": old}]
     db.save_catalog(rows, "EG", "phones")
     if days_ago:  # move this reading back in time
         at = time.time() - days_ago * 86400
         db._db.run("UPDATE prices SET seen_at = ? WHERE url = ? AND price = ?", (at, url, price))
+        if held:  # ...and it was read the day before too: a price that held, not one odd reading
+            db._db.run("INSERT INTO prices (market, url, store, title, price, seen_at) VALUES ('EG', ?, ?, ?, ?, ?)",
+                       (url, store, title, price, at - 86400))
 
 
 def test_a_real_drop_comes_before_a_store_discount_and_small_moves_are_ignored():
@@ -248,8 +251,8 @@ def test_a_heater_in_a_broad_section_is_shown_with_the_heaters():
 
 def test_a_list_made_before_the_rule_loses_its_unproven_huge_discounts():
     rows = [_deal("Le Bonheur Perfume 100ml", "perfumes", 1540, 5000, kind="store"),
-            {**_deal("Kenwood Vacuum", "vacuums", 3000, 6200, kind="store"), "hist": [[1, 6100], [2, 3000]]},
-            _deal("Samsung S26", "phones", 43499, 49490)]
+            {**_deal("Kenwood Vacuum", "vacuums", 3000, 6200, kind="store"), "hist": [[1, 6100], [86401, 6100], [172801, 3000]]},
+            _deal("Samsung S26", "phones", 43499, 49490, kind="store")]
     db.save_search(db.cache_key(deals.KEY, "EG"), "EG", {"checked_at": time.time(), "deals": rows})
     assert [d["title"] for d in deals.current()["deals"]] == ["Samsung S26", "Kenwood Vacuum"]
 
@@ -281,7 +284,7 @@ def test_history_is_read_a_chunk_at_a_time_and_only_picked_deals_get_a_chart(mon
     real = db.history_chunks
     monkeypatch.setattr(db, "history_chunks", lambda urls, since: real(urls, since, size=1))
     assert deals.candidates() == whole
-    assert [len(d["hist"]) for d in whole] == [2, 1]
+    assert [len(d["hist"]) for d in whole] == [3, 1]
 
 
 def _list(rows, hours_ago=0.0):
@@ -618,3 +621,9 @@ def test_a_made_up_before_price_is_no_candidate_unless_we_saw_it_asked():
     assert deals._candidate({**r, "made_up": False}, [], now)["kind"] == "store"
     seen = [{"seen_at": now - d * 86400, "price": 23400} for d in (3, 5, 9, 12)]
     assert deals._candidate(r, seen, now) is not None
+
+
+def test_a_single_earlier_reading_makes_no_candidate():
+    _seen("https://j.eg/a", "Galaxy A56", 26000, days_ago=5, held=False)
+    _seen("https://j.eg/a", "Galaxy A56", 23000)
+    assert deals.candidates() == []
