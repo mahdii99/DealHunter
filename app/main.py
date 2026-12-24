@@ -4088,6 +4088,33 @@ async def deals_api():
     return {**got, "deals": await asyncio.to_thread(_deals_for_app, got.get("deals") or [])}
 
 
+_TOP_DEALS: dict = {}
+
+
+@app.get("/api/deals/top")
+async def top_deals_api():
+    """The home page's strip (site and app): the strongest discounts we confirmed ourselves, a few stores and sections
+    mixed (deals.top). Asked by the page after it has shown, so it never holds up the first view; an empty list (too
+    few confirmed, or the list not ready yet) shows no strip."""
+    got = await _deals_now()
+    if not got:
+        return JSONResponse({"deals": []}, headers={"Cache-Control": "no-store"})
+    _deals_later(got)
+    _remember_deals(got)
+    key = (got.get("checked_at"), len(got.get("deals") or []))
+    if _TOP_DEALS.get("key") != key or time.time() - _TOP_DEALS.get("at", 0) > 3600:  # (a "sure" deal ages out)
+        _TOP_DEALS.update(key=key, at=time.time(), deals=await asyncio.to_thread(_top_for_app, got.get("deals") or []))
+    rows = _TOP_DEALS["deals"]
+    return JSONResponse({"deals": rows, "checked_at": got.get("checked_at")},
+                        headers={"Cache-Control": "public, max-age=600" if rows else "no-store"})
+
+
+def _top_for_app(rows: list[dict]) -> list[dict]:
+    now = time.time()
+    return [{**_deal_for_app(d, now), "store_en": english.store(d.get("url") or "", d.get("store") or "")}
+            for d in deals.top(rows, now)]
+
+
 def _deals_for_app(rows: list[dict]) -> list[dict]:
     now = time.time()
     return [_deal_for_app(d, now) for d in deals.sure_first(rows)]

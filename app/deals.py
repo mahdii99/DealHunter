@@ -896,3 +896,51 @@ def search_text(d: dict, facet: dict, category: str) -> str:
               if re.search(r"[\u0600-\u06ff]", w) and query._folded(w) not in _NAMES}
     parts = [title, facet["brand"], facet["kind"], query._folded(category), " ".join(sorted(extra))]
     return " ".join(p for p in parts if p)[:600]
+
+
+# The home page's strip of the strongest confirmed discounts (Instinct 2026-12-24: the deals we measured ourselves are
+# our strongest thing and the home page only had a button to /deals). Only what the /deals page counts as confirmed
+# (sure / proven, the same rule, not changed here), never a store's claim; one store or section never fills it.
+TOP_SHOWN = 8   # cards in the strip
+TOP_LEAST = 4   # fewer confirmed deals than this: no strip at all (two lonely cards look like a broken page)
+TOP_PER_STORE = 2  # at most this many cards of one store (and of one section)
+TOP_MIN_PCT = 10   # a 5% drop is real but no "strongest discount"
+
+
+def top(rows: list[dict], now: float | None = None, n: int = TOP_SHOWN, least: int = TOP_LEAST) -> list[dict]:
+    """The strongest confirmed deals for the home page, as the /deals page shows them (a real deal 💯 carries the price
+    we saw ourselves as "before"). Worth a shopper's look: it saves MIN_SAVING pounds or more. Strongest by _value (the %
+    off weighed by the pounds saved) and TOP_MIN_PCT or more off, strongest first; the first round takes one per store and
+    per section (the narrow sections before the broad ones), the next rounds up to TOP_PER_STORE of each. [] when
+    fewer than `least` are worth showing."""
+    now = now or time.time()
+    picked: list[dict] = []
+    for d in rows:
+        held = sure(d, now)
+        if held:
+            d = {**d, "was": held["was"], "pct": held["pct"], "was_from": "seen"}
+        elif not proven(d, now):
+            continue
+        if (d.get("was") or 0) - (d.get("price") or 0) < MIN_SAVING or not TOP_MIN_PCT <= (d.get("pct") or 0) <= SURE_MAX:
+            continue
+        picked.append(d)
+    picked.sort(key=_value, reverse=True)
+    out: list[dict] = []
+    stores: dict[str, int] = {}
+    cats: dict[str, int] = {}
+
+    def where(d: dict) -> str:
+        return coupons.domain_of(d.get("url") or "") or str(d.get("store") or "")
+    for most, narrow in ((1, True), (1, False), (TOP_PER_STORE, False)):
+        for d in picked:
+            if len(out) >= n:
+                break
+            s, c = where(d), d.get("category") or ""
+            if (any(d is o for o in out) or (narrow and _broad(c))
+                    or stores.get(s, 0) >= most or cats.get(c, 0) >= most):
+                continue
+            out.append(d)
+            stores[s] = stores.get(s, 0) + 1
+            cats[c] = cats.get(c, 0) + 1
+    out.sort(key=_value, reverse=True)
+    return out if len(out) >= least else []

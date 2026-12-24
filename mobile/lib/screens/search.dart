@@ -14,6 +14,7 @@ import '../revisit.dart';
 import '../session.dart';
 import '../theme.dart';
 import 'brands.dart';
+import 'deals.dart';
 import 'prices.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
@@ -480,6 +481,7 @@ class _SearchScreenState extends State<SearchScreen> {
   final _text = TextEditingController();
   final _scroll = ScrollController();
   List<String> _ideas = _builtInIdeas;
+  List<Map<String, dynamic>> _top = []; // the strongest confirmed discounts (like the site's home page strip)
   Timer? _tick;
   int _turnCount = 0;
   final _speech = SpeechToText();
@@ -497,6 +499,9 @@ class _SearchScreenState extends State<SearchScreen> {
     });
     Api.instance.suggestions().then((s) {
       if (s.isNotEmpty && mounted) setState(() => _ideas = s);
+    }).catchError((_) {});
+    Api.instance.topDeals().then((t) {
+      if (t.isNotEmpty && mounted) setState(() => _top = t);
     }).catchError((_) {});
   }
 
@@ -718,6 +723,26 @@ class _SearchScreenState extends State<SearchScreen> {
             onPressed: () => _send(s),
           ),
       ]),
+      if (_top.isNotEmpty) ...[
+        const SizedBox(height: 22),
+        Row(children: [
+          Expanded(
+            child: Text('💯 أقوى خصومات قسناها بنفسنا',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15, color: b.ink)),
+          ),
+          TextButton(onPressed: () => goToTab.value = 1, child: const Text('كل العروض')),
+        ]),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 318,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _top.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 10),
+            itemBuilder: (_, i) => SizedBox(width: 172, child: DealCard(_top[i])),
+          ),
+        ),
+      ],
     ]);
   }
 
