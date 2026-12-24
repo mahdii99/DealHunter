@@ -10,6 +10,8 @@ NOW = time.time()
 
 
 def _deal(title, store, kind="drop", hist=None, was=1200, price=900):
+    if hist is None and kind == "drop":  # the price before the drop, read on two days
+        hist = [[NOW - d * 86400, was] for d in (3, 2)]
     return {"title": title, "store": store, "url": f"https://{store}.example/{title}", "price": price, "was": was,
             "pct": round((was - price) / was * 100), "kind": kind, "hist": hist or [], "checked_at": NOW}
 

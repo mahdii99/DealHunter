@@ -27,7 +27,7 @@ DEALS = [
     {"title": "LG 55 Inch", "url": "https://btech.com/lg-55", "store": "B.TECH", "price": 17000, "was": 19000,
      "pct": 11, "kind": "drop", "checked_at": time.time()},
     {"title": "Fan", "url": "https://btech.com/fan", "store": "B.TECH", "price": 900, "was": 1200, "pct": 25,
-     "kind": "store", "hist": [[time.time() - 86400 * 5, 1200]], "checked_at": time.time()},
+     "kind": "store", "hist": [[time.time() - 86400 * d, 1200] for d in (5, 4)], "checked_at": time.time()},
     {"title": "Iron", "url": "https://btech.com/iron", "store": "B.TECH", "price": 800, "was": 1000, "pct": 20,
      "kind": "store", "hist": [], "checked_at": time.time()},
 ]
