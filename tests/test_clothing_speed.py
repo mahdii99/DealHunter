@@ -76,13 +76,16 @@ def _jacket(xl_ok=True, xl_price=120000):
         {"title": "X-Large / Black", "options": ["X-Large", "Black"], "price": xl_price, "available": xl_ok}]})
 
 
+EGP_SHOP = '<script>Shopify.currency = {"active":"EGP","rate":"1.0"};</script>'  # (an Egyptian shop's pages say so)
+
+
 def _check(monkeypatch, data, options="مقاس XL"):
     asked = []
 
     def handler(request):
         if request.url.path.endswith(".js"):
             return httpx.Response(200, text=data)
-        return httpx.Response(200, text="<html>big page</html>", headers={"content-type": "text/html"})
+        return httpx.Response(200, text=EGP_SHOP + "<html>big page</html>", headers={"content-type": "text/html"})
 
     async def no_llm(*a, **k):
         asked.append(k.get("step"))
@@ -342,7 +345,7 @@ def test_a_shopify_collection_page_is_read_as_its_product_data(monkeypatch):
         asked.append(str(request.url))
         if request.url.path.endswith("/products.json"):
             return httpx.Response(200, json=data)
-        return httpx.Response(200, text="<html><body>Contact us 01012345678 cash on delivery return policy "
+        return httpx.Response(200, text=EGP_SHOP + "<html><body>Contact us 01012345678 cash on delivery return policy "
                                         "<a href='tel:01012345678'>call</a></body></html>")
 
     async def fake_search(client, query, max_results=8, **kw):

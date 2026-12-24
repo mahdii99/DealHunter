@@ -286,6 +286,18 @@ MXN BRL ARS CLP COP PEN ZAR NGN KES GHS ETB TZS UGX XOF XAF""".split())
 _CURRENCY = re.compile(r"(?:priceCurrency|currencyCode|currency)[\"']?\s*[:=]\s*[\"']?([A-Z]{3})\b")
 
 
+_SHOPIFY_ACTIVE = re.compile(r"Shopify\.currency\s*=\s*\{[^}]*?[\"']active[\"']\s*:\s*[\"']([A-Z]{3})")
+
+
+def shop_currency(html: str) -> str | None:
+    """The currency a shop's page sells in: Shopify's own "active" currency when it says, else the one the page
+    names most; None when it names none."""
+    if (m := _SHOPIFY_ACTIVE.search(html)) and m.group(1) in REAL_CURRENCIES:
+        return m.group(1)
+    codes = [c for c in _CURRENCY.findall(html) if c in REAL_CURRENCIES]
+    return max(set(codes), key=codes.count) if codes else None
+
+
 def foreign_currency(html: str) -> str | None:
     """The page's currency when the store sells in another country's currency, else None."""
     local = {a.upper() for a in market.current().currency_aliases}
