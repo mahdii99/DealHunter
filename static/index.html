@@ -1976,7 +1976,7 @@ function drawGoogle() {  // Google's own button: dark in dark mode, only its rou
 // the server has too few
 let topDeals = [];
 const CAT_ICON = {phones: '📱', tvs: '📺', washers: '🧺', fridges: '🧊', laptops: '💻', acs: '❄️', tablets: '📱', headphones: '🎧', smartwatches: '⌚', shoes: '👟'};
-function topPic(i) {  // the store's picture, then our copy, then the section's icon
+function topPic(i) {  // the store's own picture (its CDN, not our small server's bandwidth), then our copy, then the icon
   const alt = i.dataset.alt;
   if (alt) { i.dataset.alt = ''; i.src = alt; return; }
   i.insertAdjacentHTML('afterend', `<span class="ph" aria-hidden="true">${esc(i.dataset.ph)}</span>`); i.remove();
@@ -1986,8 +1986,8 @@ function drawTop() {
   if (!box) return;
   box.hidden = !topDeals.length;
   $('#topRow').innerHTML = topDeals.map(d => {
-    const u = String(d.url || ''), img = /^https:\/\//.test(d.image || '') ? d.image : '', ours = '/img?u=' + encodeURIComponent(img);
-    const [first, alt] = d.pic ? [ours, img] : [img, ours], icon = CAT_ICON[d.category] || '🛍️';
+    const u = String(d.url || ''), img = /^https:\/\//.test(d.image || '') ? d.image : '';
+    const [first, alt] = [img, '/img?u=' + encodeURIComponent(img)], icon = CAT_ICON[d.category] || '🛍️';
     const href = /^https?:\/\//i.test(u) ? (directUrl(u) || goUrl(u, {src: 'home-top'})) : '/deals';
     return `<a class="top-c" href="${esc(href)}" target="_blank" rel="noopener nofollow sponsored"><span class="pic">` +
       (img ? `<img src="${esc(first)}" data-alt="${esc(alt)}" data-ph="${icon}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="topPic(this)">`

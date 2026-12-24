@@ -739,7 +739,7 @@ class _SearchScreenState extends State<SearchScreen> {
             scrollDirection: Axis.horizontal,
             itemCount: _top.length,
             separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (_, i) => SizedBox(width: 172, child: DealCard(_top[i])),
+            itemBuilder: (_, i) => SizedBox(width: 172, child: DealCard(_top[i], direct: true)),
           ),
         ),
       ],

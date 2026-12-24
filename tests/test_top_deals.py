@@ -75,7 +75,7 @@ def test_api_gives_the_strip_with_app_fields(monkeypatch):
     monkeypatch.setattr(main, "_deals_later", lambda g: None)
     main._TOP_DEALS.clear()
     body = json.loads(asyncio.run(main.top_deals_api()).body)
-    assert len(body["deals"]) == 5
+    assert len(body["deals"]) == 5 and "hist" not in body["deals"][0]
     d = body["deals"][0]
     assert d["proven"] and d["sure"] and d["store_name"] and d["category_name"] and "store_en" in d
 

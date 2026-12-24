@@ -901,7 +901,7 @@ def search_text(d: dict, facet: dict, category: str) -> str:
 # The home page's strip of the strongest confirmed discounts (Instinct 2026-12-24: the deals we measured ourselves are
 # our strongest thing and the home page only had a button to /deals). Only what the /deals page counts as confirmed
 # (sure / proven, the same rule, not changed here), never a store's claim; one store or section never fills it.
-TOP_SHOWN = 8   # cards in the strip
+TOP_SHOWN = 6   # cards in the strip (few: our server's monthly bandwidth is small)
 TOP_LEAST = 4   # fewer confirmed deals than this: no strip at all (two lonely cards look like a broken page)
 TOP_PER_STORE = 2  # at most this many cards of one store (and of one section)
 TOP_MIN_PCT = 10   # a 5% drop is real but no "strongest discount"

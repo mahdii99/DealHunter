@@ -4111,8 +4111,13 @@ async def top_deals_api():
 
 def _top_for_app(rows: list[dict]) -> list[dict]:
     now = time.time()
-    return [{**_deal_for_app(d, now), "store_en": english.store(d.get("url") or "", d.get("store") or "")}
-            for d in deals.top(rows, now)]
+    return [{k: v for k, v in {**_deal_for_app(d, now), "store_en": english.store(d.get("url") or "", d.get("store") or "")}.items()
+             if k in TOP_FIELDS} for d in deals.top(rows, now)]
+
+
+# only what a strip card shows (the price history alone was most of the bytes): our server's monthly bandwidth is small
+TOP_FIELDS = {"title", "url", "image", "price", "was", "was_from", "pct", "kind", "real", "category", "category_name",
+              "checked_at", "proven", "sure", "store", "store_name", "store_en"}
 
 
 def _deals_for_app(rows: list[dict]) -> list[dict]:

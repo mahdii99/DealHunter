@@ -209,8 +209,11 @@ class _Pick extends StatelessWidget {
 }
 
 class DealCard extends StatelessWidget {
-  const DealCard(this.d, {super.key});
+  const DealCard(this.d, {super.key, this.direct = false});
   final Map<String, dynamic> d;
+
+  /// The store's own picture first (the home strip: kept off our server's small monthly bandwidth).
+  final bool direct;
 
   @override
   Widget build(BuildContext context) {
@@ -251,7 +254,7 @@ class DealCard extends StatelessWidget {
               color: Colors.white,
               height: 140,
               alignment: Alignment.center,
-              child: StoreImage(d['image']?.toString(), size: 130),
+              child: StoreImage(d['image']?.toString(), size: 130, direct: direct),
             ),
             if (sure && (asNum(d['pct']) ?? 0) > 0)
               PositionedDirectional(
