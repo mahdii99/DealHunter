@@ -146,3 +146,42 @@ def test_two_readings_of_one_day_are_one_proof():
 
 def test_a_price_equal_to_todays_does_not_back_a_small_before_price():
     assert not deals.proven(_deal("Soap", price=950, was=1000, hist=_read(950, 950, 950)))
+
+
+def test_the_history_sheet_says_the_same_as_the_real_deal_badge():
+    """Live 2026-12-24: a perfume at 960 (1,520 for 25 days) was a 💯 real deal, and its price history said "its usual
+    price", only because the drop was seen yesterday and not today."""
+    from app import pricechart
+    now = time.time()
+    for ago in (0, 0.5, 1.4, 3, 6.5):
+        hist = [[now - (ago + k) * DAY, 1520] for k in range(25, 0, -1)]
+        hist += [[now - (ago - k) * DAY, 960] for k in range(int(ago) + 1)] if ago else []
+        d = _deal("MUSC Oud Emarati", price=960, was=1520, hist=hist, kind="drop")
+        points = [{"seen_at": t, "price": p} for t, p in hist]
+        assert deals.sure(d, now) and pricechart.verdict(points, 960, 1520, now)["kind"] == "real", ago
+    # today's price for longer than the higher one: its usual price, on the card and in the sheet
+    hist = [[now - k * DAY, 1520 if k > 20 else 960] for k in range(28, -1, -1)]
+    d = _deal("MUSC Oud Emarati", price=960, was=1520, hist=hist, kind="drop", was_from="ours")
+    assert deals.settled(d, now) is None
+    assert pricechart.verdict([{"seen_at": t, "price": p} for t, p in hist], 960, None, now)["kind"] == "usual"
+    # cheaper than today since the higher price: no real deal, and the sheet says it was cheaper
+    hist = _held(now, days=12, then=700)[:-1] + [[now, 800]]
+    assert deals.sure(_deal("Phone", price=800, was=1000, hist=hist), now) is None
+    assert pricechart.verdict([{"seen_at": t, "price": p} for t, p in hist], 800, 1000, now)["kind"] == "higher"
+
+
+def test_a_whole_store_dropping_the_same_percent_with_little_history_is_its_own_claim():
+    """Live 2026-12-24: 104 products of one store "dropped" 20% the day its pages were read right again (its crossed-out
+    price had been read as the price)."""
+    now = time.time()
+    fake = [_deal(f"Fridge {i}", price=8000 + i * 80, was=10000 + i * 100, kind="drop", was_from="store", checked_at=now,
+                  hist=_read(10000 + i * 100, 10000 + i * 100, 8000 + i * 80)) for i in range(10)]
+    week = _deal("Washer", price=8000, was=10000, kind="drop", was_from="store", hist=_held(now, 10000, 10, 8000), checked_at=now)
+    other = _deal("Phone", price=9000, was=10000, kind="drop", was_from="store", hist=_read(10000, 10000, 9000), checked_at=now)
+    got = {d["title"]: d for d in deals.in_step([*fake, week, other], now)}
+    assert len(got) == 12 and not any(deals.proven(got[d["title"]]) or got[d["title"]]["kind"] == "drop" for d in fake)
+    assert deals.sure(got["Washer"], now) and deals.proven(got["Phone"])
+    # a few of them alone prove nothing about the store, and a marked deal stays marked on the next read
+    assert all(deals.proven(d) for d in deals.in_step(fake[:5], now))
+    again = [s for d in got.values() if (s := deals.settled(d, now))]
+    assert not any(deals.proven(d) for d in again if d["title"].startswith("Fridge"))
