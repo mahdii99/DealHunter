@@ -40,7 +40,10 @@ String followLabel(int n) => n == 0
         ? 'تابع القسم ده'
         : n == 2
             ? 'تابع القسمين دول'
-            : 'تابع ${arNum(n)} أقسام';
+            : 'تابع ${arNum(n)} ${n <= 10 ? 'أقسام' : 'قسم'}';
+
+/// "عرض واحد" / "عرضين" / "3 عروض" / "12 عرض" today
+String dealsToday(int n) => '${n == 1 ? 'عرض واحد' : n == 2 ? 'عرضين' : '${arNum(n)} ${n <= 10 ? 'عروض' : 'عرض'}'} النهارده';
 
 class InterestsScreen extends StatefulWidget {
   const InterestsScreen({super.key, this.first = false});
@@ -210,7 +213,7 @@ class _InterestsScreenState extends State<InterestsScreen> {
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, height: 1.25, color: on ? brand.ink : null)),
               if (n > 0)
-                Text('${arNum(n)} عرض النهارده', style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
+                Text(dealsToday(n), style: TextStyle(fontSize: 11, color: cs.onSurfaceVariant)),
             ]),
           ),
           if (on)

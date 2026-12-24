@@ -12,7 +12,7 @@ DAY = 86400
 def _deal(url, title, category, price, was, kind="drop", store="B.TECH"):
     # "drop" = below our own 30-day low: a discount we measured ourselves
     return {"url": url, "title": title, "category": category, "price": price, "was": was, "kind": kind,
-            "pct": round((was - price) / was * 100), "store": store}
+            "pct": round((was - price) / was * 100), "store": store, "checked_at": time.time()}
 
 
 ROWS = [
@@ -38,7 +38,7 @@ def test_one_message_with_the_best_of_each_picked_section_in_turn():
     now = time.time()
     m = interests.message_for({"interests": ["phones", "perfumes"]}, ROWS, set(), now)
     assert m["deals"] == ["https://s/a15", "https://s/dior", "https://s/a25"]  # phones, perfumes, then phones again
-    assert m["title"] == "3 عروض جديدة في موبايلات وتابلت وبرفانات"
+    assert m["title"] == "3 عروض في موبايلات وتابلت وبرفانات"
     assert "5,000" in m["body"] and "-17%" in m["body"] and "اتشيّكت" in m["body"]
     assert m["url"] == "/deals"
 
@@ -47,8 +47,23 @@ def test_store_claims_and_already_sent_deals_are_never_sent():
     now = time.time()
     assert interests.message_for({"interests": ["shoes"]}, ROWS, set(), now) is None  # unproven store discount
     m = interests.message_for({"interests": ["phones"]}, ROWS, {"https://s/a15"}, now)
-    assert m["deals"] == ["https://s/a25"] and m["title"].startswith("عرض جديد في") and m["url"] == "/deals?cat=phones"
+    assert m["deals"] == ["https://s/a25"] and m["title"].endswith("في موبايلات وتابلت") and m["url"] == "/deals?cat=phones"
     assert interests.message_for({"interests": []}, ROWS, set(), now) is None
+
+
+def test_a_price_checked_hours_ago_is_not_sent():
+    now = time.time()
+    old = [{**d, "checked_at": now - 5 * 3600} for d in ROWS]  # carried from an earlier run: its page didn't answer
+    assert interests.message_for({"interests": ["phones"]}, old, set(), now) is None
+    m = interests.message_for({"interests": ["phones"]}, [old[0], ROWS[1]], set(), now)
+    assert m["deals"] == ["https://s/a25"]
+
+
+def test_the_title_counts_only_the_sections_it_names():
+    now = time.time()
+    rows = [_deal(f"https://s/{c}", f"item {c}", c, 500, 700) for c in ("fashion", "sports", "gaming", "auto")]
+    m = interests.message_for({"interests": ["fashion", "sports", "gaming", "auto"]}, rows, set(), now)
+    assert len(m["deals"]) == 3 and m["title"].startswith("3 عروض في") and "العربيات" not in m["title"]
 
 
 def test_frequency():

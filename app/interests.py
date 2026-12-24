@@ -14,9 +14,9 @@ Ideas taken from other sites (see the thread "إشعارات عروض حسب ا�
 - Deal apps that flood shoppers get muted: one message per run at most, a few deals in it, each product only once
   in SENT_DAYS, and the shopper picks instant / daily / weekly / off.
 
-Prices: every deal in the list was opened on its store page by the run that just made it (deals.build), so the
-price in the message is the price the page showed minutes earlier; the message says it was checked then and that
-prices change (the same wording as the Telegram digest).
+Prices: only deals whose store page was opened in the last CHECKED_WITHIN are sent. The list also carries deals from
+earlier runs whose page didn't answer this time (deals._carried): their price may be hours old, so they wait for a
+run that confirms them. The message says prices change.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import time
 
 from . import catalog, deals, query
 from .money import text_ar
+from .utils import count_ar
 
 log = logging.getLogger("uvicorn.error")
 
@@ -63,6 +64,7 @@ FREQUENCIES = {"instant": 0.0, "daily": 20 * 3600.0, "weekly": 6.5 * 86400, "off
 DEFAULT_FREQUENCY = "daily"
 PER_MESSAGE = 3   # deals named in one message (the link opens the rest)
 SENT_DAYS = 14    # a product named to a shopper isn't named to them again for this long
+CHECKED_WITHIN = 2 * 3600  # a price in a message was read on its store page at most this long ago
 KIND = "deal"     # notifications.kind of these messages
 
 
@@ -86,11 +88,14 @@ def groups_of(d: dict) -> list[str]:
 
 
 def good(d: dict, now: float) -> bool:
-    """Worth a message: a discount we measured ourselves (the Telegram digest's bar), with a picture-free card
-    still saying something: a title, a price and a store."""
+    """A discount we measured ourselves (the Telegram digest's bar), with a title, a price and a store to name."""
     if not (d.get("title") and d.get("price") and d.get("url") and d.get("store")):
         return False
     return bool(deals.sure(d, now) or deals.proven(d))
+
+
+def _sendable(d: dict, sent: set[str], now: float) -> bool:
+    return d.get("url") not in sent and now - (d.get("checked_at") or 0) <= CHECKED_WITHIN and good(d, now)
 
 
 def counts(rows: list[dict], now: float | None = None) -> dict[str, int]:
@@ -122,12 +127,12 @@ def message_for(user: dict, rows: list[dict], sent: set[str], now: float) -> dic
     # each section the shopper picked, its best deal first, in turn (so 3 phone deals don't hide the perfume one)
     queues: dict[str, list[dict]] = {g: [] for g in wanted}
     for d in rows:  # rows come in the page's order (best of each section first)
-        if d.get("url") in sent or not good(d, now):
+        if not _sendable(d, sent, now):
             continue
-        for g in groups_of(d):
-            if g in queues:
-                queues[g].append(d)
-                break
+        g = next((g for g in groups_of(d) if g in queues), None)
+        if g:
+            queues[g].append(d)
+    found = {g: len(q) for g, q in queues.items()}
     picked: list[tuple[str, dict]] = []
     seen: set[str] = set()
     while len(picked) < PER_MESSAGE and any(queues.values()):
@@ -140,27 +145,17 @@ def message_for(user: dict, rows: list[dict], sent: set[str], now: float) -> dic
                 seen.add(d["url"])
     if not picked:
         return None
-    total = sum(1 for d in rows if good(d, now) and d.get("url") not in sent
-                and any(g in wanted for g in groups_of(d)))
     names = []
     for g, _ in picked:
         if _BY_KEY[g]["ar"] not in names:
             names.append(_BY_KEY[g]["ar"])
     shown = " و".join(names) if len(names) <= 2 else "، ".join(names[:-1]) + " و" + names[-1]
-    title = (f"عرض جديد في {shown}" if total == 1 else f"{_count(total)} في {shown}")
+    title = f"{count_ar(sum(found[g] for g in {g for g, _ in picked}), 'عرض')} في {shown}"
     body = "\n".join(_line(d, now) for _, d in picked)
-    body += "\nالأسعار اتشيّكت من صفحة المتجر دلوقتي وممكن تتغير، فبص على السعر قبل ما تطلب."
+    body += "\nالأسعار اتشيّكت من صفحة المتجر من شوية وممكن تتغير، فبص على السعر قبل ما تطلب."
     cats = {d.get("category") for _, d in picked}
     url = f"/deals?cat={next(iter(cats))}" if len(cats) == 1 else "/deals"
     return {"title": title, "body": body, "url": url, "deals": [d["url"] for _, d in picked]}
-
-
-def _count(n: int) -> str:
-    if n == 2:
-        return "عرضين جداد"
-    if 3 <= n <= 10:
-        return f"{n} عروض جديدة"
-    return f"{n} عرض جديد"
 
 
 def due(prefs: dict, last: float | None, now: float) -> bool:
