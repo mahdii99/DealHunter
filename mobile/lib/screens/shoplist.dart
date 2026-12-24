@@ -7,6 +7,7 @@ import '../format.dart';
 import '../shoplist.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/price.dart';
 import 'prices.dart';
 
 List<Map<String, dynamic>> _maps(dynamic v) =>
@@ -97,7 +98,7 @@ class _ShopListScreenState extends State<ShopListScreen> {
                     decoration: BoxDecoration(color: Brand.of(context).soft, borderRadius: BorderRadius.circular(14)),
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text('الإجمالي بأرخص سعر لكل منتج', style: TextStyle(color: Brand.of(context).ink)),
-                      Text(money(asNum(d['total'])),
+                      PriceText(asNum(d['total']),
                           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20, color: Brand.of(context).ink)),
                       Text(needed == 1 ? 'من متجر واحد' : needed == 2 ? 'من متجرين' : 'من $needed متاجر',
                           style: TextStyle(color: cs.onSurfaceVariant)),

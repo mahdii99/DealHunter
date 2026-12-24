@@ -266,6 +266,8 @@
   .item .t { font-size:15px; font-weight:500; line-height:1.45; overflow-wrap:anywhere; }
   .item:hover .t { color:var(--ink); text-decoration:underline; }
   .item .p { font:700 20px Rubik,"IBM Plex Sans Arabic",sans-serif; color:var(--ink); margin-top:2px; }
+  .dp { font-size:0; line-height:0; }
+  .fr { font-size:.6em; vertical-align:.55em; line-height:0; margin-inline-start:1px; font-weight:inherit; }
   .item .save { display:inline-block; width:fit-content; font-size:13px; font-weight:600; color:var(--deal); background:var(--deal-soft); padding:1px 8px; border-radius:6px; }
   .item .old { text-decoration:line-through; color:var(--muted); font:400 13px "IBM Plex Sans Arabic",sans-serif; margin-inline-start:8px; }
   .coupon { font-size:13px; color:var(--deal); }
@@ -776,8 +778,24 @@ function beacon(data) {  // usage counting for the site owner (nothing personal)
     if (!navigator.sendBeacon || !navigator.sendBeacon('/api/event', body)) fetch('/api/event', {method: 'POST', body, keepalive: true}).catch(() => {});
   } catch (e) {}
 }
-const fmt = n => lang === 'ar' ? new Intl.NumberFormat('ar-EG').format(n) + ' ' + cur().currency_ar
-                               : cur().currency + ' ' + new Intl.NumberFormat('en-US').format(n);
+// A price never shows its piasters as "٤٤٫٩٥" or "89,7": many shoppers read that as 4495 / 897 (mahdy, 2026-12-24).
+// fmt: plain text (titles, shares, sentences): "١٬٢٩٩ ج.م", piasters in words "٤٤ جنيه و٩٥ قرش", English "EGP 44.95".
+// fmtH: a card's own price, the way Amazon writes it: pounds large, the two-digit fraction small and raised.
+const UNITS = {EG: ['جنيه', 'قرش'], SA: ['ريال', 'هللة'], AE: ['درهم', 'فلس']};
+const priceParts = n => { const c = Math.round(Math.abs(n) * 100); return [Math.floor(c / 100), c % 100]; };
+const numAr = n => new Intl.NumberFormat('ar-EG').format(n), numEn = n => new Intl.NumberFormat('en-US').format(n);
+const fmt = n => {
+  const [w, f] = priceParts(n);
+  if (lang !== 'ar') return cur().currency + ' ' + numEn(w) + (f ? '.' + String(f).padStart(2, '0') : '');
+  if (!f) return numAr(w) + ' ' + cur().currency_ar;
+  const [pound, piaster] = UNITS[cur().code] || UNITS.EG;
+  return `${numAr(w)} ${pound} و${numAr(f)} ${piaster}`;
+};
+const fmtH = n => {
+  const [w, f] = priceParts(n), ar = lang === 'ar', two = String(f).padStart(2, '0');
+  const frac = f ? `<span class="dp">${ar ? '٫' : '.'}</span><sup class="fr">${ar ? two.replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]) : two}</sup>` : '';
+  return ar ? `${numAr(w)}${frac} ${cur().currency_ar}` : `${cur().currency} ${numEn(w)}${frac}`;
+};
 const pct = n => lang === 'ar' ? new Intl.NumberFormat('ar-EG').format(n) + '٪' : n + '%';
 
 // ---------- language, theme, region ----------
@@ -835,7 +853,7 @@ function drawSide() {
   $$('.history-list').forEach(el => { el.innerHTML = hl; });
   const sl = saved.length ? saved.map(p => `<a class="saved-link" href="${link(p.url)}" target="_blank" rel="noopener nofollow sponsored">
       ${p.image ? `<img src="${thumb(p.image)}" data-orig="${esc(p.image)}" alt="" width="40" height="40" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="imgFail(this)" onload="imgOk(this)">` : '<span class="ph"></span>'}
-      <span><span dir="auto">${esc(p.title)}</span><b>${fmt(p.price)} · ${esc(p.store)}</b></span></a>`).join('')
+      <span><span dir="auto">${esc(p.title)}</span><b>${fmtH(p.price)} · ${esc(p.store)}</b></span></a>`).join('')
                           : `<div class="empty">${t('noSaved')}</div>`;
   $$('.saved-list').forEach(el => { el.innerHTML = sl; });
   $$('.saved-count').forEach(el => { el.textContent = lang === 'ar' ? new Intl.NumberFormat('ar-EG').format(saved.length) : saved.length; });
@@ -952,7 +970,7 @@ function card(p, i, rank, turn) {  // i = position in the agent's list (0 = chea
         <span class="info">
           <span class="t" dir="auto">${esc(p.title)}</span>
           ${p.note ? `<span class="note">${esc(p.note)}</span>` : ''}
-          <span class="p">${fmt(p.price)}${p.old_price && p.old_price > p.price ? `<span class="old" title="${L('السعر قبل الخصم', 'Price before the discount')}">${fmt(p.old_price)}</span>` : ''}</span>
+          <span class="p">${fmtH(p.price)}${p.old_price && p.old_price > p.price ? `<span class="old" title="${L('السعر قبل الخصم', 'Price before the discount')}">${fmtH(p.old_price)}</span>` : ''}</span>
           ${p.old_price && p.old_price > p.price ? `<span class="save">${L(`وفّر ${fmt(p.old_price - p.price)}`, `Save ${fmt(p.old_price - p.price)}`)}${p.discount_pct ? ` · ${L('خصم ' + pct(p.discount_pct), pct(p.discount_pct) + ' off')}` : ''}</span>` : ''}
           ${p.checked_at ? `<span class="chk">✓ ${L('اتشيّك', 'Checked')} ${ago(p.checked_at * 1000)}</span>` : ''}
           ${sinceLine(p)}

@@ -36,6 +36,7 @@ from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel
 from . import extract as extract_mod
 from . import places as places_mod
 from .extract import extract_products
+from .money import clear_decimals, text_ar
 from .models import ParsedQuery, Product
 from .query import _folded as query_fold
 from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
@@ -418,7 +419,7 @@ MAX_SHOWN = 10  # results of the last search the planner sees (to answer and com
 MAX_RECS = 6    # products one recommendation shows
 
 
-def _money(n) -> str:
+def _money(n) -> str:  # (to the models: a plain number; the words they write are cleared by money.clear_decimals)
     return f"{n:g}" if isinstance(n, (int, float)) else "?"
 
 
@@ -680,7 +681,8 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     reply = reply.strip() or str(plan.get("question") or plan.get("answer") or "").strip()  # older field names
     if plan.get("action") != "answer":  # (an answer naming unchecked prices becomes a search, in main)
         reply = shopper_text(reply, shown)
-    plan["reply"] = without_counts(reply)
+    # a price with piasters the model wrote "89,7" or "44.95": in words, never read as 897 (mahdy, 2026-12-24)
+    plan["reply"] = clear_decimals(without_counts(reply), [r.get("price") for r in shown or [] if isinstance(r, dict)])
     reply = plan["reply"]
     plan["suggestions"] = _strs(plan.get("suggestions"), 4, 60)
     if not isinstance(plan.get("request"), str) or not plan["request"].strip():
@@ -7354,33 +7356,33 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         best = min(picks, key=_paid)
         looked = {"للسعة اللي طلبتها": "السعة اللي طلبتها", "للموديل ده": "الموديل ده"}.get(what, "اللي طلبته بالظبط")
         return (f"لسه بنراجع باقي المتاجر وبندوّر على {looked}. لحد دلوقتي دي أقرب "
-                f"بدائل لقيناها ومتعلم على كل واحدة إنها بديل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
+                f"بدائل لقيناها ومتعلم على كل واحدة إنها بديل، أرخصها {text_ar(_paid(best), sign=None)} في {best.store}. {keep}").strip()
     if not exact and any(_old_or_used(p) for p in picks) and not all(_old_or_used(p) for p in picks):
         # used ones with the specs asked and new ones below them (live 2026-12-19: a new Asus at 19,999 among used
         # Latitudes under "مفيش تطابق مؤكد"): what the cards are, said plainly
         best = min(picks, key=_paid)
         return (f"مالقيناش جديد بالشروط دي كلها في المتاجر اللي دورنا فيها، فدي أقرب اختيارات: مستعمل أو متجدد "
-                f"(مكتوب على كل واحد حالته) وجديد بمواصفات أقل، أرخصها {_paid(best):,.0f} في {best.store}. {keep}"
+                f"(مكتوب على كل واحد حالته) وجديد بمواصفات أقل، أرخصها {text_ar(_paid(best), sign=None)} في {best.store}. {keep}"
                 ).strip()
     if not exact and all(_old_or_used(p) for p in picks):
         # used ones in the budget ARE the answer when no new one is sold at that price: said plainly, not "no match"
         best = min(picks, key=_paid)
         return (f"مالقيناش جديد بالشروط دي في المتاجر اللي دورنا فيها، فدي أجهزة مستعملة أو متجددة ومكتوب على كل واحدة "
-                f"حالتها، أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
+                f"حالتها، أرخصها {text_ar(_paid(best), sign=None)} في {best.store}. {keep}").strip()
     if not exact:
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
-                f"أرخصها {_paid(best):,.0f} في {best.store}. {keep}").strip()
+                f"أرخصها {text_ar(_paid(best), sign=None)} في {best.store}. {keep}").strip()
     sure = [p for p in exact if not _unsure(p)]
     ranked = [p for p in sure or exact if p.fit_rank is not None and not _doubtful(p)]
     if ranked:  # the list is best fit first (a need, a gift, "أحسن موبايل"): the line names the first card, never the
         # cheapest one further down (live 2026-12-23: "cheapest 17,777" over a Galaxy A17 first for the best phone)
         best = min(ranked, key=lambda p: (_size_unsure(p), bool(p.unconfirmed), p.fit_rank, _paid(p)))
-        lead = (f"{RANKED_LEAD} {_short_name(best.title)} بـ {_paid(best):,.0f} في {best.store}، "
+        lead = (f"{RANKED_LEAD} {_short_name(best.title)} بـ {text_ar(_paid(best), sign=None)} في {best.store}، "
                 f"بسعر اتأكدنا منه من صفحة المتجر.")  # (not "now": some come from our price pages, checked hours ago)
     else:
         best = min(sure or [p for p in exact if not _doubtful(p)] or exact, key=_paid)
-        lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {_paid(best):,.0f} في {best.store}."
+        lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {text_ar(_paid(best), sign=None)} في {best.store}."
     if not sure:  # (the first card itself says what's still to check: the line says it too)
         lead = lead[:-1] + f"، بس لسه اتأكد من {_unsure(best)} على صفحته."
     if len(exact) < len(picks):
@@ -7392,9 +7394,9 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
 
 
 # the cheapest-price line _honest_summary opens a summary with: made again from the cards actually sent
-_LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر|مالقيناش جديد بالشروط دي) .+?أرخصها [\d,]+ في .+?\.(?=\s|$)"
-                   r"|(?:أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+ في .+?"
-                   r"|رتبتهم من الأنسب ليك للأقل، وأولهم .+? بـ [\d,]+ في .+?، (?:بسعر اتأكدنا منه من صفحة المتجر|وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي)"
+_LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع باقي المتاجر|مالقيناش جديد بالشروط دي) .+?أرخصها [\d,]+(?: جنيه و\d+ قرش)? في .+?\.(?=\s|$)"
+                   r"|(?:أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: [\d,]+(?: جنيه و\d+ قرش)? في .+?"
+                   r"|رتبتهم من الأنسب ليك للأقل، وأولهم .+? بـ [\d,]+(?: جنيه و\d+ قرش)? في .+?، (?:بسعر اتأكدنا منه من صفحة المتجر|وكل الأسعار اتأكدنا منها من صفحة المتجر دلوقتي)"
                    r")(?:، بس لسه اتأكد من .+? على صفحته)?\.(?=\s|$)"
                    r"(?: وتحت النتايج دي فيه بدائل قريبة \([^)]*\) متعلم عليها إنها بدائل\.)?)\s*")
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
@@ -7509,6 +7511,9 @@ def match_cards(d: dict) -> dict:
         if r.get("note") and (note := _note_matches(r["note"], _card_prices(r) | known_budget)) != r["note"]:
             r["note"] = note or None
             changed = True
+        if r.get("note") and (note := clear_decimals(r["note"], [r.get("price"), r.get("old_price")])) != r["note"]:
+            r["note"] = note
+            changed = True
         # a card's line gives no spec its own name (the store's page) contradicts
         if r.get("note") and _specs_differ(r["note"], [str(r.get("title") or "")]):
             r["note"] = _spec_claims_match(r["note"], [str(r.get("title") or "")], about=True) or None
@@ -7525,6 +7530,8 @@ def match_cards(d: dict) -> dict:
         pending = summary.startswith("لسه بنراجع")  # (a preview's lead stays one)
         summary = f"{_honest_summary('', picks, pending=pending)} {summary[m.end():]}".strip()
     summary = _spec_claims_match(_says_only(summary, brands, not results), titles)
+    prices = [x for r in results for x in (r.get("price"), r.get("old_price"), r.get("coupon_price"))]
+    summary = clear_decimals(summary, prices)  # "89,7" read as 897: piasters in words (mahdy, 2026-12-24)
     if summary != (d.get("summary") or ""):
         out["summary"] = summary
     if isinstance(d.get("understood"), str) and (

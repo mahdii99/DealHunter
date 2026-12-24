@@ -7,6 +7,7 @@ import '../compare.dart';
 import '../format.dart';
 import '../theme.dart';
 import '../widgets/common.dart';
+import '../widgets/price.dart';
 import 'prices.dart' show ProductScreen;
 
 class CompareScreen extends StatefulWidget {
@@ -59,7 +60,7 @@ class _CompareScreenState extends State<CompareScreen> {
     String spec(Map<String, dynamic> i, String k) => (i['specs'] as Map?)?[k]?.toString() ?? '—';
     final keys = labels.keys.where((k) => items.any((i) => (i['specs'] as Map?)?.containsKey(k) ?? false)).toList();
     final rows = <(String, Widget Function(Map<String, dynamic>))>[
-      ('أرخص سعر', (i) => Text(money(asNum(i['price'])),
+      ('أرخص سعر', (i) => PriceText(asNum(i['price']),
           style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: i['cheapest'] == true ? Brand.of(context).ok : cs.primary))),
       ('في', (i) => Text(i['store_name']?.toString() ?? '')),
       ('أغلى سعر', (i) => Text(money(asNum(i['high'])))),

@@ -7,6 +7,7 @@ import '../format.dart';
 import '../theme.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
+import '../widgets/price.dart';
 import '../widgets/sponsored.dart';
 import 'coupons.dart';
 
@@ -268,7 +269,7 @@ class DealCard extends StatelessWidget {
                 Text(d['title']?.toString() ?? '',
                     maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13.5)),
                 const SizedBox(height: 4),
-                Text(money(price), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: cs.primary)),
+                PriceText(price, style: TextStyle(fontWeight: FontWeight.w800, fontSize: 17, color: cs.primary)),
                 if (!ours && was > price)
                   Text(sure ? money(was) : '${money(was)} حسب المتجر',
                       style: TextStyle(

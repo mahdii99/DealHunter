@@ -13,6 +13,7 @@ store's own "old price" alone: stores often show a "before" price the product ne
 import time
 from datetime import datetime, timedelta, timezone
 from html import escape
+from .money import text_ar
 
 DAYS = 30            # the window the label speaks about
 MIN_DAYS = 7         # less history than this: no label (we don't know yet)
@@ -23,7 +24,7 @@ NEVER_SOLD = 0.95    # ...but its highest price in the window stayed 5% under th
 CAIRO = timezone(timedelta(hours=2))
 
 
-def _money(n: float) -> str:
+def _money(n: float) -> str:  # (a chart's guides and a usual-price band: whole pounds; an exact price: text_ar)
     return f"{n:,.0f}"
 
 
@@ -57,9 +58,9 @@ def verdict(points: list[dict], price: float | None, old_price: float | None = N
         return {**base, "kind": "real", "text": f"خصم حقيقي: أرخص من أي سعر شفناه في آخر {days} يوم"}
     if old_price and old_price >= price * (1 + CLAIM) and high < old_price * NEVER_SOLD and price >= low * 0.97:
         return {**base, "kind": "fake",
-                "text": f"الخصم مش حقيقي: ماشفناش سعره {_money(old_price)} في آخر {days} يوم، ده سعره العادي"}
+                "text": f"الخصم مش حقيقي: ماشفناش سعره {text_ar(old_price)} في آخر {days} يوم، ده سعره العادي"}
     if price > low * 1.05:
-        return {**base, "kind": "higher", "text": f"كان أرخص: {_money(low)} في آخر {days} يوم"}
+        return {**base, "kind": "higher", "text": f"كان أرخص: {text_ar(low)} في آخر {days} يوم"}
     return {**base, "kind": "usual", "text": f"ده سعره العادي في آخر {days} يوم"}
 
 
@@ -139,7 +140,7 @@ def svg(points: list[dict], now: float | None = None, days: int = 90, width: int
         parts += _days_axis(t0, t1, x, top, top + h, height - 6)
         for p in pts[1:] if older else pts:  # tooltips: a wide invisible target per point
             parts.append(f'<circle class="hit" cx="{x(p["seen_at"]):.1f}" cy="{y(p["price"]):.1f}" r="9">'
-                         f'<title>{_day(p["seen_at"])}: {_money(p["price"])} ج.م</title></circle>')
+                         f'<title>{_day(p["seen_at"])}: {text_ar(p["price"])}</title></circle>')
     parts.append(f'<circle class="dt" cx="{x(t1):.1f}" cy="{y(last["price"]):.1f}" r="{3 if compact else 4.5}"/></svg>')
     return "".join(parts)
 

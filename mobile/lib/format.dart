@@ -14,7 +14,24 @@ String arNum(num n) {
 
 String currency = 'ج.م';
 
-String money(num? n) => n == null ? '' : '${arNum(n)} $currency';
+/// 44.95 -> (44, 95); 1299 -> (1299, 0); 89.7 -> (89, 70).
+(int, int) priceParts(num n) {
+  final cents = (n.abs() * 100).round();
+  return (cents ~/ 100, cents % 100);
+}
+
+/// A price as plain text. Piasters are never written "٤٤٫٩٥" or "89,7" (read as 4495 / 897, mahdy 2026-12-24):
+/// "١٬٢٩٩ ج.م", and with piasters in words "٤٤ جنيه و٩٥ قرش". On a card's own price use PriceText (widgets/price.dart):
+/// the pounds large and the two-digit fraction small and raised, the way Amazon writes it.
+String money(num? n) {
+  if (n == null) return '';
+  final (whole, frac) = priceParts(n);
+  if (frac == 0) return '${arNum(whole)} $currency';
+  return '${arNum(whole)} جنيه و${arNum(frac)} قرش';
+}
+
+/// The fraction's two digits in Arabic ("٠٥", "٩٥").
+String fracDigits(int frac) => frac.toString().padLeft(2, '0').split('').map((d) => _arDigits[int.parse(d)]).join();
 
 String pct(num n) => '${arNum(n)}٪';
 
