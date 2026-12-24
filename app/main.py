@@ -2214,7 +2214,7 @@ async def _clock() -> None:
 
 
 async def _shelf_watch() -> None:
-    """The small stores' price lists (app/shelf.py): the newest file taken at the start, then looked for every half hour."""
+    """The small stores' price lists (app/shelf.py): the newest file taken at the start, then looked for every two hours."""
     while True:
         await asyncio.to_thread(shelf.refresh, True)
         await asyncio.sleep(shelf.CHECK_EVERY if shelf.ready() else 180)  # (none yet, or caught while it was replaced)
