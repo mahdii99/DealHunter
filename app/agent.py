@@ -1323,6 +1323,9 @@ class Shown:
         self.offers: dict[str, dict] = {}  # page id -> the offer as shown
         self.gone: set[str] = set()       # its page, opened again, says sold out or without the shopper's option
         self.refused: set[str] = set()    # the judge read it for this request and said it isn't what was asked
+        self.named: set[str] = set()      # offers whose title is the very model the shopper wrote (instant_offers): a
+        # judge's no alone doesn't take one out (live 2026-12-24: a Galaxy A56 at 23,500 on screen in a second, then
+        # an answer whose cheapest was 31,000)
         self.wanted = wanted              # the request's words (english_words): a title that says it lacks one is
         # never shown ("Defrost" for "نو فروست")
 
@@ -1378,6 +1381,14 @@ class Shown:
                 and not p.condition and bool(device_model(p.title)) and not is_accessory(p.title)
                 and not self.unfit(p.title))
 
+    def note_named(self, results: list[dict]) -> None:
+        """The shelf's early offers of the model the shopper wrote, on the screen already."""
+        self.named.update(_page_id(r["url"]) or r["url"] for r in results)
+        self.note({"results": results})
+
+    def is_named(self, p: Product) -> bool:
+        return _vid(p) in self.named and not _doubtful(p) and not p.condition and not self.unfit(p.title)
+
     def was_shown(self, p: Product) -> bool:
         return _vid(p) in self.offers
 
@@ -1386,6 +1397,7 @@ class Shown:
         """The shopper changed the request while it ran: what was shown was for the old one."""
         self.offers.clear()
         self.refused.clear()
+        self.named.clear()
         self.wanted, self.best_from = wanted, best_from
         self.kinds, self.parts_ok = set(kinds or ()), parts_ok
 
@@ -1430,7 +1442,7 @@ def _note_gone(products) -> None:
 
 def _note_refused(products) -> None:
     if (seen := SHOWN.get()) is not None:
-        seen.refused.update(_vid(p) for p in products if not seen.in_class(p))
+        seen.refused.update(_vid(p) for p in products if not seen.in_class(p) and not seen.is_named(p))
 
 
 _ASK_WORDS = {"رشحلي", "رشح", "قولي", "هاتلي", "هات", "السوق", "ذكي", "اشتري", "phone", "smartphone", "smart", "mobile",
@@ -5062,7 +5074,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
     if instant:  # the shelf's offers already on screen are this search's too: never gone without a reason
         instant["ledger"] = shown_ledger
-        shown_ledger.note({"results": instant["results"]})
+        shown_ledger.note_named(instant["results"])
     FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
     SEEN_TITLES.set([])
     SHOPPER_SAID.set(budget_text or "")
@@ -7741,7 +7753,7 @@ def start_instant(text: str) -> None:
         firsts = sorted(done, key=_paid)
         state["results"] = [p.to_dict() for p in firsts]
         if state["ledger"] is not None:
-            state["ledger"].note({"results": state["results"]})
+            state["ledger"].note_named(state["results"])
         _partial({"results": state["results"], "count": len(firsts), "request": text, "understood": "",
                   "summary": _honest_summary("", firsts, pending=True), "note": INSTANT_NOTE}, grow=True)
 

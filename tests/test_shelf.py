@@ -105,6 +105,13 @@ def test_instant_offers_are_shown_checked_and_stay_in_the_answer(full, monkeypat
         await state["task"]
         assert [r["price"] for r in sent[-1]["results"]] == [25999, 28499]
         assert {p.price for p in ledger.keep([])} == {25999, 28499}
+        # a judge that turns the very model down doesn't take it off the screen; its page saying sold out does
+        agent.SHOWN.set(ledger)
+        offers = agent.instant_offers("rtx 5060")
+        agent._note_refused(offers)
+        assert {p.price for p in ledger.keep([])} == {25999, 28499}
+        agent._note_gone(offers[:1])
+        assert {p.price for p in ledger.keep([])} == {28499}
         agent.end_instant()
         assert agent.INSTANT.get() is None
     asyncio.run(go())
