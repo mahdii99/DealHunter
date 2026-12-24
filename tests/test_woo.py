@@ -26,6 +26,7 @@ def test_store_api_data_as_offers():
     assert [(p.title, p.price, p.old_price) for p in got] == [("انتريه ماسة – مودرن", 65000, 70000)]
     assert woo.parse(json.dumps(item(3, "انتريه", 7000, PROD, stock=False)), "S", one=True)[0].in_stock is False
     assert woo.parse(json.dumps([item(4, "Sofa", 500, PROD, cur="SAR")]), "S") == []  # another country's shop
+    assert woo.parse(json.dumps([item(5, "Sofa", 500, PROD, cur="")]), "S") == []  # its money not said: not pounds
     assert woo.parse("<html>not json</html>", "S") is None
     assert woo.kind(CAT) == "category" and woo.kind(PROD) == "product" and woo.kind("https://x.com/shop/") == ""
 

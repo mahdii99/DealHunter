@@ -108,8 +108,8 @@ def parse(text: str, store: str, one: bool = False) -> list[Product] | None:
     out = []
     for x in items:
         prices = x.get("prices") if isinstance(x.get("prices"), dict) else {}
-        if str(prices.get("currency_code") or "EGP").upper() != "EGP":
-            continue  # another country's shop
+        if str(prices.get("currency_code") or "").upper() != "EGP":
+            continue  # another country's shop, or one whose data doesn't say its money: never taken as pounds
         price = _price(prices, "price")
         name = " ".join(htmllib.unescape(re.sub(r"<[^>]+>", " ", str(x.get("name") or ""))).split())
         link = str(x.get("permalink") or "")
