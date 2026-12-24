@@ -48,6 +48,7 @@ from . import accounts, admin, affiliate, compare, push, agent, answer_lang, bra
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
+from .money import FRACTION_CSS, html_ar, html_en, text_ar, text_en  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
 # a crash inside C code (segfault: Render's "Exited with status 139") writes every thread's Python stack to the log
@@ -3665,6 +3666,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
     from urllib.parse import urlencode
     ar = lang != "en"
     money = _money if ar else _money_en
+    money_h = _money_h if ar else _money_en_h
     base = "/brands" if ar else "/en/brands"
     size_label = brands.size_label if ar else english.size_label
     genders = brands.GENDER_NAMES if ar else english.GENDERS
@@ -3707,7 +3709,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
         cards.append(
             f'<div class="deal bc"><a class="dl" {_store_href(r["url"], "brands")} target="_blank" rel="noopener nofollow">'
             f'<span class="pic">{_pic(c["image"], "", "👕")}<span class="bn" dir="auto">{e(name)}</span>{flag}</span>'
-            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{money(r["price"])}</span>{strike}'
+            f'<span class="t" dir="auto">{e(r["title"])}</span><span class="p">{money_h(r["price"])}</span>{strike}'
             f'{sz}<span class="chk">'
             + L(f"السعر والمقاسات من موقع البراند من {hours} ساعة",
                 f"Price and sizes from the brand's site, {hours} hour{'s' if hours != 1 else ''} ago")
@@ -4320,7 +4322,7 @@ async def list_page(request: Request):
 LIST_PAGE_JS = """<script>(function(){var K='dh-list',box=document.getElementById('lst');
 function get(){try{return JSON.parse(localStorage.getItem(K))||[]}catch(e){return []}}
 function esc(t){var d=document.createElement('div');d.textContent=t==null?'':String(t);return d.innerHTML}
-function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م'}
+function money(n){var c=Math.round(Math.abs(n)*100),w=Math.floor(c/100),f=c%100;return w.toLocaleString('en-US')+(f?'<span class=dp>.</span><sup class=fr>'+(f<10?'0':'')+f+'</sup>':'')+' ج.م'}
 function go(u){return '/go?src=list&u='+encodeURIComponent(u)}
 function draw(){var l=get();if(!l.length){box.innerHTML='<p class="empty">قايمتك فاضية. افتح أي منتج من <a href="/p">الأسعار</a> ودوس "ضيف لقايمة مشترياتك".</p>';return}
 fetch('/api/list?s='+encodeURIComponent(l.join(','))).then(function(r){if(!r.ok)throw r;return r.json()}).then(function(d){
@@ -4756,6 +4758,7 @@ def _stores_html(stores: dict, slug: str | None, site: str, cat: str | None = No
     def facts(s: dict) -> list[str]:
         return storepages.facts_en(s) if en else storepages.facts(s)
     money = _money_en if en else _money
+    money_h = _money_en_h if en else _money_h
     pre = "/en" if en else ""
     path = "stores" + (f"/{slug}" if slug else "") + (f"/{cat}" if cat else "")
 
@@ -4813,13 +4816,13 @@ def _stores_html(stores: dict, slug: str | None, site: str, cat: str | None = No
         cards += (f'<a class="deal" {_store_href(d["url"], "store-page")} rel="nofollow sponsored noopener" target="_blank">'
                   f'<span class="pic">{_pic(d.get("image"), d.get("title") or "")}'
                   + (f'<span class="pct">-{pct}%</span>' if mine and pct else "") + '</span>'
-                  f'<span class="t" dir="auto">{e(d.get("title") or "")}</span><span class="p">{money(d["price"])}</span>'
+                  f'<span class="t" dir="auto">{e(d.get("title") or "")}</span><span class="p">{money_h(d["price"])}</span>'
                   + (f'<s>{money(was)}</s>' if mine and was else
                      f'<span class="claim">{L("المتجر بيقول بدل", "store says, instead of")} <s>{money(was)}</s></span>' if was else "")
                   + '</a>')
     cheap = "".join(
-        f'<tr><td><a href="{pre}/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{money(i["price"])}</td>'
-        f'<td class="n">{money(i["next"])}</td></tr>' for i in part["cheapest_items"])
+        f'<tr><td><a href="{pre}/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{money_h(i["price"])}</td>'
+        f'<td class="n">{money_h(i["next"])}</td></tr>' for i in part["cheapest_items"])
     cat_links = "".join(f'<li><a href="{pre}/stores/{e(slug)}/{e(k)}"><span>{e(cname(k))}</span>'
                         f'<b>{c["products"] + len(c["deals"])}</b></a></li>'
                         for k, c in s["categories"].items() if k != cat)
@@ -4962,7 +4965,7 @@ def _guides_html(index: dict, guide: dict | None, site: str) -> str:
         body = ('<nav class="crumbs" aria-label="مكانك"><a href="/">Catchna</a> › <span>أدلة الشراء</span></nav>'
                 + ('<ul class="plist">' + "".join(
                     f'<li><a href="/guides/{e(g["slug"])}"><span>{e(g["title"])}<small>{count_ar(len(items), "منتج")} '
-                    f'بأسعار اتأكدنا منها</small></span><b>من {_money(min(i["price"] for i in items))}</b></a></li>'
+                    f'بأسعار اتأكدنا منها</small></span><b>من {_money_h(min(i["price"] for i in items))}</b></a></li>'
                     for g, items in shown) + "</ul>" if shown else
                    '<p class="empty">لسه بنجمع الأسعار. <a href="/prices">شوف مؤشر الأسعار</a>.</p>'))
         ld = {"@context": "https://schema.org", "@type": "ItemList", "name": "أدلة الشراء",
@@ -4982,7 +4985,7 @@ def _guides_html(index: dict, guide: dict | None, site: str) -> str:
     points = "".join(f"<li><b>{e(h)}:</b> {e(t)}</li>" for h, t in guide["points"])
     if len(items) >= guides.MIN_ITEMS:
         rows = "".join(
-            f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money(i["price"])}</td>'
+            f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money_h(i["price"])}</td>'
             f'<td>{e(i["store"])}{_stores_note(i)}</td></tr>' for i in items)
         table = ('<h2>أسعار اتأكدنا منها النهارده</h2><table class="itable"><thead><tr><th>المنتج</th><th>أرخص سعر</th>'
                  f'<th>فين</th></tr></thead><tbody>{rows}</tbody></table>'
@@ -5058,7 +5061,7 @@ def _index_links(groups: list[dict]) -> str:
     return '<ul class="plist">' + "".join(
         f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}<small>{count_ar(g["count"], "منتج")}'
         + (f' · {_pct(g["advice"]["change"])}' if g.get("advice") else "") + '</small></span>'
-        f'<b>متوسط {_money(g["avg"])}</b></a></li>' for g in groups) + "</ul>"
+        f'<b>متوسط {_money(round(g["avg"]))}</b></a></li>' for g in groups) + "</ul>"
 
 
 def _index_html(index: dict, path: str | None, site: str) -> str:
@@ -5091,10 +5094,10 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
     label, cheap = g["label"], g["cheapest"]
     adv = g["advice"]
     basis = f"من تاريخ سعر {count_ar(adv['known'], 'منتج')}" if adv else "محتاجين تاريخ أطول"
-    tiles = (f'<div class="tiles"><div class="tile"><small>متوسط السعر</small><b>{_money(g["avg"])}</b>'
+    tiles = (f'<div class="tiles"><div class="tile"><small>متوسط السعر</small><b>{_money(round(g["avg"]))}</b>'
              f'<i>{count_ar(g["count"], "منتج")}</i></div>'
-             f'<div class="tile"><small>أرخص سعر</small><b>{_money(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
-             f'<div class="tile"><small>من لحد</small><b>{_money(g["low"])} – {_money(g["high"])}</b></div>'
+             f'<div class="tile"><small>أرخص سعر</small><b>{_money_h(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
+             f'<div class="tile"><small>من لحد</small><b>{_money_h(g["low"])} – {_money_h(g["high"])}</b></div>'
              f'<div class="tile"><small>التغيير في آخر {adv["days"] if adv else priceindex.DAYS} يوم</small>'
              f'<b>{_pct(adv["change"]) if adv else "لسه بنجمع"}</b>'
              f'<i>{basis}</i></div></div>')
@@ -5102,7 +5105,7 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
               '<div class="advice"><b>اشتري ولا استنى؟</b>لسه بنسجل تاريخ الأسعار هنا، ومش هنقولك رأي من غير ما '
               'يكون عندنا أرقام كفاية. تقدر تتابع سعر أي منتج ونقولك لما ينزل.</div>')
     rows = "".join(
-        f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money(i["price"])}</td>'
+        f'<tr><td><a href="/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money_h(i["price"])}</td>'
         f'<td>{e(i["store"])}{_stores_note(i)}</td>'
         f'<td class="n">{_pct(i["change"])}</td></tr>' for i in g["items"])
     table = ('<h2>المنتجات من الأرخص</h2><table class="itable"><thead><tr><th>المنتج</th><th>أرخص سعر</th><th>فين</th>'
@@ -5147,7 +5150,7 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
     trend = (f"، والأسعار {'طالعة' if adv['change'] >= priceindex.FLAT else 'نازلة' if adv['change'] <= -priceindex.FLAT else 'ثابتة'}"
              f" في آخر {adv['days']} يوم" if adv else "")
     desc = (f"✓ الأسعار متأكدة من صفحة المتجر. أسعار {label} في مصر النهارده: {count_ar(g['count'], 'منتج')} من {_money(g['low'])} لحد {_money(g['high'])}، متوسط "
-            f"{_money(g['avg'])}{trend}.")
+            f"{_money(round(g['avg']))}{trend}.")
     lead = (f"{count_ar(g['count'], 'منتج')} اتأكدنا من سعرهم في صفحة المتجر. أرخصهم {e(cheap['name'])} بـ {_money(cheap['price'])} "
             f"في {e(cheap['store'])}.")
     return (_shell(f"prices/{path}", site, head)
@@ -5261,7 +5264,7 @@ def _sizes_html(items: list[dict], slug: str, en: bool = False) -> str:
     cells = []
     for i in items:
         label = i["size"].upper() if en else i["size_label"]
-        inner = f'<b dir="auto">{e(label)}</b><span>{_money_en(i["price"]) if en else _money(i["price"])}</span>'
+        inner = f'<b dir="auto">{e(label)}</b><span>{_money_en_h(i["price"]) if en else _money_h(i["price"])}</span>'
         cells.append(f'<span class="vz on" aria-current="page">{inner}</span>' if i["slug"] == slug else
                      f'<a class="vz" href="{"/en" if en else ""}/p/{e(i["slug"])}">{inner}</a>')
     return f'<nav class="vzs" aria-label="{"Storage" if en else "المساحة"}">{"".join(cells)}</nav>'
@@ -5292,10 +5295,10 @@ def _cheaper_html(items: list[dict], en: bool = False, slug: str = "") -> str:
     if en:
         return ('<h2>Cheaper alternatives</h2><ul class="plist">' + "".join(
             f'<li><a href="/en/p/{e(i["slug"])}"><span>{e(i["name"])}<small>at {e(english.store(i["url"], i["store"]))}'
-            f'</small></span><b>{_money_en(i["price"])}</b></a></li>' for i in items) + "</ul>")
+            f'</small></span><b>{_money_en_h(i["price"])}</b></a></li>' for i in items) + "</ul>")
     return ('<h2>بدايل أرخص</h2><ul class="plist">' + "".join(
         f'<li><a href="/p/{e(i["slug"])}"><span>{e(i["name"])}<small>في {e(_store_name(i))}</small></span>'
-        f'<b>{_money(i["price"])}</b></a>'
+        f'<b>{_money_h(i["price"])}</b></a>'
         + (f'<a class="cmpl" href="/compare?s={e(slug)},{e(i["slug"])}">⚖️ قارنه بالمنتج ده</a>' if slug else "")
         + '</li>' for i in items) + "</ul>")
 
@@ -5324,7 +5327,7 @@ def _product_html(page: dict, site: str, hist: dict | None = None, index_links: 
         rows.append(
             f'<li class="offer{" best" if i == 0 else ""}" data-c="{specsheet.colour(o["title"]) or ""}"><span class="pic">{img}</span><div class="od">'
             f'<span class="st">{e(sname)}{" · أرخص سعر" if i == 0 and len(offers) > 1 else ""}</span>'
-            f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money(o["price"])} {was}</span>{label}'
+            f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money_h(o["price"])} {was}</span>{label}'
             f'<span class="ok2">✓ السعر ده ظهر في صفحة المتجر <span data-ts="{o["checked_at"]:.0f}"></span></span>{_delivery_html(o)}</div>'
             f'<div class="oa"><a class="go" {_store_href(o["url"], "p")} target="_blank" '
             f'rel="noopener nofollow sponsored">افتح في {e(sname)}</a>'
@@ -5499,7 +5502,7 @@ def _colours_html(offers: list[dict], en: bool = False) -> str:
     if not got:
         return ""
     chips = "".join(f'<button type="button" class="vz" data-c="{e(c["key"])}" aria-pressed="false"><b>{e(specsheet.colour_name(c["key"], en))}</b>'
-                    f'<span>{_money_en(c["price"]) if en else _money(c["price"])}</span></button>' for c in got)
+                    f'<span>{_money_en_h(c["price"]) if en else _money_h(c["price"])}</span></button>' for c in got)
     return (f'<div class="vzs" id="cols" role="group" aria-label="{"Colour" if en else "اللون"}"><button type="button" class="vz on" '
             f'data-c="" aria-pressed="true"><b>{"Every colour" if en else "كل الألوان"}</b></button>{chips}</div>' + COLOURS_JS)
 
@@ -5583,7 +5586,7 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
             f'data-n="{len(doms)}" data-s="{" ".join(specsheet.tokens(sheet, p["category"]))}"><span class="pic">{img}{badge}</span>'
             f'<span class="t" dir="auto">{e(p["name"])}</span>{_spec_line(sheet, p["category"])}'
             f'<span class="from">أرخص سعر</span>'
-            f'<span class="p">{_money(best["price"])}{f"<span class=was>بدل <s>{_money(was)}</s></span>" if pct >= 5 else ""}</span>'
+            f'<span class="p">{_money_h(best["price"])}{f"<span class=was>بدل <s>{_money(was)}</s></span>" if pct >= 5 else ""}</span>'
             f'<span class="st">{where}</span>'
             f'{f"<span class=chk data-ago={checked:.0f}></span>" if checked else ""}'
             f'<span class="cmp">قارن الأسعار وتاريخ السعر ←</span></a>')))
@@ -5597,7 +5600,7 @@ def _products_html(rows: list[dict], site: str, index: dict | None = None) -> st
     if index:
         index_strip = ('<div id="pidx"><h2>مؤشر الأسعار: متوسط السوق ورايح على فين</h2><ul class="plist">' + "".join(
             f'<li><a href="/prices/{e(g["path"])}"><span>أسعار {e(g["label"])}</span>'
-            f'<b>متوسط {_money(g["avg"])}</b></a></li>' for g in priceindex.sections(index)) + '</ul></div>')
+            f'<b>متوسط {_money(round(g["avg"]))}</b></a></li>' for g in priceindex.sections(index)) + '</ul></div>')
     if not sections:
         body = '<p class="empty">لسه بنجهز صفحات المنتجات. <a href="/">دوّر على اللي انت عايزه</a>.</p>'
     else:
@@ -5696,7 +5699,13 @@ document.addEventListener('click',function(e){var b=e.target.closest('.follow');
 
 
 def _money(n: float) -> str:
-    return f"{n:,.0f} ج.م"
+    """Plain text ("1,299 ج.م", "44 جنيه و95 قرش"): safe in a description or a title too. On the page's own price
+    spots _money_h draws the piasters small and raised (app/money.py)."""
+    return text_ar(n)
+
+
+def _money_h(n: float) -> str:
+    return html_ar(n)
 
 
 def _chips(name: str, label: str, options: list[tuple[str, str]], everything: str = "الكل") -> str:
@@ -5734,6 +5743,7 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
     from urllib.parse import quote
     ar = lang != "en"
     money = _money if ar else _money_en
+    money_h = _money_h if ar else _money_en_h
 
     def L(arabic: str, eng: str) -> str:
         return arabic if ar else eng
@@ -5812,7 +5822,7 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
                f'<b class=nw>{L("💯 عرض حقيقي", "💯 Real deal")}</b>' if held else "") +
             f'<span class="ok">{L("✓ السعر متأكد منه", "✓ Price checked")}</span></span>'
             f'<span class="t" dir="auto">{e(d["title"])}</span>'
-            f'<span class="p">{money(d["price"])}</span>{strike}'
+            f'<span class="p">{money_h(d["price"])}</span>{strike}'
             + (f'<span class=save>{L("توفّر", "You save")} {money(save)}</span>' if save >= 1 and sure else "") +
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
@@ -6123,7 +6133,7 @@ if(u.get('q')&&!u.get('kind'))st.kind='all';}catch(e){}
 if(st.kind==='sure')st.kind='ok';if(['ok','store','all'].indexOf(st.kind)<0)st.kind=kdef;
 qi.value=st.q;sortI.value=st.sort;storeI.value=st.store;render();
 var dlg=document.getElementById('hs'),hb=document.getElementById('hsb');
-function money(n){return Math.round(n).toLocaleString('en-US')+' ج.م';}
+function money(n){var c=Math.round(Math.abs(n)*100),w=Math.floor(c/100),f=c%100;return w.toLocaleString('en-US')+(f?'<span class=dp>.</span><sup class=fr>'+(f<10?'0':'')+f+'</sup>':'')+' ج.م'};
 function day(t){var d=new Date(t*1000);return d.getDate()+'/'+(d.getMonth()+1);}
 dlg.querySelector('.x').addEventListener('click',function(){dlg.close();});
 dlg.addEventListener('click',function(e){if(e.target===dlg)dlg.close();});
@@ -6155,7 +6165,7 @@ document.addEventListener('click',function(e){var b=e.target.closest('.code');if
 (navigator.clipboard?navigator.clipboard.writeText(b.dataset.code):Promise.reject()).then(function(){s.textContent='اتنسخ ✓';},function(){s.textContent='انسخه بإيدك';});});
 </script></body></html>"""
 # one look for every page: colour tokens, the dark-mode switch (theme.py); old dark-only rules follow the switch too
-DEALS_PAGE = theme.themed(DEALS_PAGE.replace("{THEME_TOKENS}", theme.TOKENS).replace("{THEME_TOGGLE_CSS}", theme.TOGGLE_CSS)
+DEALS_PAGE = theme.themed(DEALS_PAGE.replace("{THEME_TOKENS}", theme.TOKENS).replace("{THEME_TOGGLE_CSS}", theme.TOGGLE_CSS + FRACTION_CSS)
                           .replace("{THEME_TOGGLE}", theme.TOGGLE).replace("<meta charset=\"utf-8\">", "<meta charset=\"utf-8\">" + theme.HEAD_JS, 1)
                           .replace("</body>", theme.TOGGLE_JS + "</body>", 1))
 
@@ -6209,7 +6219,11 @@ async def health():
 # ---- English pages (/en ...): the same checked prices for searches in English (app/english.py) ----
 
 def _money_en(n: float) -> str:
-    return f"EGP {n:,.0f}"
+    return text_en(n)
+
+
+def _money_en_h(n: float) -> str:
+    return html_en(n)
 
 
 def _shell_en(page: str, site: str, head: str = "", ar_page: str | None = None) -> str:
@@ -6265,7 +6279,7 @@ async def english_home(request: Request):
     head = (EN_HOME_STYLE + '<script type="application/ld+json">' + json.dumps(ld, ensure_ascii=False).replace("</", "<\\/")
             + "</script>")
     links = "".join(f'<li><a href="/en/prices/{e(g["path"])}"><span>{e(english.label(g))} prices</span>'
-                    f'<b>avg {_money_en(g["avg"])}</b></a></li>' for g in secs)
+                    f'<b>avg {_money_en(round(g["avg"]))}</b></a></li>' for g in secs)
     body = ('<div class="hero"><form action="/" method="get" role="search">'
             '<input type="search" name="q" placeholder="iPhone 16 128GB, Samsung 55-inch TV, Nike Air Force size 43…" '
             'aria-label="What are you looking for?" required enterkeyhint="search">'
@@ -6330,7 +6344,7 @@ async def english_products(request: Request):
             f'<a class="prod" href="/en/p/{e(p["slug"])}" data-q="{e(q)}" data-price="{best["price"]:.0f}" '
             f'data-n="{len(doms)}" data-s="{" ".join(specsheet.tokens(sheet, p["category"]))}"><span class="pic">{img}{'<b class="usd">Used</b>' if used else ""}</span>'
             f'<span class="t" dir="auto">{e(p["name"])}</span>{_spec_line(sheet, p["category"], en=True)}'
-            f'<span class="from">Cheapest price</span><span class="p">{_money_en(best["price"])}</span>'
+            f'<span class="from">Cheapest price</span><span class="p">{_money_en_h(best["price"])}</span>'
             f'<span class="st">{where}</span><span class="cmp">Compare prices and history →</span></a>')))
     order = {c: i for i, c in enumerate(pages.CATEGORY_ORDER)}
     cats = sorted(by, key=lambda c: (order.get(c, 99), c))
@@ -6399,7 +6413,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
         rows.append(
             f'<li class="offer{" best" if i == 0 else ""}" data-c="{specsheet.colour(o["title"]) or ""}"><span class="pic">{img}</span><div class="od">'
             f'<span class="st">{e(sname)}{" · cheapest" if i == 0 and len(offers) > 1 else ""}</span>'
-            f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money_en(o["price"])} {was}</span>{label}'
+            f'<span class="t" dir="auto">{e(o["title"])}</span><span class="p">{_money_en_h(o["price"])} {was}</span>{label}'
             f'<span class="ok2">✓ This price was on the store\'s page <span data-ts="{o["checked_at"]:.0f}"></span></span>{_delivery_html(o, en=True)}</div>'
             f'<div class="oa"><a class="go" {_store_href(o["url"], "p")} target="_blank" rel="noopener nofollow sponsored">'
             f'Open at {e(sname)}</a><button type="button" class="follow" data-url="{e(o["url"])}" data-title="{e(o["title"])}" '
@@ -6492,7 +6506,7 @@ def _index_links_en(groups: list[dict]) -> str:
     return '<ul class="plist">' + "".join(
         f'<li><a href="/en/prices/{e(g["path"])}"><span>{e(english.label(g))} prices<small>{g["count"]} products'
         + (f' · {_pct_en(g["advice"]["change"])}' if g.get("advice") else "") + '</small></span>'
-        f'<b>avg {_money_en(g["avg"])}</b></a></li>' for g in groups) + "</ul>"
+        f'<b>avg {_money_en(round(g["avg"]))}</b></a></li>' for g in groups) + "</ul>"
 
 
 def _index_html_en(index: dict, path: str | None, site: str) -> str:
@@ -6521,17 +6535,17 @@ def _index_html_en(index: dict, path: str | None, site: str) -> str:
     sec = index.get(g["section"])
     label, cheap, adv = english.label(g), g["cheapest"], g["advice"]
     basis = f"from the price history of {adv['known']} products" if adv else "we need a longer history"
-    tiles = (f'<div class="tiles"><div class="tile"><small>Average price</small><b>{_money_en(g["avg"])}</b>'
+    tiles = (f'<div class="tiles"><div class="tile"><small>Average price</small><b>{_money_en(round(g["avg"]))}</b>'
              f'<i>{g["count"]} products</i></div>'
-             f'<div class="tile"><small>Lowest price</small><b>{_money_en(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
-             f'<div class="tile"><small>Range</small><b>{_money_en(g["low"])} – {_money_en(g["high"])}</b></div>'
+             f'<div class="tile"><small>Lowest price</small><b>{_money_en_h(g["low"])}</b><i dir="auto">{e(cheap["name"])}</i></div>'
+             f'<div class="tile"><small>Range</small><b>{_money_en_h(g["low"])} – {_money_en_h(g["high"])}</b></div>'
              f'<div class="tile"><small>Change, last {adv["days"] if adv else priceindex.DAYS} days</small>'
              f'<b>{_pct_en(adv["change"]) if adv else "collecting"}</b><i>{basis}</i></div></div>')
     advice = (f'<div class="advice"><b>Buy now or wait?</b>{e(english.advice(adv))}</div>' if adv else
               '<div class="advice"><b>Buy now or wait?</b>We\'re still recording the price history here and won\'t '
               'guess without enough numbers. You can follow any product\'s price and we\'ll tell you when it drops.</div>')
     rows = "".join(
-        f'<tr><td><a href="/en/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money_en(i["price"])}</td>'
+        f'<tr><td><a href="/en/p/{e(i["slug"])}" dir="auto">{e(i["name"])}</a></td><td class="n">{_money_en_h(i["price"])}</td>'
         f'<td>{e(english.store(i["url"], i["store"]))}{_in_stores_en(i)}</td>'
         f'<td class="n">{_pct_en(i["change"])}</td></tr>' for i in g["items"])
     table = ('<h2>Products, cheapest first</h2><table class="itable"><thead><tr><th>Product</th><th>Lowest price</th>'
@@ -6572,7 +6586,7 @@ def _index_html_en(index: dict, path: str | None, site: str) -> str:
     trend = (f", prices {'going up' if adv['change'] >= priceindex.FLAT else 'going down' if adv['change'] <= -priceindex.FLAT else 'steady'}"
              f" over the last {adv['days']} days" if adv else "")
     desc = (f"✓ Prices {VERIFIED_EN}. {label} prices in Egypt today: {g['count']} products from {_money_en(g['low'])} to {_money_en(g['high'])}, "
-            f"average {_money_en(g['avg'])}{trend}.")
+            f"average {_money_en(round(g['avg']))}{trend}.")
     lead = (f"{g['count']} products with prices checked on the store's page. The cheapest is {e(cheap['name'])} at "
             f"{_money_en(cheap['price'])} at {e(english.store(cheap['url'], cheap['store']))}.")
     return _fill(_shell_en(f"en/prices/{path}", site, head, f"prices/{path}"),

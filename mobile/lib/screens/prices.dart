@@ -10,6 +10,7 @@ import '../theme.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
 import '../widgets/offer_card.dart';
+import '../widgets/price.dart';
 import '../widgets/price_chart.dart';
 import '../widgets/sponsored.dart';
 import '../shoplist.dart';
@@ -443,7 +444,7 @@ class ProductRow extends StatelessWidget {
                   Text(i['line'].toString(), style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
                 const SizedBox(height: 4),
                 Row(children: [
-                  Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: cs.primary)),
+                  PriceText(asNum(i['price']), style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16, color: cs.primary)),
                   if (change != null && change.abs() >= .01) ...[
                     const SizedBox(width: 8),
                     Icon(change < 0 ? Icons.arrow_downward_rounded : Icons.arrow_upward_rounded,
@@ -610,7 +611,7 @@ class _ProductScreenState extends State<ProductScreen> {
               title: Text(i['name']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text('في ${i['store_name'] ?? ''}'),
               trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                Text(money(asNum(i['price'])), style: TextStyle(fontWeight: FontWeight.w800, color: cs.primary)),
+                PriceText(asNum(i['price']), style: TextStyle(fontWeight: FontWeight.w800, color: cs.primary)),
                 IconButton(
                   tooltip: 'قارنه بالمنتج ده',
                   icon: const Icon(Icons.compare_arrows_rounded),
@@ -757,7 +758,7 @@ class _OfferBoxState extends State<_OfferBox> {
                     maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12.5, color: cs.onSurfaceVariant)),
                 const SizedBox(height: 4),
                 Wrap(crossAxisAlignment: WrapCrossAlignment.end, spacing: 8, children: [
-                  Text(money(price), style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: cs.primary)),
+                  PriceText(price, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: cs.primary)),
                   if (old != null && price != null && old > price)
                     Text(money(old),
                         style: TextStyle(decoration: TextDecoration.lineThrough, color: cs.onSurfaceVariant, fontSize: 13)),

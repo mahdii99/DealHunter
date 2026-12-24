@@ -11,6 +11,7 @@ import '../format.dart';
 import '../theme.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
+import '../widgets/price.dart';
 import '../widgets/sponsored.dart';
 
 /// Set by the chat's "شوف حاجات شبهها" link: the app moves to this tab and shows that photo's look-alike products.
@@ -632,7 +633,7 @@ class _BrandCard extends StatelessWidget {
                     maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 13.5)),
                 const SizedBox(height: 2),
                 Row(children: [
-                  Text(money(price), style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17, color: cs.onSurface)),
+                  PriceText(price, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 17, color: cs.onSurface)),
                   if (drop == null && old != null && old > price) ...[
                     const SizedBox(width: 6),
                     Flexible(

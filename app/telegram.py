@@ -16,6 +16,7 @@ import time
 import httpx
 
 from . import db, deals
+from .money import text_ar
 
 log = logging.getLogger("uvicorn.error")
 
@@ -60,7 +61,7 @@ def message(rows: list[dict], site: str, now: float | None = None) -> str:
         url = f"{site}/go?src=telegram&u={quote(d['url'], safe='')}"
         # Telegram keeps an href as written (it doesn't turn &amp; back into &), and the URL is already encoded
         lines.append(f"• <a href=\"{url}\">{e((d.get('title') or '')[:90])}</a>")
-        lines.append(f"  {d['price']:,.0f} ج.م" + (f" بدل {was:,.0f} (-{pct}%)" if was and pct else "")
+        lines.append(f"  {text_ar(d['price'])}" + (f" بدل {text_ar(was)} (-{pct}%)" if was and pct else "")
                      + f" · {e(d.get('store') or '')}")
     lines += ["", "الأسعار اتشيّكت من صفحة المتجر في آخر ساعات وبتتغير، فبص على السعر في صفحة المتجر قبل ما تطلب.",
               f"كل العروض: {site}/deals"]

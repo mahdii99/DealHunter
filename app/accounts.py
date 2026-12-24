@@ -21,6 +21,7 @@ import time
 import httpx
 
 from . import affiliate, db
+from .money import text_ar
 
 log = logging.getLogger("uvicorn.error")
 
@@ -273,7 +274,7 @@ def followed(url: str) -> tuple[str, dict[str, set[float]]]:
 
 def _money(n: float, mk: str) -> str:
     cur = {"EG": "ج.م", "SA": "ر.س", "AE": "د.إ"}.get(mk, "")
-    return f"{n:,.0f} {cur}".strip()
+    return text_ar(n, sign=cur or None, mk=mk)  # (piasters in words: "44 جنيه و95 قرش", never "44,95")
 
 
 def prices_seen(results: list[dict]) -> list[dict]:

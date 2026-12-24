@@ -9,6 +9,7 @@ import '../revisit.dart';
 import '../saved.dart';
 import '../session.dart';
 import 'common.dart';
+import 'price.dart';
 import 'price_chart.dart';
 
 const _cond = {'used': 'مستعمل', 'refurbished': 'مجدد', 'open box': 'أوبن بوكس', 'maybe used': 'اتأكد إنه جديد'};
@@ -110,7 +111,7 @@ class OfferCard extends StatelessWidget {
                     ),
                   const SizedBox(height: 6),
                   Wrap(crossAxisAlignment: WrapCrossAlignment.end, spacing: 8, children: [
-                    Text(money(price),
+                    PriceText(price,
                         style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800, color: cs.primary)),
                     if (old != null && price != null && old > price)
                       Text(money(old),
