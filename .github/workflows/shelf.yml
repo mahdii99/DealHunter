@@ -3,7 +3,7 @@
 name: shelf prices
 on:
   schedule:
-    - cron: "41 1,5,9,13,17,21 * * *"
+    - cron: "41 3,15 * * *"
   workflow_dispatch:
   push:
     branches: [main]
@@ -36,5 +36,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view shelf-latest >/dev/null 2>&1 || gh release create shelf-latest --prerelease \
-            --title "Store price list" --notes "The stores' public prices the site searches. Replaced every few hours."
+            --title "Store price list" --notes "The stores' public prices the site searches. Replaced twice a day."
           gh release upload shelf-latest out/shelf.db.gz --clobber
