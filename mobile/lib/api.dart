@@ -371,6 +371,16 @@ class Api {
   // --- pages that need no account ---
   Future<Map<String, dynamic>> deals() => get('/api/deals');
 
+  /// The home screen's strip: the strongest discounts we confirmed ourselves, stores and sections mixed (empty when the
+  /// server has too few). Same card fields as [deals].
+  Future<List<Map<String, dynamic>>> topDeals() async {
+    final d = await _send('GET', '/api/deals/top');
+    final list = d is Map ? d['deals'] : null;
+    return list is List
+        ? list.whereType<Map>().map((m) => m.cast<String, dynamic>()).where((m) => m['proven'] == true).toList()
+        : [];
+  }
+
   /// Search with a photo (a small JPEG): what product it shows, as words to search, and for clothes a look-alike
   /// list of the local brands' products (/brands?look=...).
   /// [look]: the brands tab's photo button, which wants the look-alike list whatever the photo shows.
