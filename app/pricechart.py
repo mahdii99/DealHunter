@@ -21,6 +21,10 @@ TODAY = 20 * 3600    # points this recent are "now", not history (the price we j
 REAL_DROP = 0.03     # 3% under the lowest price of the window = a real drop
 CLAIM = 0.10         # the store says at least 10% off
 NEVER_SOLD = 0.95    # ...but its highest price in the window stayed 5% under that "before" price
+LEVEL = 1.02         # readings this close to a price are that price
+RECENT_DAYS = 7      # a drop this recent is still a drop; an older one only while the higher price lasted longer
+HELD_READINGS = 2    # the higher price was read this often...
+HELD_DAYS = 7        # ...over this many days before the drop
 CAIRO = timezone(timedelta(hours=2))
 
 
@@ -42,6 +46,37 @@ def window(points: list[dict], now: float | None = None, days: int = DAYS) -> tu
     return [p["price"] for p in held + inside], int((now - first) // 86400)
 
 
+def drop(pts: list[tuple[float, float]], price: float, now: float | None = None) -> tuple[list, float] | None:
+    """(the readings before the drop to `price`, when it dropped) from a page's (time, price) readings, oldest first.
+    None when today's price isn't a drop: the page was cheaper some time in these readings, was never dearer, or has
+    asked today's price for longer than the higher one (its usual price now). The price label (verdict) and the deals
+    (deals.sure, deals.low_before) judge a drop by this one rule: a card said "real deal" while its history sheet said
+    "its usual price", only because the drop was a day old (live 2026-12-24)."""
+    now = now or time.time()
+    if not pts or min(p for _, p in pts) < price / LEVEL:
+        return None
+    i = len(pts)
+    while i and pts[i - 1][1] <= price * LEVEL:  # the readings already at today's price
+        i -= 1
+    if not i:
+        return None
+    at = pts[i][0] if i < len(pts) else now
+    if now - at > max(RECENT_DAYS * 86400, at - pts[0][0]):
+        return None
+    return pts[:i], at
+
+
+def _dropped_from(points: list[dict], price: float, now: float) -> tuple[list[float], int] | None:
+    """The prices before a drop we can vouch for in the last DAYS days, and the days since the first reading."""
+    start = now - DAYS * 86400
+    held = [p for p in points if p["seen_at"] < start][-1:]  # the price at the window's start
+    pts = [(max(p["seen_at"], start), p["price"]) for p in held + [p for p in points if p["seen_at"] >= start] if p["price"]]
+    got = drop(pts, price, now)
+    if not got or len(got[0]) < HELD_READINGS or got[1] - pts[0][0] < HELD_DAYS * 86400:
+        return None
+    return [p for _, p in got[0]], int((now - pts[0][0]) // 86400)
+
+
 def verdict(points: list[dict], price: float | None, old_price: float | None = None,
             now: float | None = None) -> dict | None:
     """{"kind", "text", "low", "high", "days"} or None when we don't have enough history to say anything.
@@ -49,7 +84,9 @@ def verdict(points: list[dict], price: float | None, old_price: float | None = N
     page never asked in that time; "higher" = it was clearly cheaper lately; "usual" = its usual price."""
     if not price:
         return None
-    prices, days = window(points, now)
+    now = now or time.time()
+    fell = _dropped_from(points, price, now)  # (a drop of some days ago is one too, not only today's)
+    prices, days = fell or window(points, now)
     if not prices or days < MIN_DAYS:
         return None
     low, high = min(prices), max(prices)
