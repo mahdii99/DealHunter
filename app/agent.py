@@ -6141,8 +6141,12 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     shelf_exact, shelf_near = await asyncio.gather(
         asyncio.to_thread(_shelf_offers, raw, request) if storage else asyncio.sleep(0, []),
         asyncio.to_thread(_shelf_offers, raw, request, False))
+    # an accessory for a model ("جراب بوكو M4 Pro") has other models' accessories as its alternatives, never the
+    # phones themselves (live 2026-12-24: POCO C71 and C95 Pro phones shown as alternatives to a case); a device
+    # request never gets accessories
+    part = _is_part(raw) or _is_part(request)
     for p in found + shelf_exact + shelf_near:
-        if p.url in seen or p.url in taken or _vid(p) in taken or not p.url or not fits(p):
+        if p.url in seen or p.url in taken or _vid(p) in taken or not p.url or not fits(p) or _is_part(p.title) != part:
             continue
         if got := _storage_alternative(p.title, eng):
             # the very model in another storage (live 2026-12-03: "Galaxy A15 128GB" sold out or not offered at

@@ -248,3 +248,22 @@ def test_a_shop_selling_in_another_money_is_never_shown(monkeypatch):
     assert asyncio.run(agent._foreign_shop(Client(), p.url)) == "EUR" and len(opened) == 1  # kept a day
     # a store we know is Egyptian is never asked
     assert asyncio.run(agent._foreign_shop(Client(), "https://www.btech.com/products/x")) is None
+
+
+def test_an_accessorys_alternatives_are_accessories(monkeypatch):
+    """Live 2026-12-24: POCO C71 and C95 Pro phones shown as the alternatives to "جراب بوكو M4 Pro 5G"."""
+    phone = Product("KAZA", "Mobile Xiaomi POCO C71 - 4GB RAM - 64GB - Black", 8399, "https://kaza.com.eg/poco-c71")
+    case = Product("Amazon.eg", "(Poco X4 Pro 5G) Clear Case Slim Flexible TPU Shockproof Cover", 84.55,
+                   "https://www.amazon.eg/dp/B0CASE1234")
+    for p in (phone, case):
+        p.trusted = True
+
+    async def fake_checked(items, options="", **kw):
+        return list(items), [], 0
+    monkeypatch.setattr(agent, "checked_only", fake_checked)
+    monkeypatch.setattr(agent, "_shelf_offers", lambda *a, **k: [])
+    got = asyncio.run(agent._other_models_instead("جراب بوكو m4 pro 5g", "Poco M4 Pro 5G phone case", None, None,
+                                                   found=[phone, case]))
+    assert got and all("Case" in p.title for p in got)
+    got = asyncio.run(agent._other_models_instead("Poco M4 Pro 5G", "Poco M4 Pro 5G", None, None, found=[phone, case]))
+    assert all("Case" not in p.title for p in got)
