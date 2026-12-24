@@ -291,3 +291,39 @@ def test_a_shop_whose_money_cant_be_told_is_not_shown(monkeypatch):
     assert ask("https://blank.example/products/a") == agent.SHOP_MONEY_UNKNOWN
     assert ask("https://closed.example/products/a") == agent.SHOP_MONEY_UNKNOWN
     assert ask("https://down.example/products/a") == agent.SHOP_MONEY_UNKNOWN  # (500)
+
+
+def test_a_gift_while_every_model_rests_gets_gift_ideas(monkeypatch):
+    """Live 2026-12-24 16:10 Cairo: "عايز هدية لماما في حدود 1000 جنيه" got only "the models are busy"; minutes
+    later the same request gave 8 offers. With no model: perfume, a bag, a watch for her, in the budget, checked."""
+    shop = {"women perfume": [Product("Amazon.eg", "Women Perfume Eau de Parfum 100ml", 850, "https://www.amazon.eg/dp/B0PERF0001")],
+            "women bag": [Product("Jumia", "Women Leather Shoulder Bag Black", 900, "https://www.jumia.com.eg/bag-1.html")],
+            "women watch": [Product("B.TECH", "Women Watch Rose Gold Steel", 3500, "https://btech.com/watch-1.html")]}
+
+    async def stores(queries, **kw):
+        return list(shop.get(queries[0], [])), {}
+
+    async def checked(picks, options="", **kw):
+        for p in picks:
+            p.verified = True
+        return list(picks), [], 0
+    monkeypatch.setattr(agent, "_store_search", stores)
+    monkeypatch.setattr(agent, "checked_only", checked)
+    monkeypatch.setattr(agent, "_shelf_offers", lambda *a, **k: [])
+    monkeypatch.setattr(agent, "budget_shelf", lambda *a, **k: [])
+    monkeypatch.setattr(agent, "pages_matching", lambda *a, **k: [])
+    raw = "عايز هدية لماما في حدود 1000 جنيه"
+    out = asyncio.run(agent._outage_answer(raw, agent.plain_request([agent._without_budget(raw)]), 300, ""))
+    assert sorted(r["title"] for r in out["results"]) == ["Women Leather Shoulder Bag Black",
+                                                          "Women Perfume Eau de Parfum 100ml"]  # the watch: over budget
+    assert "أفكار هدايا" in out["summary"] and "برفان حريمي" in out["summary"] and not out.get("ask")
+    # nothing found for any idea: still asked what they have in mind
+    shop.clear()
+    out = asyncio.run(agent._outage_answer(raw, agent.plain_request([agent._without_budget(raw)]), 300, ""))
+    assert out.get("ask") and not out["results"]
+
+
+def test_the_photo_prompt_asks_for_the_kinds_real_name():
+    """Live 2026-12-24: a black Braun kettle photo was labelled "كاتم براون اسود كهربائي"."""
+    from app import imagesearch
+    assert "كاتيل" in imagesearch.PROMPT and "never a word that only looks close" in imagesearch.PROMPT
