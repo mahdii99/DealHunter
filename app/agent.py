@@ -8747,7 +8747,7 @@ _FOR_HER = re.compile(r"ماما|مامتي|امي|والدتي|مراتي|زو�
 _FOR_HIM = re.compile(r"بابا|ابويا|والدي|جوزي|زوجي|اخويا|خطيبي|ابني|صاحبي|عمي|خالي|جدي"
                       r"|\b(?:dad|father|husband|brother|boyfriend|son)\b", re.I)
 GIFT_IDEAS = {  # what's commonly given, as our price list and the stores' search can find it with no model
-    "her": [("برفان حريمي", "women perfume"), ("شنطة حريمي", "women bag"), ("ساعة حريمي", "women watch")],
+    "her": [("برفان حريمي", "women perfume"), ("شنطة يد حريمي", "women handbag"), ("ساعة حريمي", "women watch")],
     "him": [("برفان رجالي", "men perfume"), ("ساعة رجالي", "men watch"), ("ماكينة حلاقة", "men shaver")],
     "": [("برفان", "perfume"), ("ساعة سمارت", "smart watch"), ("سماعة بلوتوث", "bluetooth earbuds")],
 }
@@ -8780,13 +8780,14 @@ async def _outage_gift_ideas(raw: str, wait: float | None, note: str) -> dict | 
     for r in rows:
         r["note"] = r.get("note") or GIFT_IDEA_NOTE
     log.info("agent: every model resting, a gift asked: %d checked offers of %s", len(rows), names)
-    return {**base, "understood": note, "request": raw, "queries": [en for _, en in ideas], "results": rows,
+    return {**base, "understood": GIFT_UNDERSTOOD, "request": raw, "queries": [en for _, en in ideas], "results": rows,
             "over_budget": [], "compare": None,
             "summary": (f"الموديلات الذكية مشغولة دلوقتي، فدي أفكار هدايا {budget + ' ' if budget else ''}بيجيبها ناس "
                         f"كتير ({names})، من فهرس الأسعار بتاعنا واتأكدنا من سعرها من صفحة المتجر دلوقتي حالاً. "
                         f"جرب تاني {_wait_text(wait)} وأنا أفهم طلبك كويس وأرشحلك حاجة مناسبة بالظبط.")}
 
 
+GIFT_UNDERSTOOD = "الموديلات الذكية مشغولة دلوقتي، فدورتلك على أفكار هدايا معروفة في ميزانيتك."
 GIFT_IDEA_NOTE = "فكرة هدية من غير مراجعة الموديلات الذكية: اتأكد إنها تناسب"
 
 
