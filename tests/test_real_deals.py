@@ -187,6 +187,19 @@ def test_a_whole_store_dropping_the_same_percent_with_little_history_is_its_own_
     assert not any(deals.proven(d) for d in again if d["title"].startswith("Fridge"))
 
 
+def test_a_price_that_is_the_usual_one_for_weeks_is_never_a_confirmed_discount():
+    """Live 2026-12-24: cards labelled confirmed whose own price history said "its usual price" or "it was cheaper"."""
+    from app import interests
+    now = time.time()
+    long_ago = [[now - k * DAY, 1540 if k <= 21 else 1800] for k in range(28, -1, -1)]
+    spike = [[now - k * DAY, 1800 if k in (4, 5) else 1540] for k in range(20, -1, -1)]
+    for hist in (long_ago, spike):
+        d = _deal("Perfume", "perfumes", price=1540, was=1800, hist=hist, was_from="store", checked_at=now)
+        got = deals.settled(d, now)
+        assert got["kind"] == "store" and not deals.proven(got, now) and not interests.good(got, now)
+        assert deals.settled({**d, "was": 1810 * 1.3, "hist": hist}, now) is None  # over 20%: not listed unproven
+
+
 def test_every_measured_discount_comes_before_the_stores_claims():
     now = time.time()
     claim = _deal("Claim", price=850, was=1000)

@@ -251,7 +251,8 @@ def test_a_heater_in_a_broad_section_is_shown_with_the_heaters():
 
 def test_a_list_made_before_the_rule_loses_its_unproven_huge_discounts():
     rows = [_deal("Le Bonheur Perfume 100ml", "perfumes", 1540, 5000, kind="store"),
-            {**_deal("Kenwood Vacuum", "vacuums", 3000, 6200, kind="store"), "hist": [[1, 6100], [86401, 6100], [172801, 3000]]},
+            {**_deal("Kenwood Vacuum", "vacuums", 3000, 6200, kind="store"),
+             "hist": [[time.time() - d * 86400, p] for d, p in ((3, 6100), (2, 6100), (1, 3000))]},
             _deal("Samsung S26", "phones", 43499, 49490, kind="store")]
     db.save_search(db.cache_key(deals.KEY, "EG"), "EG", {"checked_at": time.time(), "deals": rows})
     assert [d["title"] for d in deals.current()["deals"]] == ["Samsung S26", "Kenwood Vacuum"]

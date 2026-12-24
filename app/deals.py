@@ -165,7 +165,7 @@ def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
         return {**r, "kind": "drop", "was": low, "pct": drop}
     if off:
         judged = pricechart.verdict(points, r["price"], r.get("old_price"), now)
-        backed = asked(pts, r["price"], r["old_price"])
+        backed = _backed(pts, r["price"], r["old_price"], now)
         if _store_deal(r["price"], r["old_price"], judged, backed) and (backed or not r.get("made_up")):
             # a "before" price this page never asked in 30 days is no deal (stores inflate it)
             return {**r, "kind": "store", "was": r["old_price"], "pct": off,
@@ -196,6 +196,13 @@ def low_before(pts: list[tuple[float, float]], price: float, now: float | None =
     return min(p for _, p in got[0]) if got and _held(got[0]) else None
 
 
+def _backed(pts: list[tuple[float, float]], price: float, was: float | None, now: float | None = None) -> bool:
+    """The store's "before" price is one we saw asked, and today's price is a drop from it: not a price it has asked
+    for weeks since, nor one dearer than some days ago (live 2026-12-24: 152 "confirmed" cards whose own price history
+    said "its usual price" or "it was cheaper")."""
+    return asked(pts, price, was) and low_before(pts, price, now) is not None
+
+
 def settled(d: dict, now: float | None = None) -> dict | None:
     """A listed deal with its "before" price and kind as our own readings back them, or None when nothing makes it a
     deal. A drop's "before" price is the store's only when we saw the page ask it, else the lowest we read before the
@@ -203,7 +210,7 @@ def settled(d: dict, now: float | None = None) -> dict | None:
     price, was = float(d.get("price") or 0), float(d.get("was") or 0)
     pts = _points(d.get("hist"))
     held = sure(d, now)
-    backed = proven(d)
+    backed = proven(d, now)
     if d.get("in_step") and not held:
         d = {**d, "kind": "store"}
     low = held["was"] if held else low_before(pts, price, now)
@@ -222,7 +229,7 @@ def in_step(rows: list[dict], now: float | None = None) -> list[dict]:
     """The deals with those that dropped in step with the rest of their store (IN_STEP_MIN) as the store's claim only."""
     by_store: dict[str, list[dict]] = {}
     for d in rows:
-        if d.get("in_step") or (proven(d) and not sure(d, now) and _short(d)):
+        if d.get("in_step") or (proven(d, now) and not sure(d, now) and _short(d)):
             by_store.setdefault(d.get("store") or "", []).append(d)
     marked = set()
     for group in by_store.values():
@@ -614,15 +621,15 @@ def current() -> dict:
             if _fresh(d, now) and (s := settled(d, now))]
     rows = in_step(rows, now)
     made_up = made_up_before([d for d in rows if d.get("kind") == "store"])  # (a list made before this rule too)
-    rows = [d for d in rows if d["url"] not in made_up or proven(d)]
+    rows = [d for d in rows if d["url"] not in made_up or proven(d, now)]
     return {**got, "deals": shopper_order(one_per_product(rows))}
 
 
-def proven(d: dict) -> bool:
-    """We measured this deal ourselves: the page really asked its "before" price, for a day or more, before today's
-    (asked). Only these get the big "-N%" badge, a crossed-out price and a place in alerts; the rest are the store's
+def proven(d: dict, now: float | None = None) -> bool:
+    """We measured this deal ourselves: the page really asked its "before" price, for a day or more, and today's is a
+    drop from it (_backed). Only these get the big "-N%" badge, a crossed-out price and a place in alerts; the rest are the store's
     own claim and say so."""
-    return not d.get("in_step") and asked(_points(d.get("hist")), float(d.get("price") or 0), d.get("was"))
+    return not d.get("in_step") and _backed(_points(d.get("hist")), float(d.get("price") or 0), d.get("was"), now)
 
 
 def sure(d: dict, now: float | None = None) -> dict | None:
