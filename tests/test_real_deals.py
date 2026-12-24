@@ -198,3 +198,11 @@ def test_a_price_that_is_the_usual_one_for_weeks_is_never_a_confirmed_discount()
         got = deals.settled(d, now)
         assert got["kind"] == "store" and not deals.proven(got, now) and not interests.good(got, now)
         assert deals.settled({**d, "was": 1810 * 1.3, "hist": hist}, now) is None  # over 20%: not listed unproven
+
+
+def test_every_measured_discount_comes_before_the_stores_claims():
+    now = time.time()
+    claim = _deal("Claim", price=850, was=1000)
+    seen = _deal("Seen", price=900, was=1000, kind="drop", hist=_read(1000, 1000, 900))
+    real = _deal("Real", price=800, was=1000, kind="drop", hist=_held(now))
+    assert [d["title"] for d in deals.sure_first([claim, seen, claim, real])] == ["Real", "Seen", "Claim", "Claim"]

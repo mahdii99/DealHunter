@@ -69,7 +69,8 @@ def test_store_pages_routes_and_sitemap(tmp_path, monkeypatch):
         assert hub.status_code == 200 and "/stores/jumia" in hub.text and "جوميا" in hub.text
         page = c.get("/stores/jumia")
         assert page.status_code == 200 and "عروض جوميا" in page.text and "BreadcrumbList" in page.text
-        assert c.get("/stores/nothing").status_code == 404
+        gone = c.get("/stores/nothing", follow_redirects=False)  # not followed now: to the stores list, not a 404
+        assert gone.status_code == 302 and gone.headers["location"] == "https://example.test/stores"
         assert "/stores/jumia" in c.get("/sitemap.xml").text
         api = c.get("/api/stores/jumia").json()
         assert api["products"] == 3 and api["name"] == "جوميا" and api["facts"]
@@ -96,7 +97,8 @@ def test_store_category_pages_and_english(tmp_path, monkeypatch):
         c = TestClient(main.app, base_url="https://example.test")
         page = c.get("/stores/jumia/tvs")
         assert page.status_code == 200 and "عروض جوميا على" in page.text and "/stores/jumia" in page.text
-        assert c.get("/stores/jumia/fridges").status_code == 404  # no fridges followed there: no thin page
+        gone = c.get("/stores/jumia/fridges", follow_redirects=False)  # no fridges followed there: no thin page
+        assert gone.status_code == 302 and gone.headers["location"] == "https://example.test/stores/jumia"
         assert "/stores/jumia/tvs" in c.get("/stores/jumia").text
         en = c.get("/en/stores/jumia/tvs")
         assert en.status_code == 200 and "Jumia deals on TVs" in en.text and 'hreflang="ar"' in en.text
