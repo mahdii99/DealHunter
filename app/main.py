@@ -1916,6 +1916,7 @@ async def admin_health(request: Request):
     try:  # when each scheduled job last ran, and which are late
         out["jobs"] = await asyncio.to_thread(job_freshness)
         out["clock"] = dict(_CLOCK)
+        out["server"] = server_state()  # memory, uptime and MB sent/received since the start (net_mb)
     except Exception:
         log.exception("admin: scheduled jobs failed")
     try:  # how many more shopper searches today's free quotas can carry (the lowest of the models and web search)
@@ -2171,12 +2172,16 @@ async def _clock_round() -> str | None:
     if not due:
         return None
     job, t = due[0], time.monotonic()
+    net0 = net_mb()
     _CLOCK.update(last_job=job, last_at=time.time())
     # its start and end are saved: a job that dies with the server (killed while it ran) is known after the restart
     await _db(db.add_event, "job", "clock", action=CLOCK_MARK + job, detail="start")
     try:
         await _CLOCK_JOBS[job]()
-        log.info("clock: %s done in %.0f s %s", job, time.monotonic() - t, server_state())
+        net1 = net_mb()
+        log.info("clock: %s done in %.0f s, sent %.1f MB, received %.1f MB %s", job, time.monotonic() - t,
+                 net1.get("net_out_mb", 0) - net0.get("net_out_mb", 0),
+                 net1.get("net_in_mb", 0) - net0.get("net_in_mb", 0), server_state())
         _CLOCK["last_error"] = None
         await _db(db.add_event, "job", "clock", action=CLOCK_MARK + job, detail="ok")
     except Exception as e:
@@ -6284,7 +6289,27 @@ def server_state() -> dict:
                     state["rss_mb" if row.startswith("VmRSS") else "peak_mb"] = round(int(row.split()[1]) / 1024)
     except OSError:  # not Linux
         pass
+    state.update(net_mb())
     return state
+
+
+def net_mb() -> dict:
+    """MB this container received and sent since it started (/proc/net/dev, every interface but loopback): Render
+    counts what leaves and what the server itself asks for (free plan: 5 GB a month for the whole workspace), so each
+    clock job logs what it used."""
+    rx = tx = 0
+    try:
+        with open("/proc/net/dev") as f:
+            for row in f.readlines()[2:]:
+                name, _, data = row.partition(":")
+                if name.strip() == "lo":
+                    continue
+                cols = data.split()
+                rx += int(cols[0])
+                tx += int(cols[8])
+    except (OSError, ValueError, IndexError):
+        return {}
+    return {"net_in_mb": round(rx / 1e6, 1), "net_out_mb": round(tx / 1e6, 1)}
 
 
 @app.api_route("/health", methods=["GET", "HEAD"])  # uptime monitors (UptimeRobot) ask with HEAD
