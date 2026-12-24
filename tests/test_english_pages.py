@@ -51,7 +51,8 @@ def test_english_price_pages_and_their_arabic_twins():
     assert "55-inch TVs prices in Egypt" in idx and "EGP 15,000" in idx and "Prices are going down" in idx
     assert idx.index("TCL P7") < idx.index("LG UHD") and not _no_arabic_words(idx)
     assert "Samsung TVs" in c.get("/en/prices/tvs/samsung").text
-    assert c.get("/en/prices/tvs/65-inch").status_code == 404
+    gone = c.get("/en/prices/tvs/65-inch", follow_redirects=False)  # one product: no page, sent to its section
+    assert gone.status_code == 302 and gone.headers["location"] == "https://example.test/en/prices/tvs"
     assert "/en/prices/tvs" in c.get("/en/prices").text
     shelf = c.get("/en/p").text
     assert "/en/p/tcl-55" in shelf and "TVs" in shelf and not _no_arabic_words(shelf)

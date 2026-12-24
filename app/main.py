@@ -279,7 +279,7 @@ async def sitemap(request: Request):
     site = _site(request)
     urls = "".join(f"<url><loc>{site}{p}</loc></url>" for p in ("/", "/deals", "/brands", "/coupons", "/p", "/about", "/contact", "/for-stores",
                                                                      "/privacy", "/terms"))
-    listed = await _db(pages.listed, default=[]) or []
+    listed = await _listed()  # a database that didn't answer: 503, not a sitemap without the product pages
     urls += f"<url><loc>{site}/en</loc></url><url><loc>{site}/en/p</loc></url><url><loc>{site}/en/deals</loc></url><url><loc>{site}/en/brands</loc></url>"
     for p in listed:
         day = strftime('%Y-%m-%d', gmtime(p['checked_at']))
@@ -373,6 +373,27 @@ async def _db(fn, *args, default=None, **kwargs):
     except Exception:
         log.exception("database call %s failed", fn.__name__)
         return default
+
+
+_DB_DOWN = object()
+
+
+async def _listed() -> list[dict]:
+    """The listed product pages (pages.listed) for a page a search engine reads. A database that didn't answer is a
+    503 "try again in a bit", never an empty list: every /prices, /stores and /p page answered 404 for those minutes
+    and Google dropped them as "Not found (404)" (Search Console email 2026-12-24)."""
+    got = await _db(pages.listed, default=_DB_DOWN)
+    if got is _DB_DOWN:
+        raise HTTPException(503, "الموقع مشغول ثواني، جرب تاني", headers={"Retry-After": "120"})
+    return got or []
+
+
+def _moved_up(request: Request, *parts: str) -> RedirectResponse:
+    """A page that comes and goes with the checked prices (a brand's price page, a store's section) and isn't there
+    now: the visitor and the search engine go to the nearest page above it that is (302: it can come back once
+    prices are checked again), not to a 404 that makes Google drop the address."""
+    return RedirectResponse(_site(request) + "/".join(parts) + (f"?{request.url.query}" if request.url.query else ""),
+                            status_code=302)
 
 
 class _Flight:
@@ -4174,10 +4195,10 @@ async def price_index_page(request: Request, section: str = UrlPart(..., max_len
     """"أسعار شاشات 55 بوصة في مصر": one section, or one brand or size in it (app/priceindex.py)."""
     if facet is not None and not re.fullmatch(r"[a-z0-9-]{1,40}", facet):
         raise HTTPException(404)
-    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    index = await _price_index(await _listed())
     path = section + (f"/{facet}" if facet else "")
     if path not in index:
-        raise HTTPException(404, "مفيش صفحة أسعار بالاسم ده دلوقتي")
+        return _moved_up(request, "/prices", *([section] if facet and section in index else []))
     return await _index_response(request, index, path)
 
 
@@ -4204,7 +4225,7 @@ async def guide_page(request: Request, slug: str = UrlPart(..., max_length=80, p
 
 async def _stores() -> dict:
     """{slug: store} from the listed product pages and today's deals (made again with the price index)."""
-    listed = await _db(pages.listed, default=[]) or []
+    listed = await _listed()
     got = await _deals_now() or {"deals": []}
     key = (tuple((p["slug"], p.get("checked_at")) for p in listed), got.get("checked_at"), len(got.get("deals") or []))
     if _STORES.get("key") != key:
@@ -4472,7 +4493,7 @@ async def store_category_page_en(request: Request, slug: str = UrlPart(..., max_
 async def _stores_response(request: Request, slug: str | None, cat: str | None = None, lang: str = "ar") -> Response:
     stores = await _stores()
     if slug is not None and (slug not in stores or (cat is not None and cat not in stores[slug]["categories"])):
-        raise HTTPException(404, "مفيش صفحة للمتجر ده دلوقتي")
+        return _moved_up(request, "/en/stores" if lang == "en" else "/stores", *([slug] if slug in stores else []))
     site = _site(request)
     cache = _STORES.setdefault("html", {})
     key = (slug, cat, lang, site)
@@ -5208,10 +5229,18 @@ def _index_html(index: dict, path: str | None, site: str) -> str:
             .replace("{H1}", e(f"أسعار {label} في مصر")).replace("{LEAD}", lead).replace("{BODY}", body))
 
 
+async def _product(slug: str) -> dict | None:
+    """One product page; a database that didn't answer is a 503 (Google tries again), not "no such page" (404)."""
+    page = await _db(pages.get, slug, default=_DB_DOWN)
+    if page is _DB_DOWN:
+        raise HTTPException(503, "الموقع مشغول ثواني، جرب تاني", headers={"Retry-After": "120"})
+    return page
+
+
 @app.get("/p/{slug}")
 async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-9-]+$"), request: Request = None):
     """One product's checked prices in every store we read ("سعر X في مصر"), app/pages.py."""
-    page = await _db(pages.get, slug)
+    page = await _product(slug)
     if not page:
         raise HTTPException(404, "مفيش صفحة للمنتج ده")
     if not pages.named_page(page):  # an old page that gathered different products under one address
@@ -6434,7 +6463,7 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
     """"<product> price in Egypt": one product's checked prices in every store, in English."""
     from html import escape as e
     from urllib.parse import quote
-    page = await _db(pages.get, slug)
+    page = await _product(slug)
     if not page:
         raise HTTPException(404, "No page for this product")
     if not pages.named_page(page):  # an old page that gathered different products under one address
@@ -6530,10 +6559,10 @@ async def english_price_index(request: Request, section: str = UrlPart(..., max_
                               facet: str | None = None):
     if facet is not None and not re.fullmatch(r"[a-z0-9-]{1,40}", facet):
         raise HTTPException(404)
-    index = await _price_index(await _db(pages.listed, default=[]) or [])
+    index = await _price_index(await _listed())
     path = section + (f"/{facet}" if facet else "")
     if path not in index:
-        raise HTTPException(404, "No price page by that name right now")
+        return _moved_up(request, "/en/prices", *([section] if facet and section in index else []))
     return _html(await asyncio.to_thread(_index_html_en, index, path, _site(request)))
 
 

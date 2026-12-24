@@ -80,7 +80,9 @@ def test_index_pages_from_checked_prices_with_trend_json_ld_and_sitemap():
     assert "أسعار شاشات سامسونج في مصر" in samsung and "30,000" in samsung
     sec = c.get("/prices/tvs").text
     assert "/prices/tvs/55-inch" in sec and "/prices/tvs/samsung" in sec
-    assert c.get("/prices/tvs/65-inch").status_code == 404  # one product: no page
+    gone = c.get("/prices/tvs/65-inch", follow_redirects=False)  # one product: no page, sent to its section
+    assert gone.status_code == 302 and gone.headers["location"].endswith("/prices/tvs")
+    assert c.get("/prices/fridges/lg", follow_redirects=False).headers["location"].endswith("/prices")
     assert c.get("/prices/tvs/Bad!").status_code in (404, 422)
     sm = c.get("/sitemap.xml").text
     assert "/prices/tvs/55-inch" in sm and "/prices/tvs/samsung" in sm and "/prices/tvs/65-inch" not in sm
@@ -118,3 +120,25 @@ def test_the_phone_app_gets_the_same_price_pages_as_json():
     assert o["price"] == 17000 and o["url"].endswith("/lg-55") and [h["price"] for h in o["history"]] == [19000]
     assert c.get("/api/products/no-such-thing").status_code == 404
     assert c.get("/api/guides/no-such-guide").status_code == 404
+
+
+def test_database_not_answering_is_a_503_never_a_404(monkeypatch):
+    """A database that doesn't answer for a minute made every price, store and product page answer 404, and Google
+    dropped them as "Not found (404)" (Search Console, 2026-12-24): it's a 503 "try again" instead."""
+    _tv("lg-55", "LG UHD 55 Inch", "LG", 17000)
+    main._PRICE_INDEX.clear()
+    main._STORES.clear()
+
+    def down(*a, **k):
+        raise ConnectionError("database away")
+    monkeypatch.setattr(main.pages, "listed", down)
+    monkeypatch.setattr(main.pages, "get", down)
+    try:
+        c = TestClient(main.app)
+        for url in ("/prices/tvs", "/en/prices/tvs/lg", "/stores/jumia", "/en/stores/jumia/tvs", "/p/lg-55",
+                    "/en/p/lg-55", "/sitemap.xml"):
+            r = c.get(url, follow_redirects=False)
+            assert r.status_code == 503 and r.headers["retry-after"] == "120", url
+    finally:
+        main._PRICE_INDEX.clear()
+        main._STORES.clear()
