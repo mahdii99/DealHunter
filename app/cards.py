@@ -123,8 +123,29 @@ def _product_link(href: str, base: str, site: str) -> str | None:
     return url.split("#")[0]
 
 
+# not what the shopper pays now: a monthly installment ("Takseety 1338 EGP/ 36 mo", "1,200 ج.م / شهر") and the
+# money saved written as a minus amount ("- 4,975 EGP" beside the price, live Raya Shop 2026-12-23: its new cards
+# showed price, saving and installment, so no card had one price and the whole store read 0 products)
+_INSTALLMENT = re.compile(r"(?<![\d.,])(" + _NUMBER + r")\s*(?:" + _CURRENCY + r")?\s*(?:/|per|a|في|كل|x|×)\s*"
+                          r"(?:\d+\s*)?(?:mo\b|mos\b|months?\b|monthly\b|شهر|شهور|اشهر|أشهر|month)", re.I)
+_MINUS_AMOUNT = re.compile(r"(?:^|\s)[-−–]\s*(?:" + _CURRENCY + r")?\s*(" + _NUMBER + r")(?!\s*%)", re.I)
+
+
+def _not_paid(text: str) -> set[float]:
+    """The installment and saved amounts a card's text writes (never its price)."""
+    text = latin_digits(text)
+    return {n for rx in (_INSTALLMENT, _MINUS_AMOUNT) for m in rx.finditer(text) if (n := _num(m.group(1)))}
+
+
 def _prices(card) -> set[float]:
-    """The current prices one card shows (old crossed-out prices removed)."""
+    """The current prices one card shows (old crossed-out prices, installments and saved amounts removed)."""
+    found = _prices_shown(card)
+    if len(found) > 1 and (extra := _not_paid(_shown_text(card))) and (left := found - extra):
+        return left
+    return found
+
+
+def _prices_shown(card) -> set[float]:
     found: set[float] = set()
     for node in card.css("[itemprop=price], [data-price-amount]"):
         v = node.attributes.get("content") or node.attributes.get("data-price-amount")
@@ -243,6 +264,9 @@ def _name(card, anchors) -> str:
         return n if (len(words) >= 2 and 8 <= len(n) <= 220 and not _JUNK_NAME.match(n)
                      and not _text_prices(n)) else ""
     groups = [[t for a in anchors for t in (" ".join(a.text(deep=True, separator=" ").split()), a.attributes.get("title"))],
+              # (a link that is the whole card has its price in its text: the element its class calls the name)
+              [" ".join(n.text(deep=True, separator=" ").split()) for n in card.css("[class]")
+               if re.search(r"(?:^|[\s_-])(?:title|name)(?:$|[\s_-])", n.attributes.get("class") or "", re.I)],
               [" ".join(h.text(deep=True, separator=" ").split()) for h in card.css("h1, h2, h3, h4, h5, h6")],
               [img.attributes.get("alt") for img in card.css("img[alt]")]]
     for group in groups:
@@ -290,12 +314,17 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
     for k, links in by_key.items():
         url, a = links[0]
         card, node = None, a
-        for _ in range(MAX_CARD_DEPTH):
+        # a link that is the whole card (name, picture and price inside it) is the card: walking up from a slider's
+        # only card reached the slider's heading ("Top Picks For You" named a Galaxy A18, Raya Shop 2026-12-24)
+        own = _prices(a)
+        for _ in range(0 if len(own) == 1 and _name(a, [a]) else MAX_CARD_DEPTH):
             up = node.parent
             if up is None or up.tag in ("body", "html") or under.get(up.mem_id, set()) - {k}:
                 break
             node = up
             card = up
+        if card is None and len(own) == 1:
+            card = a
         if card is None or k in seen:
             continue
         prices = _prices(card)
