@@ -48,8 +48,8 @@ def window(points: list[dict], now: float | None = None, days: int = DAYS) -> tu
 
 def drop(pts: list[tuple[float, float]], price: float, now: float | None = None) -> tuple[list, float] | None:
     """(the readings before the drop to `price`, when it dropped) from a page's (time, price) readings, oldest first.
-    None when today's price isn't a drop: the page was cheaper some time in these readings, was never dearer, or has
-    asked today's price for longer than the higher one (its usual price now). The price label (verdict) and the deals
+    None when today's price isn't a drop: the page was cheaper some time in these readings, asked today's price before
+    the higher one, or has asked it for longer since (its usual price now). The price label (verdict) and the deals
     (deals.sure, deals.low_before) judge a drop by this one rule: a card said "real deal" while its history sheet said
     "its usual price", only because the drop was a day old (live 2026-12-24)."""
     now = now or time.time()
@@ -58,7 +58,7 @@ def drop(pts: list[tuple[float, float]], price: float, now: float | None = None)
     i = len(pts)
     while i and pts[i - 1][1] <= price * LEVEL:  # the readings already at today's price
         i -= 1
-    if not i:
+    if not i or min(p for _, p in pts[:i]) <= price * LEVEL:  # (raised for some days and put back: no drop)
         return None
     at = pts[i][0] if i < len(pts) else now
     if now - at > max(RECENT_DAYS * 86400, at - pts[0][0]):
