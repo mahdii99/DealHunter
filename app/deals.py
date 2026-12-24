@@ -653,11 +653,14 @@ def focus(d: dict) -> bool:
 
 
 def sure_first(rows: list[dict]) -> list[dict]:
-    """The page's order with the deals we are sure of first (shoes and cosmetics first among them), the rest after
-    in their own order."""
+    """The page's order with the deals we are sure of first (shoes and cosmetics first among them), then the other
+    discounts we measured ourselves, and the stores' own claims after all of them: once we count fewer measured
+    deals than claims, a claim must still never come before one (mahdy 2026-12-24)."""
     held = [d for d in rows if sure(d)]
     ids = {id(d) for d in held}
-    return [d for d in held if focus(d)] + [d for d in held if not focus(d)] + [d for d in rows if id(d) not in ids]
+    rest = [(d, proven(d)) for d in rows if id(d) not in ids]
+    return ([d for d in held if focus(d)] + [d for d in held if not focus(d)]
+            + [d for d, ours in rest if ours] + [d for d, ours in rest if not ours])
 
 
 # What a shopper sees first. Sorting by the biggest % put a 609-pound baby cardigan, a 22-pound pencil and batteries

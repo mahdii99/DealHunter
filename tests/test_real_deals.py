@@ -185,3 +185,11 @@ def test_a_whole_store_dropping_the_same_percent_with_little_history_is_its_own_
     assert all(deals.proven(d) for d in deals.in_step(fake[:5], now))
     again = [s for d in got.values() if (s := deals.settled(d, now))]
     assert not any(deals.proven(d) for d in again if d["title"].startswith("Fridge"))
+
+
+def test_every_measured_discount_comes_before_the_stores_claims():
+    now = time.time()
+    claim = _deal("Claim", price=850, was=1000)
+    seen = _deal("Seen", price=900, was=1000, kind="drop", hist=_read(1000, 1000, 900))
+    real = _deal("Real", price=800, was=1000, kind="drop", hist=_held(now))
+    assert [d["title"] for d in deals.sure_first([claim, seen, claim, real])] == ["Real", "Seen", "Claim", "Claim"]
