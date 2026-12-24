@@ -32,7 +32,7 @@ from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
 from . import answer_lang, buybox, delivery, devicespecs, netguard, pricemodel
 from . import cards as cards_mod
-from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, storesearch, trust, websearch
+from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, shelf, storesearch, trust, websearch
 from . import extract as extract_mod
 from . import places as places_mod
 from .extract import extract_products
@@ -4993,7 +4993,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     """Search for one request. `plan` comes from plan_turn() when the chat already planned it;
     `budget_text` is what the shopper actually wrote (all their messages), used to check a budget is real."""
     TIMES.clear()
-    SCREEN.set({"n": 0})
+    instant = INSTANT.get()
+    SCREEN.set(instant["screen"] if instant else {"n": 0})
     more: dict | None = None  # what another search round in more stores needs, when the shopper may ask for one
     if plan is None:
         llm.reset_usage()  # (a chat turn resets it before planning, in main._chat_turn)
@@ -5025,6 +5026,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     TIMES["understand"] = round(time.monotonic() - t0, 1)
     shown_ledger = Shown(_wanted_words(plan, raw), **_kind_gate(plan, raw), best_from=_best_class(plan, raw))
     SHOWN.set(shown_ledger)  # (before any side task starts: they share this ledger)
+    if instant:  # the shelf's offers already on screen are this search's too: never gone without a reason
+        instant["ledger"] = shown_ledger
+        shown_ledger.note({"results": instant["results"]})
     FEATURES_WANTED.set(_features_wanted(" ".join([plan.get("request") or raw, raw])))
     SEEN_TITLES.set([])
     SHOPPER_SAID.set(budget_text or "")
@@ -5067,6 +5071,10 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
                                     maxp) or []  # (in the shopper's budget, like the rest of the answer)
     seen_local = {p.url for p in stocked}
     stocked += [p for p in local if p.url not in seen_local]
+    # the small stores' full lists, read ahead of time (app/shelf.py): often the lowest price
+    seen_local = {p.url for p in stocked}
+    stocked += [p for p in await asyncio.to_thread(_shelf_finds, plan, raw, codes + web_queries + queries, minp, maxp)
+                if p.url not in seen_local]
     # the index's products with the attributes the shopper asked for: checked and shown in seconds, no LLM call
     indexed = await asyncio.to_thread(_index_offers, plan, minp, maxp)
     have = {p.url for p in stocked}
@@ -5835,6 +5843,8 @@ def _twins(picks: list[Product], found: list[Product], devices: bool = True) -> 
             else:
                 p.trusted, p.trust_score = trust.is_known(r["url"]), r.get("trust")
             listed.append(p)
+    for w in words[:16]:
+        listed += shelf.find(w)
     have, out = {p.url for p in picks}, {}
     names = {d for t in models if devices and (d := device_model(t))}
     codes = frozenset().union(*(_identity(t)[1] for t in models))
@@ -7603,6 +7613,107 @@ def _catalog_offers(queries: list[str], codes: list[str], plan: dict | None = No
     return sorted(picked[:CATALOG_MAX], key=_paid)
 
 
+SHELF_FINDS = 14   # offers of the shelf that join a search (cheapest first), each checked on its shop before it's shown
+SHELF_EACH = 6     # ... for one of its search phrases
+
+
+def _shelf_text(text: str) -> str:
+    """The words of a search phrase that a title may have ("سعر iPhone 16 128GB مصر" -> "iphone 16 128gb")."""
+    eng = english_words(_without_budget(text or ""))
+    return " ".join(w for w in shelf.words(eng) if w not in _SEARCH_NOISE and not re.search(r"[\u0600-\u06ff]", w))
+
+
+def _per_shop(found: list[Product], most: int, each: int = 3) -> list[Product]:
+    out: list[Product] = []
+    for p in found:
+        if sum(q.store == p.store for q in out) < each:
+            out.append(p)
+    return out[:most]
+
+
+def _shelf_finds(plan: dict, raw: str, texts: list[str], minp=None, maxp=None) -> list[Product]:
+    """The shelf's offers for a planned search: what the shopper wrote, the planner's searches, and the products it
+    suggested for a need."""
+    names = [str(n) for n in plan.get("suggested_products") or []][:8]
+    out: dict[str, Product] = {}
+    for text in dict.fromkeys(filter(None, map(_shelf_text, [raw, *texts, *names]))):
+        if len(shelf.words(text)) < 2 and not shelf.model_words(shelf.words(text)):
+            continue  # ("samsung": everything of a brand is no answer)
+        for p in _per_shop(shelf.find(text, minp=minp, maxp=maxp), SHELF_EACH):
+            out.setdefault(p.url, p)
+    return sorted(out.values(), key=_paid)[:SHELF_FINDS]
+
+
+# The first offers, before any model has read the request: when the shopper names one model ("rtx 5060", "آيفون 16
+# 128 جيجا"), the shelf's cheapest offers of it are opened on their shops right away. {"results", "ledger", "screen",
+# "over", "task"} of this turn, shared by the turn and its search.
+INSTANT: contextvars.ContextVar = contextvars.ContextVar("instant", default=None)
+INSTANT_MAX = 8
+INSTANT_WORDS = 7   # a longer message says more than a product's name: the planner reads it first
+INSTANT_NOTE = "دي أول عروض لقيناها وأسعارها متأكدين منها من صفحة المتجر دلوقتي، ولسه بدور في باقي المتاجر..."
+# names that all their games and parts carry too: only the planner can tell what is wanted
+_PLATFORMS = re.compile(r"\b(?:ps[45]|playstation|xbox|nintendo|switch)\b")
+
+_SET = re.compile(r"\b(?:bundle|combo|build|full pc)\b", re.I)  # sold with other things: the judge decides
+
+
+def instant_offers(text: str) -> list[Product]:
+    """The shelf's cheapest offers of the one model the message names, [] when it asks for anything else."""
+    if "?" in (text or "") or "؟" in (text or ""):
+        return []
+    text = plain_request([text or ""])
+    if len(text.split()) > INSTANT_WORDS:
+        return []
+    lo, hi, _ = budget_in(text)
+    eng = _shelf_text(text)
+    # (a word left in Arabic is something we didn't understand: "بديل", "احسن من")
+    if re.search(r"[\u0600-\u06ff]", english_words(_without_budget(text))) or _PLATFORMS.search(eng) \
+            or not shelf.model_words(shelf.words(eng)):
+        return []
+    from .pages import said_used  # (pages imports this module)
+    found = [p for p in shelf.find(eng, minp=lo, maxp=hi) if not said_used(p.title) and not _SET.search(p.title)]
+    if len(found) >= 3:  # a whole computer built around the processor asked for
+        middle = sorted(p.price for p in found)[len(found) // 2]
+        found = [p for p in found if p.price <= 3 * middle]
+    return _per_shop(found, INSTANT_MAX, 2)
+
+
+def start_instant(text: str) -> None:
+    """Shows instant_offers as their shops confirm them, side by side with the planner (main._chat_turn_in_market)."""
+    state = {"results": [], "ledger": None, "screen": {"n": 0}, "over": False}
+    INSTANT.set(state)
+    SCREEN.set(state["screen"])
+
+    def show(done: list[Product]) -> None:
+        if state["over"]:
+            return
+        firsts = sorted(done, key=_paid)
+        state["results"] = [p.to_dict() for p in firsts]
+        if state["ledger"] is not None:
+            state["ledger"].note({"results": state["results"]})
+        _partial({"results": state["results"], "count": len(firsts), "request": text, "understood": "",
+                  "summary": _honest_summary("", firsts, pending=True), "note": INSTANT_NOTE}, grow=True)
+
+    async def work() -> None:
+        try:
+            t = time.monotonic()
+            found = await asyncio.to_thread(instant_offers, text)
+            if found:
+                await checked_only(found, quick=True, use_llm=False, on_checked=show)
+                TIMES["instant"] = round(time.monotonic() - t, 1)
+        except Exception as e:  # the search itself goes on
+            log.warning("agent: instant offers failed: %s: %s", type(e).__name__, e)
+    state["task"] = asyncio.create_task(work())
+
+
+def end_instant() -> None:
+    """The turn has its answer: nothing of the shelf's early offers may replace it."""
+    if (state := INSTANT.get()) is not None:
+        state["over"] = True
+        _drop(state.get("task"))
+        INSTANT.set(None)
+
+
 _SEARCH_NOISE = {"price", "prices", "egypt", "سعر", "اسعار", "أسعار", "مصر", "في", "من", "the", "and", "for", "with",
                  "best", "buy", "online", "جنيه", "تحت", "عايز"}
 
@@ -8346,6 +8457,8 @@ def _shelf_offers(raw: str, request: str, exact: bool = True) -> list[Product]:
             if not p.trusted and (p.trust_score or 0) < MIN_TRUST:
                 continue
         scored.append((accessory, -hits, price, p))
+    if exact:  # the small stores' full lists too (app/shelf.py)
+        scored += [(False, -len(groups), p.price, p) for p in shelf.find(_shelf_text(request), minp=lo, maxp=hi)[:SHELF_FINDS]]
     if not wants_accessory(english_words(request)):  # a phone's cases and screen guards share its words
         scored = [x for x in scored if not x[0] and not is_accessory(x[3].title)]
     scored.sort(key=lambda x: (x[1], x[2]))

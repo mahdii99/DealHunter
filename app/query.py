@@ -360,6 +360,8 @@ AR_PHRASES = {
     "ايف سان لوران": "ysl", "إيف سان لوران": "ysl", "سان لوران": "ysl", "هوجو بوس": "hugo-boss",
     "فيكتوريا سيكريت": "victorias-secret", "فكتوريا سيكريت": "victorias-secret", "ماري كي": "mary-kay",
     "استي لودر": "esteelauder", "إستي لودر": "esteelauder", "جونسون اند جونسون": "johnsons", "لا في ايبل": "la vie est belle",
+    "كارت شاشة": "graphics card", "كارت شاشه": "graphics card", "كارت الشاشة": "graphics card",
+    "كارت الشاشه": "graphics card", "كروت شاشة": "graphics card",
     "فيتامين سي": "vitamin c", "فيتامين c": "vitamin c", "فيتامين اي": "vitamin e", "فيتامين إي": "vitamin e",
     "للبشرة الدهنية": "oily skin", "للبشره الدهنيه": "oily skin", "بشرة دهنية": "oily skin", "البشرة الدهنية": "oily skin",
     "للبشرة الجافة": "dry skin", "للبشره الجافه": "dry skin", "بشرة جافة": "dry skin", "البشرة الجافة": "dry skin",
