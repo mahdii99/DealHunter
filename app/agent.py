@@ -6192,7 +6192,7 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     storage = any(u in ("gb", "tb") for _, u in wanted_sizes(eng))  # the model's other storages are offered too
     shelf_exact, shelf_near = await asyncio.gather(
         asyncio.to_thread(_shelf_offers, raw, request) if storage else asyncio.sleep(0, []),
-        asyncio.to_thread(_shelf_offers, *asked, False))
+        asyncio.to_thread(_shelf_offers, raw, request, False))
     # an accessory for a model ("جراب بوكو M4 Pro") has other models' accessories as its alternatives, never the
     # phones themselves (live 2026-12-24: POCO C71 and C95 Pro phones shown as alternatives to a case); a device
     # request never gets accessories
