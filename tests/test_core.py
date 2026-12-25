@@ -2912,6 +2912,7 @@ def test_big_prompt_not_hedged_to_a_token_limited_model(monkeypatch):
     monkeypatch.setattr(llm, "_attempts", attempts)
     monkeypatch.setattr(llm, "available", lambda: True)
     monkeypatch.setattr(llm, "_LAST_GOOD", [])
+    llm._SPEED[("meta/llama-3.3-70b-instruct", "judge")] = 0.1  # (it answers soonest: asked first)
     asyncio.run(llm.ask_json("x" * 20000, step="judge"))
     assert asked == ["meta/llama-3.3-70b-instruct"]
     asked.clear()

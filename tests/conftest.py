@@ -22,6 +22,7 @@ def _no_real_keys(monkeypatch):
     monkeypatch.setattr(websearch, "KEYLESS", False)  # no keyless search service either (tests that want it set it)
     websearch._CACHE.clear()
     llm._OVERLOADS.clear(); llm._TOO_BIG.clear(); llm._RUNNING.clear()  # per-model streaks never cross tests
+    llm._RECENT.clear(); llm._SPEED.clear(); llm._FAILS.clear()  # (nor how each model did: who is asked first)
 
 
 @pytest.fixture(autouse=True)

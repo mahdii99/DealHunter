@@ -48,6 +48,7 @@ def test_model_that_refused_a_big_prompt_is_not_asked_again_for_one_as_big(monke
     assert asked == ["meta/llama-3.3-70b-instruct"]          # the 413 is not asked for again
     asked.clear()
     monkeypatch.setattr(llm, "_LAST_GOOD", [])  # (the last model that answered goes first otherwise)
+    llm._RECENT.clear(); llm._SPEED.clear(); llm._FAILS.clear()  # (and so would the one that answers soonest)
     asyncio.run(llm.ask_json("small", step="judge", budget=5))
     assert asked[0] == "openai/gpt-oss-120b"                  # a small prompt still goes to it
 

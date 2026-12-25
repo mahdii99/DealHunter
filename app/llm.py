@@ -658,6 +658,8 @@ def _usage_of_row(row: dict) -> None:
     row["tokens_left"] = None if row["token_limit"] is None else max(0, row["token_limit"] - tokens)
     # asked again and again today and never answered: not "working", whatever its daily count says
     row["failing"] = row["fails_today"] >= FAILING_AFTER and ok == 0
+    # answers too few of its requests lately: a shopper's step asks it after the models that answer
+    row["sick"] = any(sick(m) for m in _row_models(row)) and not row["failing"]
 
 
 def _daily_quota_reset(utc_midnight: bool = False) -> float:
@@ -814,6 +816,84 @@ def _missed(model: str, kind: str) -> None:
 
 def misses_today(model: str) -> dict[str, int]:
     return dict(_MISSES.get((quota_day(model), model)) or {"busy": 0, "slow": 0})
+
+
+# ---------- model health: who is asked first ----------
+# A shopper's step (plan, judge) has 12-20 s and room for 3-4 models. Asking them in a fixed order by name sent every
+# judge to the same few that were failing all day, while models with most of their quota left and no failure were
+# never reached (live 2026-12-23/25: 31 "every model busy" steps, each one gemini-flash-latest (2 answers / 21
+# failures that day) and Cloudflare's gpt-oss-120b out of time, never gemini-3.1-flash-lite (10/0), Groq's
+# gpt-oss-20b (50/0) or Cloudflare's llama-3.3-70b (12/0)). So the order follows how each model really did: today's
+# answers and failures (kept in the database, so a restart doesn't forget them) and the last hour's, and how fast it
+# answers each step.
+HEALTH_WINDOW = 3600     # seconds: the outcomes that count as "lately"
+HEALTH_KEEP = 12         # outcomes kept per model for "lately"
+SICK_SHARE = 0.35        # a model answering fewer than this share of its requests (of at least SICK_MIN) goes after
+SICK_MIN = 4             # the healthy ones, never left out: it is still asked when they all fail
+TYPICAL_SECONDS = {"groq": 2.0, "cerebras": 2.0, "cloudflare": 5.0, "gemini": 5.0, "zai": 6.0, "nvidia": 8.0,
+                   "openrouter": 8.0}  # until a model has answered a step: a guess by provider
+RESCUE_LEFT = 7.0        # seconds left in a step with no answer yet: one more fast healthy model is asked, even with
+                         # every slot taken by slow ones (those took the whole time of a judge, live 2026-12-24)
+RESCUE_AFTER = 2.0       # ...but only once the last model asked had this long to answer
+_RECENT: dict[str, list[tuple[float, bool]]] = {}   # model -> [(when, answered)] newest last
+_SPEED: dict[tuple[str, str], float] = {}           # (model, step) -> seconds an answer takes (moving average)
+
+
+def _note_outcome(model: str, ok: bool, seconds: float | None = None, step: str = "") -> None:
+    row = _RECENT.setdefault(model, [])
+    row.append((time.time(), ok))
+    del row[:-HEALTH_KEEP]
+    if ok and seconds is not None and step:
+        old = _SPEED.get((model, step))
+        _SPEED[(model, step)] = seconds if old is None else 0.6 * old + 0.4 * seconds
+    if len(_RECENT) > 300:
+        _RECENT.clear()
+        _SPEED.clear()
+
+
+def _today_counts(model: str) -> tuple[int, int]:
+    """(answers, failed requests) of this model today."""
+    day = quota_day(model)
+    _load_day(day)
+    ok = sum(v[0] for (d, m, step), v in _DAY.items() if d == day and m == model)
+    return ok, sum((_FAILS.get((day, model)) or {}).values())
+
+
+def health(model: str) -> tuple[float, int]:
+    """(share of requests this model answered, how many requests that share is from): the last hour's when it has a
+    few, blended with today's; with none at all it counts as healthy (a new model gets its chance)."""
+    ok, failed = _today_counts(model)
+    today = (ok + 1) / (ok + failed + 2)
+    now = time.time()
+    recent = [good for at, good in _RECENT.get(model, ()) if now - at < HEALTH_WINDOW]
+    if len(recent) >= 3:
+        lately = sum(recent) / len(recent)
+        return 0.6 * lately + 0.4 * today, max(len(recent), ok + failed)
+    return today, ok + failed
+
+
+def sick(model: str) -> bool:
+    share, n = health(model)
+    return n >= SICK_MIN and share < SICK_SHARE
+
+
+def speed(provider: str, model: str, step: str) -> float:
+    """Seconds this model usually takes to answer this step (a guess by provider until it has answered it)."""
+    if (got := _SPEED.get((model, step))) is not None:
+        return got
+    same = [v for (m, _), v in _SPEED.items() if m == model]
+    return max(same) if same else TYPICAL_SECONDS.get(provider, 6.0)
+
+
+def expected_wait(provider: str, model: str, step: str) -> float:
+    """Seconds until an answer from this model, failures counted (one that answers half the time costs twice)."""
+    return speed(provider, model, step) / max(0.05, health(model)[0])
+
+
+def capable(model: str, provider: str = "") -> bool:
+    """Good enough to plan or judge when the strong models fail: a big general chat model (gpt-oss-20b, llama-3.3-70b,
+    GLM-4, qwen ~30B), not a small one that lets wrong items through."""
+    return strong(model, provider) or _big_model(model)
 
 
 def _duration(text: str | None) -> float | None:
@@ -1442,10 +1522,17 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     bulk and daily_tokens(a[0], a[1]) is not None,
                     bulk and behind and not gemma(a[1]),
                     not bulk and gemma(a[1]),  # planning/talk: Gemma only when nothing else answers
-                    not preferred(a),
+                    # failing most of its requests lately (overloaded, out of time, bad replies): after the healthy
+                    # ones, still before nothing
+                    not bulk and sick(a[1]),
+                    # the judge and the planner: strong models, then the other big ones, then small ones
+                    (0 if strong(a[1], a[0]) else 1 if capable(a[1], a[0]) else 2) if prefer == "strong"
+                    else not preferred(a),
                     # fast + strong judge: Groq's gpt-oss-120b (Cloudflare's copy of it timed out on most plans and
                     # judges, live 2026-12-10, and went first because of its name)
                     prefer == "strong" and not (a[0] == "groq" and "gpt-oss-120b" in a[1]),
+                    # then whoever answers soonest, failures counted, rather than the order of the names
+                    0 if bulk else round(expected_wait(a[0], a[1], step)),
                     a[1] not in _LAST_GOOD)
         attempts.sort(key=rank)
         ready = [a for a in attempts if not resting(a)]
@@ -1557,34 +1644,66 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                 return provider, model, None, e, time.monotonic() - t, limit
 
         running: dict[asyncio.Task, tuple[str, float]] = {}
-        last_launch, exhausted, answered = -1e9, False, False
+        last_launch, exhausted, answered, rescued = -1e9, False, False, False
+        next_hedge = hedge
         parallel = 1 if behind else MAX_PARALLEL  # nobody waits for background work: one model at a time
+
+        def launch(nxt) -> None:
+            nonlocal last_launch, next_hedge
+            provider, model, call = nxt
+            tries[model] = tries.get(model, 0) + 1
+            if running:
+                log.info("LLM: %s is slow, also asking %s", ", ".join(m for m, _ in running.values()), model)
+            last_launch = time.monotonic()
+            # a model known to answer this step in 2 s that hasn't after 4 s is stuck: the next one is asked then,
+            # not only after 40% of the step's time
+            if (took := _SPEED.get((model, step))) is not None:
+                next_hedge = min(hedge, max(HEDGE_MIN, 2 * took))
+            else:
+                next_hedge = hedge
+            task = asyncio.ensure_future(attempt(provider, model, call))
+            if provider in ONE_AT_A_TIME:  # counted now, before its task starts: the next choice sees it
+                _RUNNING[model] = _RUNNING.get(model, 0) + 1
+                task.add_done_callback(lambda _t, m=model: _RUNNING.__setitem__(m, max(0, _RUNNING.get(m, 0) - 1)))
+            running[task] = (model, last_launch)
+
+        def rescue_pick(left: float):
+            """With every slot taken by models that haven't answered and little time left: the healthy model that
+            answers soonest and can still make it, never one with a small daily quota."""
+            cands = [x for x in attempts if x[1] not in tries and not resting(x) and not scarce(x[0], x[1])
+                     and not sick(x[1]) and not _giant(x[1]) and speed(x[0], x[1], step) <= left - 1
+                     and not (need > HEDGE_TOKENS and daily_tokens(x[0], x[1]))]
+            if prefer == "strong" and any(capable(x[1], x[0]) for x in cands):
+                cands = [x for x in cands if capable(x[1], x[0])]
+            return min(cands, key=lambda x: expected_wait(x[0], x[1], step)) if cands else None
+
         try:
             while True:
                 left = left_now()
                 if left <= 0.5 or (not running and (left < 2 or exhausted)):
                     break
+                if (not behind and not rescued and running and len(running) >= parallel and left <= RESCUE_LEFT
+                        and time.monotonic() - last_launch >= RESCUE_AFTER):
+                    rescued = True
+                    if (pick := rescue_pick(left)) is not None:
+                        log.info("LLM: %.1fs left and no answer: also asking %s", left, pick[1])
+                        launch(pick)
+                        continue
                 can_launch = (not running or (len(running) < parallel and not exhausted
-                                              and time.monotonic() - last_launch >= hedge)) and left >= 2
+                                              and time.monotonic() - last_launch >= next_hedge)) and left >= 2
                 if can_launch:
                     nxt = await choose(idle=not running)
                     if nxt is not None:
-                        provider, model, call = nxt
-                        tries[model] = tries.get(model, 0) + 1
-                        if running:
-                            log.info("LLM: %s is slow, also asking %s", ", ".join(m for m, _ in running.values()), model)
-                        last_launch = time.monotonic()
-                        task = asyncio.ensure_future(attempt(provider, model, call))
-                        if provider in ONE_AT_A_TIME:  # counted now, before its task starts: the next choice sees it
-                            _RUNNING[model] = _RUNNING.get(model, 0) + 1
-                            task.add_done_callback(lambda _t, m=model: _RUNNING.__setitem__(m, max(0, _RUNNING.get(m, 0) - 1)))
-                        running[task] = (model, last_launch)
+                        launch(nxt)
                         continue
                     if not running:
                         break
                     # nothing more to start for now (or only small-quota models, never a hedge): wait for the ones running
                     exhausted = all(scarce(x[0], x[1]) for x in queue)
-                wait = left if len(running) >= parallel or exhausted else max(0.05, last_launch + hedge - time.monotonic())
+                wait = (left if len(running) >= parallel or exhausted
+                        else max(0.05, last_launch + next_hedge - time.monotonic()))
+                if not behind and not rescued and running:  # (wake up for the last-seconds rescue)
+                    wait = min(wait, max(0.05, left - RESCUE_LEFT, last_launch + RESCUE_AFTER - time.monotonic()))
                 done, _ = await asyncio.wait(list(running), timeout=min(wait, left_now()),
                                              return_when=asyncio.FIRST_COMPLETED)
                 for task in done:
@@ -1599,6 +1718,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                         timed_out = isinstance(err, (asyncio.TimeoutError, httpx.TimeoutException))
                         log.warning("LLM %s failed after %.1fs: %s", model, took, type(err).__name__)
                         _rest(model, slow=timed_out and limit >= timeout - 0.5)
+                        _note_outcome(model, False)
                         exhausted, last_launch = False, -1e9  # failed fast: ask the next one right away
                         continue
                     log.info("LLM %s -> %s in %.1fs", model, r.status_code, took)
@@ -1612,12 +1732,14 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                             errors.append(f"{model}: bad reply{_why_bad(provider, r)}")
                             _failed(step, model, "bad reply")
                             _fail(provider, model, "bad reply")
+                            _note_outcome(model, False)
                             exhausted, last_launch = False, -1e9
                             continue
                         if not isinstance(data, dict):  # e.g. a bare list: callers expect an object
                             data = {"products": data} if isinstance(data, list) else {}
                         _SLOW_COUNT.pop(model, None)
                         _OVERLOADS.pop(model, None)
+                        _note_outcome(model, True, took, step)
                         if _LAST_GOOD != [model] and not bulk:  # page reads don't decide who judges next
                             _LAST_GOOD[:] = [model]
                             _save_state()
@@ -1626,6 +1748,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     errors.append(f"{model}: {r.status_code}")
                     _failed(step, model, str(r.status_code))
                     _fail(provider, model, str(r.status_code))
+                    _note_outcome(model, False)
                     log.warning("LLM %s said: %s", model, r.text[:200].replace("\n", " "))
                     if r.status_code == 413:
                         _note_too_big(model, need, r)
@@ -1651,6 +1774,7 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     _missed(model, "slow")
                     if not answered:  # beaten by a faster model is no failure; no answer in the whole time is
                         _fail(_PROVIDER.get(model, ""), model, "out of time")
+                        _note_outcome(model, False)
                     if not answered:  # (a model only beaten by a faster one is not put to rest: it wasn't failing)
                         _rest(model)
             if running:
