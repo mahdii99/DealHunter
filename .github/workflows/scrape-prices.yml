@@ -25,7 +25,8 @@ jobs:
         run: |
           if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET secrets not set, skipping"; exit 0; fi
           # the free server sleeps: the first request wakes it (up to a minute), so retry a few times
-          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 1500 -X POST \
+          # (Jumia took ~14 min on 2026-12-24 before its phone brand pages were added: ~7 min more)
+          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 2700 -X POST \
             -H "X-Cron-Secret: $CRON_SECRET" "$SITE_URL/api/cron/scrape?store=${{ matrix.store }}"
           echo
   deals:

@@ -72,7 +72,13 @@ CATEGORIES: dict[str, dict] = {
             "elghazawy.com": ["https://elghazawy.com/en/sub-category/smart-phone", "https://elghazawy.com/en/sub-category/smart-phone?page=2"],
             "myxprs.com": ["https://myxprs.com/collections/mobile-phones-egypt/products.json?limit=50",
                            "https://myxprs.com/collections/mobile-phones-egypt/products.json?limit=50&page=2"],
-            "jumia.com.eg": "https://www.jumia.com.eg/mobile-phones/?page={n}",
+            # Jumia lists ~3,000 phones, best sellers first: 8 pages missed whole models' cheaper sellers (live
+            # 2026-12-25: iPhone 17 Pro Max 256GB from seller 2B at 89,899 was on Apple's page 2, while our page showed
+            # 93,300). Each big brand's own page (a few hundred phones) is read too, so every seller of a named model is
+            # a candidate. (Its search and sort pages are closed to crawlers in its robots.txt.)
+            "jumia.com.eg": ["https://www.jumia.com.eg/mobile-phones/?page={n}"]
+                            + [f"https://www.jumia.com.eg/mobile-phones/{b}/?page={{n}}"
+                               for b in ("apple", "samsung", "xiaomi", "oppo", "realme", "honor", "infinix", "vivo")],
             "amazon.eg": "https://www.amazon.eg/s?k=smartphone&i=electronics&language=en_AE&page={n}",
         },
     },
