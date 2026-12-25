@@ -398,3 +398,16 @@ def test_three_dimensions_written_bare_or_read_word_by_word():
     assert query.box_to_side("ddr 8 16 32") == "ddr 8 16 32"
     plain = agent.plain_request(["شنط سفر مقاس ٥٥ * ٤٠ * ٢٣"])
     assert "55x40x23" in plain and query.english_words(query.without_box(plain)) == "luggage"
+
+
+def test_no_model_luggage_is_no_scale_and_not_far_bigger():
+    """Live 2026-12-25 after #467: luggage scales, and 70-80 cm bags, for "55 x 40 x 23" with no model."""
+    from app import query
+    assert query.why_not("Generic Digital Luggage Scale , 50 Kilogram Black", "luggage") == "accessory"
+    assert query.why_not("Suitcase 55 cm with TSA Lock", "luggage") is None
+    side = query.longest_side("شنط سفر مقاس ٥٥ * ٤٠ * ٢٣")
+    assert side == 55 and query.longest_side("سجادة 160x230") is None
+    assert query.longer_than("MUSSELZ Pyramid Luggage Trolley Bag 80 cm", side)
+    assert query.longer_than("Luggage Trolley Size 28 Inch", side)
+    for ok in ("Sky Line 20 Inch Purple", "SKYTRAC 55 cm", "American Tourister"):
+        assert not query.longer_than(ok, side), ok

@@ -437,6 +437,25 @@ def box_to_side(text: str, said: str = "") -> str:
     return _BOX.sub(side, text)
 
 
+def longest_side(said: str) -> float | None:
+    """The longest of the three dimensions the request names, in cm (none named: None)."""
+    if not (box := _BOX.search((said or "").translate(_ARABIC_DIGITS))):
+        return None
+    unit = (box.group(4) or "").strip().lower()
+    return max(float(n) for n in box.groups()[:3]) * _TO_CM.get(unit, 1)
+
+
+_TO_CM = {"mm": .1, "مم": .1, "inch": 2.54, "inches": 2.54, "بوصة": 2.54, "بوصه": 2.54}
+_LENGTH = re.compile(r"(\d+(?:\.\d+)?)\s*-?\s*(cm|سم|inch(?:es)?|بوصة|بوصه)(?![a-z\u0600-\u06ff])", re.I)
+
+
+def longer_than(title: str, side: float) -> bool:
+    """The title names a length well over the one asked for ("Trolley 80 cm", "28 Inch" for a 55 cm bag); inches are
+    how bags are named by their body, so a little over is let through."""
+    return any(float(n) * _TO_CM.get(u.lower(), 1) > side * 1.1
+               for n, u in _LENGTH.findall((title or "").translate(_ARABIC_DIGITS)))
+
+
 def box_as_word(text: str) -> str:
     """A thing's three dimensions as one word ("55 * 40 * 23" -> "55x40x23"), for code that reads word by word."""
     return _BOX.sub(lambda m: " " + "x".join(m.groups()[:3]) + (m.group(4) or "") + " ",
@@ -706,12 +725,17 @@ BEAUTY_FREE = {"kit", "cover", "covers", "case", "bag", "pouch", "stand", "clean
 _BEAUTY_TITLE = r"make\s*-?\s*up|cosmetic|beauty|skin\s*care|skincare|hair\s*care|مكياج|ميكب|تجميل|العنايه"
 
 
+_LUGGAGE_PART = re.compile(r"\b(?:scales?|tags?|straps?|belts?|locks? for)\b|(?<![\u0600-\u06ff])(?:ميزان|موازين)(?![\u0600-\u06ff])")
+
+
 def is_accessory(title: str) -> bool:
     """The title is an accessory or a part (by ACCESSORY_WORDS), not a product sold with one."""
     t = _folded(title)
     free = BEAUTY_FREE if kinds_in(title) & BEAUTY_KINDS or re.search(_BEAUTY_TITLE, t) else set()
     if "luggage" in kinds_in(title):  # "Trolley Bag", "شنطة سفر": the bag is the product (a luggage cover still isn't)
         free = free | {"bag", "شنطه", "حقيبه"}
+        if _LUGGAGE_PART.search(t):  # (live 2026-12-25: B.TECH's luggage scales shown as luggage)
+            return True
     for phrase in _FREE_PHRASES:
         t = t.replace(phrase, " ")
     if any(p in t for p in ACCESSORY_PHRASES):

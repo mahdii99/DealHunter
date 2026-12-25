@@ -42,7 +42,7 @@ from .models import ParsedQuery, Product
 from .query import _folded as query_fold
 from .query import (CONCENTRATION_LABEL, VARIANTS, box_as_word, box_to_side, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
-from .query import (without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
+from .query import (longer_than, longest_side, without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, model_codes, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
@@ -8882,10 +8882,13 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     # (live 2026-12-09: jeans in 36 shown as "other models of the same brand"). Matched without it; each offer says
     # to check the size on its page (no model reads the page for it)
     eng, wear_size = _without_wear_size(eng)
-    fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
+    side = longest_side(request)  # "55 x 40 x 23": the stores are asked for "55 cm", and no 80 cm one is shown
+    fits = lambda p: (not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
+                      and not (side and longer_than(p.title, side)))
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
     shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, *asked),
-                                                  _store_search([eng]) if eng else _nothing())
+                                                  _store_search([f"{eng} {side:g} cm" if side else eng]) if eng else _nothing())
+    shelf = [p for p in shelf if not (side and longer_than(p.title, side))]
     have = {p.url for p in shelf}
     fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
     pool, _ = _heard_first(_without_cheap_parts(shelf + fitting[:OUTAGE_MAX]), request,
