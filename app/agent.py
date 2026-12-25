@@ -40,7 +40,7 @@ from .extract import extract_products
 from .money import clear_decimals, text_ar
 from .models import ParsedQuery, Product
 from .query import _folded as query_fold
-from .query import (CONCENTRATION_LABEL, VARIANTS, box_to_side, concentration, heard_name, is_perfume, named_model, other_concentration,
+from .query import (CONCENTRATION_LABEL, VARIANTS, box_as_word, box_to_side, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
 from .query import (without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
@@ -5105,7 +5105,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     web_queries = [q for q in plan.get("web_queries", []) if isinstance(q, str) and q.strip()
                    ][:max(MAX_WEB_QUERIES, len(kinds))] or queries
     # (a thing's three dimensions are searched as its longest side, as the stores name it; the judge gets all three)
-    queries, web_queries = [box_to_side(q) for q in queries], [box_to_side(q) for q in web_queries]
+    said = plan.get("request") or raw
+    queries, web_queries = [box_to_side(q, said) for q in queries], [box_to_side(q, said) for q in web_queries]
     codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
 
     TIMES["understand"] = round(time.monotonic() - t0, 1)
@@ -8408,7 +8409,7 @@ def plain_request(texts: list[str]) -> str:
     budget = latest_budget(" | ".join(texts))[2]
     for text in texts:
         text = _without_budget(text) if budget and budget_in(text)[2] else text
-        for w in phrased(_DIACRITICS.sub("", text or "")).split():  # "جي بي ال" kept as one word, "jbl"
+        for w in phrased(_DIACRITICS.sub("", box_as_word(text))).split():  # "جي بي ال" kept as one word, "jbl"
             k = w.strip(".,!?؟،").lower()
             if k and k not in FILLER and k not in STOPWORDS and k not in seen:
                 seen.add(k)
@@ -8870,6 +8871,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         lo, hi, said = budget_in(request)
     plain = without_box(request)  # "55 x 40 x 23": no title says it, so each offer's note says to check it
     boxed = plain != " ".join(request.split())
+    asked = (without_box(raw), plain) if boxed else (raw, request)
     eng = english_words(_without_budget(plain if boxed else request))
     if not _names_product(eng, raw):
         # only who it's for and a size are left in English ("بنطلون جينز رجالي مقاس XL" -> "men xl"): the stores'
@@ -8882,7 +8884,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     eng, wear_size = _without_wear_size(eng)
     fits = lambda p: not (hi and _paid(p) > hi) and not (lo and _paid(p) < lo)
     # our price list, and the big stores' own search pages for the request in English words (no model needed)
-    shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, raw, request),
+    shelf, (found, errors) = await asyncio.gather(asyncio.to_thread(_shelf_offers, *asked),
                                                   _store_search([eng]) if eng else _nothing())
     have = {p.url for p in shelf}
     fitting = [p for p in _fitting(found, eng) if p.url not in have and fits(p)]
@@ -8897,7 +8899,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
         picks += [_mark_unsure_size(p) for p in pool if why[p.url] == "size?" and fits(p)][:OUTAGE_MAX - len(picks)]
     if not picks:  # not the model they named anywhere: the same model in another storage, then the same brand's
         # other models, marked as alternatives
-        near = pool + [p for p in await asyncio.to_thread(_shelf_offers, raw, request, False) if p.url not in have]
+        near = pool + [p for p in await asyncio.to_thread(_shelf_offers, *asked, False) if p.url not in have]
         picks = [_mark_other_size(p, got, eng) for p in near if fits(p) and (got := _storage_alternative(p.title, eng))]
         picks += [_mark_other_model(p) for p in near if not p.other_size and other_variant(p.title, eng) and fits(p)
                   and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX - len(picks)]

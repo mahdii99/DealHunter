@@ -422,14 +422,25 @@ _BOX = re.compile(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:x|×|\*|في|فى|by)\s*(\d+
                   r"(\d+(?:\.\d+)?)(?![\d.,]*\d)(\s*(?:cm|mm|inch(?:es)?|سم|مم|بوصة|بوصه)(?![a-z\u0600-\u06ff]))?", re.I)
 
 
-def box_to_side(text: str) -> str:
+def box_to_side(text: str, said: str = "") -> str:
     """A thing's three dimensions as its longest side ("luggage 55x40x23 cm" -> "luggage 55 cm"), how stores name it:
     their own search finds nothing right for all three (live 2026-12-25: suitcase covers, 2 suitcases of 60 offers;
-    15 of them for "55 cm"). The judge still gets the three. Two dimensions (a 160x230 carpet) stay as they are."""
+    15 of them for "55 cm"). The judge still gets the three. Two dimensions (a 160x230 carpet) stay as they are.
+    `said`: the request; its three numbers are also found when the planner wrote them bare ("شنطة كابين 55 40 23")."""
     def side(m: re.Match) -> str:
         unit = (m.group(4) or "").strip() or ("سم" if re.search(r"[\u0600-\u06ff]", text) else "cm")
         return f"{max(m.group(1), m.group(2), m.group(3), key=float)} {unit}"
-    return _BOX.sub(side, (text or "").translate(_ARABIC_DIGITS))
+    text = (text or "").translate(_ARABIC_DIGITS)
+    if box := _BOX.search((said or "").translate(_ARABIC_DIGITS)):
+        a, b, c = (re.escape(n) for n in box.groups()[:3])
+        text = re.sub(rf"(?<![\d.,]){a} +{b} +{c}(?![\d.,]*\d)", "x".join(box.groups()[:3]), text)
+    return _BOX.sub(side, text)
+
+
+def box_as_word(text: str) -> str:
+    """A thing's three dimensions as one word ("55 * 40 * 23" -> "55x40x23"), for code that reads word by word."""
+    return _BOX.sub(lambda m: " " + "x".join(m.groups()[:3]) + (m.group(4) or "") + " ",
+                    (text or "").translate(_ARABIC_DIGITS))
 
 
 def without_box(text: str) -> str:
