@@ -83,7 +83,9 @@ def test_scrape_obeys_robots_and_reports_a_store_that_blocks(monkeypatch):
     report = asyncio.run(catalog.scrape(["jumia.com.eg", "amazon.eg"], ["phones"], client=client))
     assert report["jumia.com.eg phones"]["products"] == 2 and "error" not in report["jumia.com.eg phones"]
     assert report["amazon.eg phones"]["products"] == 0 and "robots.txt" in report["amazon.eg phones"]["error"]
-    assert len(agents) == 2 and all(a.startswith("DealHunterBot/") for a in agents)  # one honest name, stops at a repeat
+    # one honest name; each address stops at a page with nothing new (the first one at its repeat, the brand pages at once)
+    assert len(agents) == 1 + len(catalog.CATEGORIES["phones"]["stores"]["jumia.com.eg"])
+    assert all(a.startswith("DealHunterBot/") for a in agents)
 
 
 def test_scrape_stops_at_a_403(monkeypatch):
