@@ -109,10 +109,14 @@ def counts(rows: list[dict], now: float | None = None) -> dict[str, int]:
     return out
 
 
-def _line(d: dict, now: float) -> str:
-    held = deals.sure(d, now)
-    was = held["was"] if held else d.get("was")
-    pct = held["pct"] if held else d.get("pct")
+def _named(d: dict, now: float) -> dict:
+    """What a message says about a deal: its price, and the "before" price and percent we measured ourselves."""
+    held = deals.sure(d, now) or d
+    return {k: d.get(k) for k in ("title", "price", "store", "url", "image")} | {"was": held.get("was"), "pct": held.get("pct")}
+
+
+def _line(d: dict) -> str:
+    was, pct = d["was"], d["pct"]
     title = " ".join((d.get("title") or "").split())[:70]
     off = f" بدل {text_ar(was)} (-{pct}%)" if was and pct else ""
     return f"• {title}: {text_ar(d['price'])}{off} من {d.get('store')}"
@@ -151,11 +155,12 @@ def message_for(user: dict, rows: list[dict], sent: set[str], now: float) -> dic
             names.append(_BY_KEY[g]["ar"])
     shown = " و".join(names) if len(names) <= 2 else "، ".join(names[:-1]) + " و" + names[-1]
     title = f"{count_ar(sum(found[g] for g in {g for g, _ in picked}), 'عرض')} في {shown}"
-    body = "\n".join(_line(d, now) for _, d in picked)
+    named = [_named(d, now) for _, d in picked]
+    body = "\n".join(_line(d) for d in named)
     body += "\nالأسعار اتشيّكت من صفحة المتجر من شوية وممكن تتغير، فبص على السعر قبل ما تطلب."
     cats = {d.get("category") for _, d in picked}
     url = f"/deals?cat={next(iter(cats))}" if len(cats) == 1 else "/deals"
-    return {"title": title, "body": body, "url": url, "deals": [d["url"] for _, d in picked]}
+    return {"title": title, "body": body, "url": url, "deals": [d["url"] for d in named], "rows": named}
 
 
 def due(prefs: dict, last: float | None, now: float) -> bool:
@@ -212,7 +217,7 @@ def make_all(rows: list[dict], market: str = "EG", now: float | None = None) -> 
             continue
         n = accounts.notify(user["id"], KIND, m["title"], m["body"], m["url"])
         remember(user["id"], m["deals"], now)
-        out.append({**n, "email": user["email"], "name": user["name"], "email_alerts": user["email_alerts"]})
+        out.append({**n, "rows": m["rows"], "email": user["email"], "name": user["name"], "email_alerts": user["email_alerts"]})
     if out:
         log.info("interest deal alerts: %d shoppers", len(out))
     return out

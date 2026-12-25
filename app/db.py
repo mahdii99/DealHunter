@@ -1495,7 +1495,7 @@ def usage_stats(days: int = 7, tz_minutes: int = 0, top: int = 25, *, since: flo
     no_visit = _db.run(f"SELECT COUNT(DISTINCT client) FROM events WHERE kind = 'turn' AND {W} AND client NOT IN "
                        f"(SELECT client FROM events WHERE kind = 'visit' AND {W})", WA + WA)[0][0]
     # where store links were opened: the chat's results (?q=), /deals (src=deals) or the product pages (src=p)
-    click_sources = _rows("SELECT CASE WHEN request IN ('deals', 'p', 'brands', 'app') THEN request ELSE 'chat' END "
+    click_sources = _rows("SELECT CASE WHEN request IN ('deals', 'p', 'brands', 'app', 'email') THEN request ELSE 'chat' END "
                           f"AS src, COUNT(*), COUNT(DISTINCT client) {click} GROUP BY src ORDER BY 2 DESC", A,
                           "source n people")
     first_at = _db.run(f"SELECT MIN(at) FROM events WHERE kind IN {ACTS}")[0][0]

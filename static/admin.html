@@ -410,7 +410,7 @@ const COUNTRIES = {'Africa/Cairo': 'مصر', 'EET': 'مصر (الأبلكيشن)
                    'Africa/Tripoli': 'ليبيا', 'Africa/Khartoum': 'السودان', 'Africa/Casablanca': 'المغرب', 'Africa/Algiers': 'الجزائر',
                    'Africa/Tunis': 'تونس', 'Europe/London': 'بريطانيا', 'Europe/Berlin': 'ألمانيا', 'Europe/Paris': 'فرنسا', 'UTC': 'UTC (غالباً أداة/سيرفر)', 'Etc/UTC': 'UTC (غالباً أداة/سيرفر)'};
 const country = tz => !tz ? '' : COUNTRIES[tz] || (tz.startsWith('America/') ? 'أمريكا (' + tz.split('/').pop().replace(/_/g, ' ') + ')' : tz.replace(/_/g, ' '));
-const SRC = {chat: 'نتايج الشات', deals: 'صفحة العروض /deals', p: 'صفحات المنتجات /p', brands: 'البراندات /brands', app: 'الأبلكيشن'};
+const SRC = {chat: 'نتايج الشات', deals: 'صفحة العروض /deals', p: 'صفحات المنتجات /p', brands: 'البراندات /brands', app: 'الأبلكيشن', email: 'إيميل العروض'};
 const sourceName = s => !s ? 'دخل على اللينك على طول' : s === 'self' ? 'من صفحة تانية عندنا' : s;
 const pageName = p => !p ? '' : p === 'app' ? 'الأبلكيشن' : p === '/' ? 'الرئيسية (الشات)' : p;
 let data = null, health = null, visitorsData = null, metric = 'visitors';
