@@ -769,6 +769,31 @@ def keep_followup_words(plan: dict, newest: str, current: str) -> None:
     plan["understood"] = shopper_text(f"تمام، بدوّرلك على {plan['request']}", [])
 
 
+def keep_model_code(plan: dict, newest: str, current: str) -> None:
+    """Another brand and a model code the shopper just wrote ("لا هواوي 7i" after an Asus laptop) are searched as
+    they wrote them, a new request, when the planner's searches say nothing of the code: it read "7i" as a laptop's
+    "Core i7", found no laptop, and showed tablets, when the shopper wanted Huawei FreeBuds 7i (live 2026-12-25)."""
+    if not current or plan.get("action") not in ("search", "recommend"):
+        return
+    eng = english_words(without_budget(newest)).split()
+    codes = [w for w in eng if re.search(r"\d", w) and re.search(r"[a-z]", w)
+             and not re.fullmatch(r"\d+(?:gb|tb|g|t|mah|w|kg|hp|inch|ml|l|ft|cm|mm|k)", w)]
+    brands = [w for w in eng if w in BRANDS and w not in _fold(current).split()
+              and w not in english_words(current).split()]
+    if not codes or not brands:
+        return
+    said = _fold(" ".join(str(t) for t in [plan.get("request"), *(plan.get("web_queries") or []),
+                                         *(plan.get("queries") or [])] if isinstance(t, str)))
+    if all(re.search(rf"(?<![a-z0-9]){re.escape(c)}(?![a-z0-9])", said) for c in codes):
+        return
+    words = " ".join(w for w in eng if w in brands or w in codes)
+    log.info("agent: the planner rewrote the model code the shopper wrote (%r): searched as written", words)
+    plan.update({"action": "search", "new_request": True, "request": words, "web_queries": [words],
+                 "queries": [words], "requirements": [], "preferences": [], "product": {"brand": brands[0],
+                                                                                    "model": " ".join(codes)},
+                 "understood": shopper_text(f"تمام، بدوّرلك على {words}", [])})
+
+
 def keep_followup_condition(plan: dict, newest: str, current: str) -> None:
     """A condition the shopper just added ("تكون بتقيس الضغط" after "ساعة ذكية") is searched, when the planner
     copied the old request word for word and its search fields say nothing of it: the saved answer for "ساعة ذكية"
