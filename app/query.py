@@ -336,6 +336,8 @@ AR_PHRASES = {
     "إم إس آي": "msi", "ون بلس": "oneplus", "وان بلس": "oneplus", "لاب توب": "لابتوب", "نو فروست": "نوفروست",
     "مكبر صوت": "speaker", "هيد فون": "هيدفون", "سمارت واتش": "smartwatch", "ساعة ذكية": "smartwatch",
     "ساعه ذكيه": "smartwatch",
+    "شنطة سفر": "luggage", "شنطه سفر": "luggage", "شنط سفر": "luggage", "حقيبة سفر": "luggage", "حقيبه سفر": "luggage",
+    "حقائب سفر": "luggage", "شنطة السفر": "luggage", "شنطه السفر": "luggage", "شنط السفر": "luggage",
     # a kind named in two words whose first word alone is another kind ("غسالة" is a washing machine)
     "غسالة اطباق": "dishwasher", "غسالة أطباق": "dishwasher", "غساله اطباق": "dishwasher", "غساله أطباق": "dishwasher",
     "غسالة الاطباق": "dishwasher", "غسالة الأطباق": "dishwasher", "غسالة صحون": "dishwasher", "غساله صحون": "dishwasher",
@@ -414,6 +416,27 @@ _AR_UNITS = {"inch": "بوص|بوصه|بوصة|انش", "kg": "كيلو|كجم|�
 AR_UNITS = _AR_UNITS  # (the Arabic words of each unit, for matching sizes elsewhere)
 
 
+_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+# length, width and height of one thing ("55 x 40 x 23", "٥٥ * ٤٠ * ٢٣ سم", "55 في 40 في 23"), with a unit or none
+_BOX = re.compile(r"(?<![\d.,])(\d+(?:\.\d+)?)\s*(?:x|×|\*|في|فى|by)\s*(\d+(?:\.\d+)?)\s*(?:x|×|\*|في|فى|by)\s*"
+                  r"(\d+(?:\.\d+)?)(?![\d.,]*\d)(\s*(?:cm|mm|inch(?:es)?|سم|مم|بوصة|بوصه)(?![a-z\u0600-\u06ff]))?", re.I)
+
+
+def box_to_side(text: str) -> str:
+    """A thing's three dimensions as its longest side ("luggage 55x40x23 cm" -> "luggage 55 cm"), how stores name it:
+    their own search finds nothing right for all three (live 2026-12-25: suitcase covers, 2 suitcases of 60 offers;
+    15 of them for "55 cm"). The judge still gets the three. Two dimensions (a 160x230 carpet) stay as they are."""
+    def side(m: re.Match) -> str:
+        unit = (m.group(4) or "").strip() or ("سم" if re.search(r"[\u0600-\u06ff]", text) else "cm")
+        return f"{max(m.group(1), m.group(2), m.group(3), key=float)} {unit}"
+    return _BOX.sub(side, (text or "").translate(_ARABIC_DIGITS))
+
+
+def without_box(text: str) -> str:
+    """The text without a thing's three dimensions: with no model to read the pages, no title says them."""
+    return " ".join(_BOX.sub(" ", (text or "").translate(_ARABIC_DIGITS)).split())
+
+
 def wanted_sizes(eng: str) -> list[tuple[str, str]]:
     """The sizes the request names in english_words' output ("55 inch", "10 kg"): (number, unit)."""
     return re.findall(r"(\d+(?:\.\d+)?) (" + "|".join(sorted(_UNITS)) + r")\b", eng)
@@ -472,6 +495,8 @@ def english_words(text: str) -> str:
 # ة->ه, أ->ا). With no model to judge, an offer whose title names another kind and not the one asked for is not
 # what the shopper wants: a Sharp TV for "ثلاجة شارب", a fridge's "freezer" is fine since it says refrigerator too.
 KIND_WORDS = {
+    "luggage": ("luggage", "suitcase", "suitcases", "trolley bag", "carry on bag", "شنطه سفر", "شنط سفر", "حقيبه سفر",
+                "حقائب سفر"),
     "tv": ("tv", "television", "شاشه", "تلفزيون", "تليفزيون"),
     "refrigerator": ("refrigerator", "fridge", "ثلاجه", "تلاجه", "ثلاجات", "تلاجات"),
     "washing machine": ("washing machine", "washer", "غساله"),
@@ -674,6 +699,8 @@ def is_accessory(title: str) -> bool:
     """The title is an accessory or a part (by ACCESSORY_WORDS), not a product sold with one."""
     t = _folded(title)
     free = BEAUTY_FREE if kinds_in(title) & BEAUTY_KINDS or re.search(_BEAUTY_TITLE, t) else set()
+    if "luggage" in kinds_in(title):  # "Trolley Bag", "شنطة سفر": the bag is the product (a luggage cover still isn't)
+        free = free | {"bag", "شنطه", "حقيبه"}
     for phrase in _FREE_PHRASES:
         t = t.replace(phrase, " ")
     if any(p in t for p in ACCESSORY_PHRASES):

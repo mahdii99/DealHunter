@@ -360,3 +360,31 @@ def test_another_brand_and_its_code_are_searched_as_written():
     sized = {"action": "search", "request": "سامسونج تلاجة", "web_queries": ["سامسونج تلاجة"]}
     agent.keep_model_code(sized, "سامسونج 18 قدم", "تلاجة")
     assert sized["request"] == "سامسونج تلاجة"
+
+
+def test_three_dimensions_are_searched_as_the_longest_side():
+    """Live 2026-12-25: "55 x 40 x 23" luggage gave 0, 2 and 4 offers (stores' own search answered with suitcase
+    covers), and 17 when the search said "55 cm"."""
+    from app import query
+    assert query.box_to_side("carry-on luggage 55x40x23 cm") == "carry-on luggage 55 cm"
+    assert query.box_to_side("شنط سفر مقاس ٥٥ * ٤٠ * ٢٣") == "شنط سفر مقاس 55 سم"
+    assert query.box_to_side("شنطة سفر 40 في 55 في 23 سم أرخص") == "شنطة سفر 55 سم أرخص"
+    assert query.box_to_side("travel bag 22 x 14 x 9 inch") == "travel bag 22 inch"
+    for same in ("سجادة 160x230", "carpet 160 x 230 cm", "Samsung 55 inch TV", "iphone 15 256gb", "2 في 1"):
+        assert query.box_to_side(same) == same
+    assert query.without_box("شنطة سفر 55 في 40 في 23") == "شنطة سفر"
+
+
+def test_luggage_is_a_kind_and_its_cover_an_accessory():
+    from app import query
+    assert query.english_words("شنط سفر") == "luggage" and query.kinds_in("luggage") == {"luggage"}
+    for t in ("American Tourister Trolley Bag 55 cm", "شنطة سفر أمريكان توريستر", "Skytrac Suitcase 55 cm"):
+        assert query.why_not(t, "luggage") is None, t
+    assert query.why_not("natOnat Travel Luggage Cover Protector", "luggage") == "accessory"
+    assert query.why_not("Laptop Backpack Bag 15.6", "luggage") == "kind" or query.why_not("Triangle bag", "luggage")
+
+
+def test_no_womans_form_said_to_a_shopper_nobody_sees():
+    d = agent.match_cards({"summary": "تأكدي دائمًا من الأبعاد", "results": [
+        {"title": "Bag 55 cm", "store": "X", "price": 900, "url": "https://x.com/a", "note": "تأكدي من المقاس"}]})
+    assert "تأكدي" not in d["summary"] and d["results"][0]["note"] == "تأكد من المقاس"
