@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS notifications (
     body TEXT NOT NULL,
     url TEXT NOT NULL,
     created_at {FLOAT} NOT NULL,
-    seen INTEGER NOT NULL DEFAULT 0
+    seen INTEGER NOT NULL DEFAULT 0,
+    deals TEXT NOT NULL DEFAULT ''      -- JSON list of the products it names, shown as cards (app/accounts.py CARD_KEYS)
 );
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications (user_id, created_at);
 CREATE TABLE IF NOT EXISTS push_tokens (
@@ -340,6 +341,7 @@ CREATE TABLE IF NOT EXISTS brand_looks (
 """
 # columns added after a table first went live (CREATE TABLE IF NOT EXISTS doesn't add them to an existing table)
 _ADDED_COLUMNS = ["ALTER TABLE watches ADD COLUMN wanted TEXT NOT NULL DEFAULT ''",
+                  "ALTER TABLE notifications ADD COLUMN deals TEXT NOT NULL DEFAULT ''",
                   # catalog: a shop's trust score (NULL = a big store read from its category pages), what the LLM
                   # made of the title (JSON) and the words a search finds it by (English and Arabic), when it did
                   "ALTER TABLE catalog ADD COLUMN trust INTEGER",

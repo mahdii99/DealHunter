@@ -452,6 +452,14 @@
   .row .when, .panel-hint { font-size:12px; color:var(--muted); }
   .row.new { font-weight:600; }
   .row a { color:inherit; }
+  .row.note { font-weight:400; padding:12px 0; } .nh { font-weight:600; margin-bottom:8px; } .row.note.new .nh { color:var(--accent); }
+  .ncard { display:flex; gap:10px; align-items:center; padding:8px; margin-bottom:8px; border:1px solid var(--border); border-radius:12px; text-decoration:none; }
+  .ncard:hover { border-color:var(--accent); }
+  .npic { flex:none; width:60px; height:60px; border-radius:8px; background:#fff; overflow:hidden; display:grid; place-items:center; } .npic img { width:60px; height:60px; object-fit:contain; }
+  .ninfo { min-width:0; flex:1; display:grid; gap:2px; }
+  .nt { font-size:13px; line-height:1.4; color:var(--text); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .np b { color:var(--deal); font-size:15px; } .np s { color:var(--muted); font-size:12px; } .noff { font-size:12px; font-weight:600; color:var(--deal); background:var(--deal-soft); border-radius:8px; padding:0 6px; }
+  .row .nall { display:block; text-align:center; margin-top:8px; font-weight:600; color:var(--accent); }
   .row .x { float:inline-end; font-size:12px; padding:2px 8px; border-radius:8px; background:transparent; color:var(--muted); border:1px solid var(--border); }
   .set { display:grid; gap:10px; font-size:14px; }
   .set select { padding:6px; border-radius:8px; background:var(--card); color:var(--text); border:1px solid var(--border); }
@@ -1859,6 +1867,17 @@ function welcome() {  // the region is needed: this dialog has no close button
   $('#welcome').hidden = false;
 }
 const agoSec = at => ago(at * 1000);
+function noteCards(n) {  // a deals or price-drop alert: one card per product, each opening its own page
+  const web = u => /^https?:\/\//i.test(u || ''), page = /^\/[a-z]/.test(n.url || '') ? n.url : '';
+  const cards = n.deals.map(d => `<a class="ncard" ${web(d.url) ? `href="${link(d.url)}" target="_blank" rel="noopener nofollow sponsored"` : `href="${esc(page || '/deals')}"`}>
+      ${d.image ? `<span class="npic"><img src="${thumb(d.image)}" data-orig="${esc(d.image)}" alt="" width="60" height="60" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="imgFail(this)" onload="imgOk(this)"></span>` : ''}
+      <span class="ninfo"><span class="nt"><bdi>${esc(d.title)}</bdi></span>
+        <span class="np"><b>${fmtH(d.price)}</b>${d.was ? ` <s>${fmtH(d.was)}</s>` : ''}${d.pct ? ` <span class="noff">${L('خصم ' + numAr(d.pct) + '%', d.pct + '% off')}</span>` : ''}</span>
+        <span class="when">${esc(d.store || '')}${d.note ? ' · ' + esc(d.note) : ''}</span></span></a>`).join('');
+  return `<div class="row note ${n.seen ? '' : 'new'}"><div class="nh">${esc(n.kind === 'price_drop' ? L('منتج بتتابعه سعره نزل', 'A product you follow got cheaper') : n.title)}</div>${cards}
+    <div class="when">${L('الأسعار وقت الإشعار وممكن تكون اتغيرت', 'Prices at the time of the alert, they may have changed')} · ${agoSec(n.created_at)}</div>
+    ${page ? `<a class="nall" href="${esc(page)}">${L('شوف كل العروض', 'See all deals')}</a>` : ''}</div>`;
+}
 async function drawPanel() {
   const tabs = `<div class="tabs">${['notes', 'watches', 'settings']
     .map(k => `<button type="button" data-tab="${k}" class="${tab === k ? 'on' : ''}">${t(k)}</button>`).join('')}</div>`;
@@ -1867,7 +1886,7 @@ async function drawPanel() {
   try {
     if (tab === 'notes') {
       const d = await api('/api/notifications');
-      body = d.notifications.map(n => `<div class="row ${n.seen ? '' : 'new'}">${/^\/[a-z]/.test(n.url || '') ? `<a href="${esc(n.url)}">${esc(n.title)}</a>`
+      body = d.notifications.map(n => n.deals && n.deals.length ? noteCards(n) : `<div class="row ${n.seen ? '' : 'new'}">${/^\/[a-z]/.test(n.url || '') ? `<a href="${esc(n.url)}">${esc(n.title)}</a>`
           : n.url ? `<a href="${link(n.url)}" target="_blank" rel="noopener nofollow sponsored">${esc(n.title)}</a>` : esc(n.title)}` +
         `<div style="white-space:pre-line">${esc(n.body)}</div><div class="when">${agoSec(n.created_at)}</div></div>`).join('') || `<div class="panel-hint">${t('noNotes')}</div>`;
       if (d.unseen) { api('/api/notifications/seen', {method: 'POST'}); unseen = 0; drawAcct(); }
