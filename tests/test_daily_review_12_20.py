@@ -27,10 +27,11 @@ def test_model_refusing_every_request_is_skipped_until_tomorrow(monkeypatch):
         return httpx.Response(200, json={"choices": [{"message": {"content": '{"ok": 1}'}}]})
 
     async def attempts(client):
-        return [("nvidia", "refusing-model", refuses), ("groq", "good-model", answers)]
+        return [("groq", "refusing-model", refuses), ("groq", "good-model", answers)]
     monkeypatch.setattr(llm, "_attempts", attempts)
     for _ in range(llm.BAD_REQUEST_LIMIT):
         monkeypatch.setattr(llm, "_LAST_GOOD", ["refusing-model"])  # (asked first)
+        llm._RECENT.clear(); llm._SPEED.clear(); llm._FAILS.clear(); llm._DAY.clear()  # (else the one answering goes first)
         assert asyncio.run(llm.ask_json("p", step="judge", budget=5)) == {"ok": 1}
     assert asked.count("refusing-model") == llm.BAD_REQUEST_LIMIT
     asked.clear()
