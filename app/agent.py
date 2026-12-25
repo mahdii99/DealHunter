@@ -40,9 +40,9 @@ from .extract import extract_products
 from .money import clear_decimals, text_ar
 from .models import ParsedQuery, Product
 from .query import _folded as query_fold
-from .query import (CONCENTRATION_LABEL, VARIANTS, concentration, heard_name, is_perfume, named_model, other_concentration,
+from .query import (CONCENTRATION_LABEL, VARIANTS, box_to_side, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
-from .query import (AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
+from .query import (without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, model_codes, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
@@ -5104,6 +5104,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     queries = [q for q in plan.get("queries", []) if isinstance(q, str) and q.strip()][:2] or [raw]
     web_queries = [q for q in plan.get("web_queries", []) if isinstance(q, str) and q.strip()
                    ][:max(MAX_WEB_QUERIES, len(kinds))] or queries
+    # (a thing's three dimensions are searched as its longest side, as the stores name it; the judge gets all three)
+    queries, web_queries = [box_to_side(q) for q in queries], [box_to_side(q) for q in web_queries]
     codes = [c for c in plan.get("model_codes", []) if isinstance(c, str) and c.strip()]
 
     TIMES["understand"] = round(time.monotonic() - t0, 1)
@@ -7552,6 +7554,15 @@ def _spec_claims_match(text: str, titles: list[str], about: bool = False) -> str
     return " ".join(x for x in (fix(x) for x in re.split(r"(?<=[.!؟?\n،])\s+", text)) if x.strip()).strip()
 
 
+_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب)ي(?![\u0600-\u06ff])")
+
+
+def _no_gender(text: str) -> str:
+    """"تأكدي من الأبعاد" said to a shopper nobody can see (live 2026-12-25, the prompt forbids it and a small model
+    still wrote it): the form the rest of the site uses."""
+    return _TO_HER.sub(r"\1", text or "")
+
+
 def match_cards(d: dict) -> dict:
     """Everything the answer says matches the cards it shows: the cheapest-price line is made from the cards sent
     (offers are dropped, added and re-ordered after it was written: a budget, a mix of brands, a page check), a card's
@@ -7561,6 +7572,9 @@ def match_cards(d: dict) -> dict:
     known_budget = {round(float(d[k])) for k in ("max_price", "min_price") if isinstance(d.get(k), (int, float))}
     changed = False
     for r in results:
+        if r.get("note") and (note := _no_gender(r["note"])) != r["note"]:
+            r["note"] = note
+            changed = True
         if r.get("note") and (note := _note_matches(r["note"], _card_prices(r) | known_budget)) != r["note"]:
             r["note"] = note or None
             changed = True
@@ -7584,7 +7598,7 @@ def match_cards(d: dict) -> dict:
         summary = f"{_honest_summary('', picks, pending=pending)} {summary[m.end():]}".strip()
     summary = _spec_claims_match(_says_only(summary, brands, not results), titles)
     prices = [x for r in results for x in (r.get("price"), r.get("old_price"), r.get("coupon_price"))]
-    summary = clear_decimals(summary, prices)  # "89,7" read as 897: piasters in words (mahdy, 2026-12-24)
+    summary = clear_decimals(_no_gender(summary), prices)  # "89,7" read as 897: piasters in words (mahdy, 2026-12-24)
     if summary != (d.get("summary") or ""):
         out["summary"] = summary
     if isinstance(d.get("understood"), str) and (
@@ -8854,7 +8868,9 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     lo, hi, said = budget_in(raw)  # the budget as the shopper wrote it ("في حدود 15 ألف": about 10,500-17,250)
     if not said:
         lo, hi, said = budget_in(request)
-    eng = english_words(_without_budget(request))
+    plain = without_box(request)  # "55 x 40 x 23": no title says it, so each offer's note says to check it
+    boxed = plain != " ".join(request.split())
+    eng = english_words(_without_budget(plain if boxed else request))
     if not _names_product(eng, raw):
         # only who it's for and a size are left in English ("بنطلون جينز رجالي مقاس XL" -> "men xl"): the stores'
         # search for those words brings anything (live 2026-12-09: HP laptop batteries "SR04XL" for jeans in XL)
@@ -8895,7 +8911,7 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     shown, over = _keep_budget([p for p in shown if not (lo and _paid(p) < lo)], lo, hi)
     for p in shown:
         p.unconfirmed = True  # no model compared them to the request: "check the model"
-        if wear_size and not p.alternative:
+        if (wear_size or boxed) and not p.alternative:
             p.note = UNSURE_SIZE_NOTE
     # a budget and no exact model: our checked price pages in the budget too, so the answer is never empty or thin
     on_pages: list[Product] = []
