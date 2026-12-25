@@ -1404,8 +1404,14 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     # (another product than the earlier request, "حلة ضغط 6 لتر" after "دمبل 10 كيلو": searched alone, glued to the
     # old request it searched the old product again, live 2026-12-07)
     joins = turn.request and not query.another_product(newest, turn.request)
+    at = query.without_store_named(newest) if joins and not plan else (newest, "")
+    if at[1]:
+        # "ممكن تشوفلي سعره على alfy coffee": the product on screen again; the store's name and "show me its price"
+        # are no product's words (live 2026-12-24: glued on, the search looked for "alfy coffee" and found nothing)
+        log.info("no model: %r asks the same product at %r", newest[:80], at[1])
+        joins = False
     request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if joins else \
-        agent.plain_request([newest]) if turn.request else agent.plain_request([m["text"] for m in messages if m["role"] == "user"
+        agent.plain_request([turn.request if at[1] else newest]) if turn.request else agent.plain_request([m["text"] for m in messages if m["role"] == "user"
                              and (m["text"] == newest or not agent.open_request(m["text"]))])
     if rng:  # the range set in the box is the budget: always applied, and part of the request (and its cache key)
         if plan:

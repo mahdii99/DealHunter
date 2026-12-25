@@ -1299,6 +1299,20 @@ def only_amount(text: str) -> bool:
 _SIZE_WORDS = {"مقاس", "سعة", "سعه", "size", "فرد", "افراد", "أفراد", "متر", "سم", "cm", "m", "مقاسه", "مقاسها"}
 
 
+# words that point back at the product on screen: its price, on it, the same one
+_POINTS_BACK = re.compile(r"(?:^|\s)(?:سعره|سعرها|سعرهم|ثمنه|ثمنها|بكامه|بكامها|عليه|عليها|فيه|نفسه|نفسها|بتاعه|بتاعها)(?:\s|$|[؟?.,!])")
+# how a shopper names the store to look at ("على alfy coffee", "في موقع كايرو سيلز"): not a product's words
+_AT_STORE = re.compile(r"\s(?:علي|على|عند|في|من)\s+(?:موقع|متجر|محل|صفحة|صفحه)?\s*([a-z][a-z0-9 .'&-]*)$", re.I)
+
+
+def without_store_named(text: str) -> tuple[str, str]:
+    """A follow-up that asks for the same product's price at a store ("ممكن تشوفلي سعره على alfy coffee"): (the words
+    left, the store's name), so the store's name isn't searched as a product's; ("text", "") when it names none."""
+    t = " ".join((text or "").split())
+    m = _AT_STORE.search(t) if _POINTS_BACK.search(normalize(t)) else None
+    return (t[:m.start()].strip(), m.group(1).strip()) if m else (t, "")
+
+
 def another_product(newest: str, earlier: str) -> bool:
     """With no model to read the chat: whether the newest message asks for another product than the earlier request
     ("حلة ضغط 6 لتر" after "دمبل 10 كيلو"), not something to add to it ("بس يكون خفيف", "اللون الاسود"). Then it is
@@ -1306,6 +1320,9 @@ def another_product(newest: str, earlier: str) -> bool:
     if not (earlier or "").strip():
         return True
     if only_amount(newest):  # "18 قدم", "مقاس 43": the size of what is being searched
+        return False
+    if _POINTS_BACK.search(normalize(newest)):  # "ممكن تشوفلي سعره على alfy coffee": its price, the product on
+        # screen, at another store (live 2026-12-24: searched "alfy coffee" alone, 0 offers)
         return False
     new_kinds = kinds_in(english_words(newest))
     if new_kinds:  # it names a kind of product: another one than the earlier request's

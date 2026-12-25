@@ -206,6 +206,9 @@ Shoppers don't say when they start something new: decide it yourself from the me
   carries over (no budget, brand, size, color or requirement from it) unless the shopper says it again.
 Never change the product type the shopper named: if you don't recognize a model name (e.g. "anker r50i nc"),
 search the shopper's own words as they are instead of guessing a category.
+A model code is a product's name: keep it exactly as written, never turn it into a spec of the earlier request ("7i"
+is not "Core i7"). "لا" + a brand + a code ("لا هواوي 7i" after laptops) corrects what you searched: plan the product
+that brand sells under that code (Huawei FreeBuds 7i) as a new request, not the earlier kind from that brand.
 What the shopper said vs what you guess: a vague word about size or use ("لبيت صغير", "لأسرة كبيرة", "مش تقيلة",
 "لأوضة نوم") is NOT a size. Never turn it into a number in "requirements", "request", "product.size", "pick_options"
 or the searches (a 180 L fridge guessed for "a small house" hid every 14-18 ft fridge the shopper would buy): put
