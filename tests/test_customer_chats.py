@@ -339,3 +339,24 @@ def test_its_price_at_another_store_is_the_same_product():
     assert query.without_store_named("جراب ايفون 15 على amazon")[1] == ""  # no word points back: a request of its own
     assert query.without_store_named("Briva dual boiler") == ("Briva dual boiler", "")
 
+
+
+def test_another_brand_and_its_code_are_searched_as_written():
+    """Live 2026-12-25: "لا هواوي 7i" after an Asus TUF laptop was planned "Huawei laptop Core i7" (0, then tablets);
+    the shopper wanted Huawei FreeBuds 7i."""
+    plan = {"action": "search", "new_request": False, "request": "لابتوب هواوي core i7",
+            "web_queries": ["سعر لابتوب هواوي ميت بوك معالج i7"], "queries": ["huawei laptop core i7"],
+            "product": {"kind": "laptop", "brand": "Huawei"}, "requirements": ["Core i7"]}
+    agent.keep_model_code(plan, "لا هواوي 7i", "3050 asus tuf core i7")
+    assert plan["request"] == "huawei 7i" and plan["new_request"] and plan["requirements"] == []
+    assert plan["web_queries"] == ["huawei 7i"] and "kind" not in plan["product"]
+    # the planner kept the code: nothing changes; no other brand named: nothing changes
+    kept = {"action": "search", "request": "Huawei FreeBuds 7i", "web_queries": ["Huawei FreeBuds 7i"]}
+    agent.keep_model_code(kept, "لا هواوي 7i", "3050 asus tuf core i7")
+    assert kept["request"] == "Huawei FreeBuds 7i"
+    same = {"action": "search", "request": "3050 asus tuf core i7", "web_queries": ["asus tuf core i7"]}
+    agent.keep_model_code(same, "7i", "3050 asus tuf")
+    assert same["request"] == "3050 asus tuf core i7"
+    sized = {"action": "search", "request": "سامسونج تلاجة", "web_queries": ["سامسونج تلاجة"]}
+    agent.keep_model_code(sized, "سامسونج 18 قدم", "تلاجة")
+    assert sized["request"] == "سامسونج تلاجة"
