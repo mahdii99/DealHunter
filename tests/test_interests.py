@@ -40,7 +40,7 @@ def test_one_message_with_the_best_of_each_picked_section_in_turn():
     m = interests.message_for({"interests": ["phones", "perfumes"]}, ROWS, set(), now)
     assert m["deals"] == ["https://s/a15", "https://s/dior", "https://s/a25"]  # phones, perfumes, then phones again
     assert m["title"] == "3 عروض في موبايلات وتابلت وبرفانات"
-    assert "5,000" in m["body"] and "-17%" in m["body"] and "اتشيّكت" in m["body"]
+    assert "5,000" in m["body"] and "17%" in m["body"] and "اتشيّكت" in m["body"]
     assert m["url"] == "/deals"
 
 
@@ -114,3 +114,36 @@ def test_site_and_app_have_an_icon_for_every_section():
         assert re.search(rf"\b{key}:", icons), key
         assert f"'{key}':" in app, key
     assert list(interests.FREQUENCIES) == ["instant", "daily", "weekly", "off"]
+
+
+def test_the_bell_gets_a_card_per_deal(monkeypatch):
+    c = _signed_in(monkeypatch)
+    c.patch("/api/me", json={"market": "EG", "prefs": {"interests": ["phones"]}})
+    interests.make_all(ROWS)
+    n = c.get("/api/notifications").json()["notifications"][0]
+    assert [(d["url"], d["price"], d["was"], d["pct"]) for d in n["deals"]] == [
+        ("https://s/a15", 5000, 6000, 17), ("https://s/a25", 8000, 9500, 16)]
+    # the text (the phone's notification, older apps): the English name alone on its line
+    assert "Samsung Galaxy A15 128GB" in n["body"].split("\n")
+
+
+def test_deals_messages_saved_as_text_only_get_cards_too():
+    body = ("• Apple iPhone 15, 6GB RAM, 5G - Blue: 55,000 ج.م بدل 57,999 ج.م (-5%) من Raya Shop\n"
+            "• Kettle: 300 ج.م من B.TECH\nالأسعار اتشيّكت من صفحة المتجر من شوية وممكن تتغير، فبص على السعر قبل ما تطلب.")
+    accounts.notify("g:1", "deal", "t", body, "/deals")
+    accounts.notify("g:1", "welcome", "t", "أهلاً")
+    hello, old = accounts.list_notifications("g:1")
+    assert hello["deals"] == []
+    assert old["deals"][0] == {"title": "Apple iPhone 15, 6GB RAM, 5G - Blue", "price": 55000, "was": 57999, "pct": 5,
+                               "store": "Raya Shop"}
+    assert old["deals"][1]["price"] == 300 and old["deals"][1]["was"] is None
+
+
+def test_a_price_drop_is_a_card(monkeypatch):
+    _signed_in(monkeypatch)
+    accounts._db.run("INSERT INTO watches (user_id, url, title, store, image, market, first_price, price, wanted, created_at, "
+                     "checked_at) SELECT id, 'https://s/a', 'Kettle', 'B.TECH', 'https://i/a.jpg', 'EG', 1000, 1000, '', 1, 1 FROM users")
+    n = accounts.prices_seen([{"url": "https://s/a", "price": 900}])[0]
+    card = accounts.list_notifications(n["user_id"])[0]["deals"][0]
+    assert card == {"title": "Kettle", "price": 900, "was": 1000, "pct": 10, "store": "B.TECH", "url": "https://s/a",
+                    "image": "https://i/a.jpg"}

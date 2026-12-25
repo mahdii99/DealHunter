@@ -109,12 +109,17 @@ def _page(n: dict, site: str, intro: str, cards: list[dict], more: tuple[str, st
     return html, "\n".join(lines)
 
 
+def _link(url: str, site: str) -> str:
+    """Through /go, so the click is counted; straight to the store where its program forbids a redirect (Amazon)."""
+    return affiliate.direct_link(url) or f"{site}/go?u={quote(url, safe='')}&src=email"
+
+
 # ---------- the emails ----------
 
 def interest_deals(n: dict, site: str) -> tuple[str, str, str]:
     """(subject, html, text) of the deals in the sections a shopper picked. n: from interests.make_all."""
     cards = [{"title": d["title"], "price": text_ar(d["price"]), "was": text_ar(d["was"]) if d.get("was") else "",
-              "pct": d.get("pct"), "store": _store(d), "link": f"{site}/go?u={quote(d['url'], safe='')}&src=email",
+              "pct": d.get("pct"), "store": _store(d), "link": _link(d["url"], site),
               "image": f"{site}/img?f=jpg&u={quote(d['image'], safe='')}"
               if str(d.get("image") or "").startswith("https://") else ""} for d in n["rows"]]
     best = cards[0]

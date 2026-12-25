@@ -109,3 +109,12 @@ def test_interest_emails_go_out_with_both_parts(monkeypatch):
     monkeypatch.setattr(main, "_mail_client", Client())
     assert asyncio.run(main._alert_interests()) == 1
     assert "Galaxy A15" in sent[0]["htmlContent"] and "Galaxy A15" in sent[0]["textContent"] and "A15" in sent[0]["subject"]
+
+
+def test_amazon_is_linked_straight_with_our_code(monkeypatch):
+    # Amazon Associates forbids sending its links through a redirect of ours (app/affiliate.py)
+    monkeypatch.setenv("AFFILIATE_TAGS", "amazon.eg: tag=ef-21")
+    d = {"title": "Kettle", "price": 900, "was": 1000, "pct": 10, "store": "Amazon.eg", "image": None,
+         "url": "https://www.amazon.eg/dp/B0X"}
+    html = mail.interest_deals(_note([d]), SITE)[1]
+    assert "https://www.amazon.eg/dp/B0X?tag=ef-21" in html and "/go?" not in html

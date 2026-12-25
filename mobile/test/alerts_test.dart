@@ -2,7 +2,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:catchna/format.dart';
 import 'package:catchna/notify.dart';
+import 'package:catchna/screens/account.dart';
 import 'package:catchna/theme.dart';
 import 'package:catchna/widgets/alerts_bell.dart';
 
@@ -43,5 +45,35 @@ void main() {
     await tester.tap(find.text('سجّل الدخول'));
     await tester.pumpAndSettle();
     expect(goToTab.value, accountTab); // main.dart switches to the account tab
+  });
+
+  testWidgets('a deals alert is a card per product with its own price, not one block of text', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: appTheme(Brightness.light),
+      home: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Scaffold(
+          body: SingleChildScrollView(
+            child: AlertCards(const {
+              'kind': 'deal',
+              'title': 'عرضين في موبايلات',
+              'url': '/deals',
+              'seen': false,
+              'created_at': 1,
+              'deals': [
+                {'title': 'Apple iPhone 15 128GB', 'price': 55000, 'was': 57999, 'pct': 5, 'store': 'Raya Shop', 'url': 'https://s/1'},
+                {'title': 'Kettle', 'price': 300, 'store': 'B.TECH'},
+              ],
+            }),
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Apple iPhone 15 128GB'), findsOneWidget);
+    expect(find.text(money(55000)), findsOneWidget);
+    expect(find.text(money(57999)), findsOneWidget);
+    expect(find.byType(Card), findsNWidgets(2));
+    await tester.tap(find.text('Kettle')); // no address saved: the deals tab
+    expect(goToTab.value, 1);
   });
 }

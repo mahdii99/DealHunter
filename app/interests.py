@@ -118,8 +118,9 @@ def _named(d: dict, now: float) -> dict:
 def _line(d: dict) -> str:
     was, pct = d["was"], d["pct"]
     title = " ".join((d.get("title") or "").split())[:70]
-    off = f" بدل {text_ar(was)} (-{pct}%)" if was and pct else ""
-    return f"• {title}: {text_ar(d['price'])}{off} من {d.get('store')}"
+    off = f" بدل {text_ar(was)}، خصم {pct}%" if was and pct else ""
+    # the name on its own line: English inside an Arabic line mixes the name, the prices and the store (mahdy, 2026-12-25)
+    return f"{title}\n{text_ar(d['price'])}{off}، من {d.get('store')}\n"
 
 
 def message_for(user: dict, rows: list[dict], sent: set[str], now: float) -> dict | None:
@@ -215,7 +216,7 @@ def make_all(rows: list[dict], market: str = "EG", now: float | None = None) -> 
         m = message_for(user, rows, sent, now)
         if not m:
             continue
-        n = accounts.notify(user["id"], KIND, m["title"], m["body"], m["url"])
+        n = accounts.notify(user["id"], KIND, m["title"], m["body"], m["url"], m["rows"])
         remember(user["id"], m["deals"], now)
         out.append({**n, "rows": m["rows"], "email": user["email"], "name": user["name"], "email_alerts": user["email_alerts"]})
     if out:

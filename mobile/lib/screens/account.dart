@@ -7,6 +7,7 @@ import '../session.dart';
 import '../theme.dart';
 import '../widgets/alerts_bell.dart';
 import '../widgets/common.dart';
+import '../widgets/price.dart';
 import 'info.dart';
 import 'interests.dart';
 import '../notify.dart';
@@ -230,7 +231,7 @@ class AlertsList extends StatelessWidget {
         }
         return d['notifications'] as List? ?? [];
       },
-      item: (c, n, _) => ListTile(
+      item: (c, n, _) => (n['deals'] as List? ?? const []).isNotEmpty ? AlertCards(n) : ListTile(
         leading: Icon(
             n['kind'] == 'price_drop'
                 ? Icons.trending_down_rounded
@@ -251,6 +252,73 @@ class AlertsList extends StatelessWidget {
                   }
                 : null,
       ),
+    );
+  }
+}
+
+/// A deals or price-drop alert: one card per product it names, each opening its own page (as in the site's list).
+class AlertCards extends StatelessWidget {
+  const AlertCards(this.n, {super.key});
+  final Map n;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final brand = Brand.of(context);
+    final small = TextStyle(fontSize: 12, color: cs.onSurfaceVariant);
+    final drop = n['kind'] == 'price_drop';
+    void allDeals() {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      goToTab.value = 1;
+    }
+
+    Widget card(Map d) {
+      final url = (d['url'] ?? '').toString(), was = asNum(d['was']), pct = asNum(d['pct']);
+      final image = d['image']?.toString();
+      return Card(
+        margin: const EdgeInsets.only(bottom: 8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: url.startsWith('http') ? () => openLink(context, goUrl(url, q: 'alert')) : allDeals,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Row(children: [
+              if (image != null) ...[
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(color: Colors.white, child: StoreImage(image, size: 64)),
+                ),
+                const SizedBox(width: 12),
+              ],
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(d['title']?.toString() ?? '', maxLines: 2, overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 4),
+                  Wrap(spacing: 8, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                    PriceText(asNum(d['price']), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: brand.deal)),
+                    if (was != null) Text(money(was), style: small.copyWith(decoration: TextDecoration.lineThrough)),
+                    if (pct != null) Badge2('خصم ${arNum(pct)}%', kind: BadgeKind.deal),
+                  ]),
+                  const SizedBox(height: 4),
+                  Text([d['store'], d['note']].where((x) => x != null && '$x'.isNotEmpty).join(' · '), style: small),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(drop ? 'منتج بتتابعه سعره نزل' : n['title']?.toString() ?? '',
+            style: TextStyle(fontWeight: FontWeight.w700, color: n['seen'] == true ? null : cs.primary)),
+        const SizedBox(height: 10),
+        for (final d in (n['deals'] as List).whereType<Map>()) card(d),
+        Text('الأسعار وقت الإشعار وممكن تكون اتغيرت · ${ago(asNum(n['created_at']))}', style: small),
+        if (!drop) Center(child: TextButton(onPressed: allDeals, child: const Text('شوف كل العروض'))),
+      ]),
     );
   }
 }

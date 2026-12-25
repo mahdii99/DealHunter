@@ -16,6 +16,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import time
 
 import httpx
@@ -315,16 +316,19 @@ def prices_seen(results: list[dict]) -> list[dict]:
         if url not in followed or not price or r.get("in_stock") is False:
             continue
         rows = _db.run("SELECT w.id, w.user_id, w.title, w.store, w.market, w.price, w.target_price, w.first_price, "
-                       "u.email, u.name, u.email_alerts FROM watches w JOIN users u ON u.id = w.user_id "
+                       "w.image, u.email, u.name, u.email_alerts FROM watches w JOIN users u ON u.id = w.user_id "
                        "WHERE w.url = ? AND w.wanted = ?", (url, r.get("wanted") or ""))
-        for wid, uid, title, store, mk, last, target, first, email, name, alerts in rows:
+        for wid, uid, title, store, mk, last, target, first, image, email, name, alerts in rows:
             if price < last - 0.5 and (target is None or price <= target):
                 body = f"نزل من {_money(last, mk)} لـ {_money(price, mk)} في {store}"
                 if r.get("wanted"):
                     body += f"، و{r['wanted']} متاح"
                 if first > price:
                     body += f" (أقل بـ {round((first - price) / first * 100)}% من وقت ما تابعته)"
-                n = notify(uid, "price_drop", f"السعر نزل: {title[:80]}", body, url)
+                n = notify(uid, "price_drop", f"السعر نزل: {title[:80]}", body, url,
+                           [{"title": title, "price": price, "was": last, "pct": round((last - price) / last * 100),
+                             "store": store, "url": url, "image": image,
+                             "note": f"{r['wanted']} متاح" if r.get("wanted") else ""}])
                 made.append(n | {"email": email, "name": name, "email_alerts": bool(alerts),
                                  "drop": {"title": title, "price": _money(price, mk), "was": _money(last, mk), "store": store,
                                           "note": f"{r['wanted']} متاح" if r.get("wanted") else ""}})
@@ -339,10 +343,16 @@ def checked(url: str) -> None:
 
 # ---------- notifications ----------
 
-def notify(user_id: str, kind: str, title: str, body: str, url: str = "") -> dict:
+CARD_KEYS = ("title", "price", "was", "pct", "store", "url", "image", "note")
+
+
+def notify(user_id: str, kind: str, title: str, body: str, url: str = "", cards: list[dict] | None = None) -> dict:
+    """cards: the products it names (CARD_KEYS), drawn as product cards in the site's and the app's list. The body says
+    the same in plain text, for the phone's own notification and for older app versions."""
     now = time.time()
-    _db.run("INSERT INTO notifications (user_id, kind, title, body, url, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (user_id, kind, title[:200], body[:500], url[:1000], now))
+    kept = json.dumps([{k: d[k] for k in CARD_KEYS if d.get(k)} for d in cards], ensure_ascii=False) if cards else ""
+    _db.run("INSERT INTO notifications (user_id, kind, title, body, url, created_at, deals) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, kind, title[:200], body[:500], url[:1000], now, kept))
     # its id goes to the phone with the push notification (app/push.py), so the app never shows it twice
     nid = _db.run("SELECT MAX(id) FROM notifications WHERE user_id = ?", (user_id,))[0][0]
     return {"id": nid, "user_id": user_id, "kind": kind, "title": title, "body": body, "url": url, "created_at": now}
@@ -362,10 +372,21 @@ def drop_loose_price_alerts() -> int:
 
 
 def list_notifications(user_id: str, limit: int = 30) -> list[dict]:
-    rows = _db.run("SELECT id, kind, title, body, url, created_at, seen FROM notifications WHERE user_id = ? "
+    rows = _db.run("SELECT id, kind, title, body, url, created_at, seen, deals FROM notifications WHERE user_id = ? "
                    "ORDER BY created_at DESC LIMIT ?", (user_id, limit))
-    return [dict(zip(("id", "kind", "title", "body", "url", "created_at", "seen"), r[:6] + (bool(r[6]),)))
-            for r in rows]
+    return [dict(zip(("id", "kind", "title", "body", "url", "created_at", "seen", "deals"),
+                     r[:6] + (bool(r[6]), json.loads(r[7]) if r[7] else _cards_in(r[3])))) for r in rows]
+
+
+_OLD_LINE = re.compile(r"^• (.+): ([\d,]+) ج\.م(?: بدل ([\d,]+) ج\.م \(-(\d+)%\))? من (.+)$", re.M)
+
+
+def _cards_in(body: str) -> list[dict]:
+    """The products in a deals message saved before 2026-12-25, when it was only text (no address or picture)."""
+    def num(s):
+        return int(s.replace(",", "")) if s else None
+    return [{"title": t, "price": num(p), "was": num(w), "pct": num(pct), "store": store}
+            for t, p, w, pct, store in _OLD_LINE.findall(body)]
 
 
 def unseen_count(user_id: str) -> int:
