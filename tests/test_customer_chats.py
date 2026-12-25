@@ -327,3 +327,15 @@ def test_the_photo_prompt_asks_for_the_kinds_real_name():
     """Live 2026-12-24: a black Braun kettle photo was labelled "كاتم براون اسود كهربائي"."""
     from app import imagesearch
     assert "كاتيل" in imagesearch.PROMPT and "never a word that only looks close" in imagesearch.PROMPT
+
+
+def test_its_price_at_another_store_is_the_same_product():
+    """Live 2026-12-24, every model busy: "Briva dual boiler" then "ممكن تشفلي سعره علي alfy coffee" searched
+    "alfy coffee" alone (0 offers). "سعره" points back at the product on screen; the store's name is no product."""
+    from app import query
+    said = "ممكن تشفلي سعره علي alfy coffee"
+    assert not query.another_product(said, "Briva dual boiler")
+    assert query.without_store_named(said) == ("ممكن تشفلي سعره", "alfy coffee")
+    assert query.without_store_named("جراب ايفون 15 على amazon")[1] == ""  # no word points back: a request of its own
+    assert query.without_store_named("Briva dual boiler") == ("Briva dual boiler", "")
+
