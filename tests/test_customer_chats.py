@@ -388,3 +388,13 @@ def test_no_womans_form_said_to_a_shopper_nobody_sees():
     d = agent.match_cards({"summary": "تأكدي دائمًا من الأبعاد", "results": [
         {"title": "Bag 55 cm", "store": "X", "price": 900, "url": "https://x.com/a", "note": "تأكدي من المقاس"}]})
     assert "تأكدي" not in d["summary"] and d["results"][0]["note"] == "تأكد من المقاس"
+
+
+def test_three_dimensions_written_bare_or_read_word_by_word():
+    """Live 2026-12-25 after #466: the planner wrote "كابين 55 40 23" and the no-model request lost its second "*"."""
+    from app import query
+    said = "شنطة سفر 55* 40 * 23 أرخص"
+    assert query.box_to_side("شنطة سفر كابين 55 40 23 سعر", said) == "شنطة سفر كابين 55 سم سعر"
+    assert query.box_to_side("ddr 8 16 32") == "ddr 8 16 32"
+    plain = agent.plain_request(["شنط سفر مقاس ٥٥ * ٤٠ * ٢٣"])
+    assert "55x40x23" in plain and query.english_words(query.without_box(plain)) == "luggage"
