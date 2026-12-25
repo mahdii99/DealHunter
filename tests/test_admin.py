@@ -7,7 +7,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app import accounts, admin, affiliate, db, llm, main
+from app import accounts, admin, affiliate, db, llm, mail, main
 
 
 @pytest.fixture(autouse=True)
@@ -161,8 +161,11 @@ def test_alert_email_link_carries_the_code(monkeypatch):
             sent.update(kw["json"])
             return httpx.Response(201, request=httpx.Request("POST", url))
 
-    assert asyncio.run(accounts.send_email(Client(), "x@y.z", "Mona", "s", "t", "https://www.amazon.eg/dp/B0X"))
+    n = {"user_id": "g:1", "name": "Mona", "title": "s", "url": "https://www.amazon.eg/dp/B0X",
+         "drop": {"title": "Kettle", "price": "900 ج.م", "was": "1,000 ج.م", "store": "Amazon.eg", "note": ""}}
+    assert asyncio.run(accounts.send_email(Client(), "x@y.z", "Mona", *mail.price_drop(n, "https://catchna.com")))
     assert "https://www.amazon.eg/dp/B0X?tag=ef-21" in sent["htmlContent"]
+    assert "https://www.amazon.eg/dp/B0X?tag=ef-21" in sent["textContent"]
 
 
 def test_admin_marks_stores_with_a_code(monkeypatch):

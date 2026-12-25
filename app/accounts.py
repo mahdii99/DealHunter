@@ -20,7 +20,7 @@ import time
 
 import httpx
 
-from . import affiliate, db
+from . import db
 from .money import text_ar
 
 log = logging.getLogger("uvicorn.error")
@@ -325,7 +325,9 @@ def prices_seen(results: list[dict]) -> list[dict]:
                 if first > price:
                     body += f" (أقل بـ {round((first - price) / first * 100)}% من وقت ما تابعته)"
                 n = notify(uid, "price_drop", f"السعر نزل: {title[:80]}", body, url)
-                made.append(n | {"email": email, "name": name, "email_alerts": bool(alerts)})
+                made.append(n | {"email": email, "name": name, "email_alerts": bool(alerts),
+                                 "drop": {"title": title, "price": _money(price, mk), "was": _money(last, mk), "store": store,
+                                          "note": f"{r['wanted']} متاح" if r.get("wanted") else ""}})
             _db.run("UPDATE watches SET price = ?, checked_at = ? WHERE id = ?", (price, now, wid))
     return made
 
@@ -384,27 +386,21 @@ def email_enabled() -> bool:
     return bool(os.getenv("BREVO_API_KEY") and os.getenv("MAIL_FROM"))
 
 
-async def send_email(client: httpx.AsyncClient, to: str, name: str, subject: str, text: str, url: str = "",
-                     label: str = "افتح صفحة المنتج") -> bool:
+async def send_email(client: httpx.AsyncClient, to: str, name: str, subject: str, html: str, text: str) -> bool:
     """Through Brevo's free plan (300 emails/day, no card). Render's free plan blocks SMTP ports, so Gmail SMTP
-    won't work there; an HTTP email API does."""
+    won't work there; an HTTP email API does. The content is written in app/mail.py; Brevo adds the List-Unsubscribe
+    header itself."""
     if not email_enabled():
         return False
-    link = f'<p><a href="{_esc(affiliate.link(url))}">{_esc(label)}</a></p>' if url.startswith(("https://", "http://")) else ""
-    html = (f'<div dir="rtl" style="font-family:Tahoma,sans-serif"><p>أهلاً {_esc(name)}،</p>'
-            f'<p>{_esc(text).replace(chr(10), "<br>")}</p>{link}<p style="color:#888">Catchna - تقدر تقفل إيميلات التنبيه من الإعدادات في الموقع.</p></div>')
     try:
         r = await client.post("https://api.brevo.com/v3/smtp/email", timeout=15,
                               headers={"api-key": os.environ["BREVO_API_KEY"], "accept": "application/json"},
                               json={"sender": {"name": "Catchna", "email": os.environ["MAIL_FROM"]},
-                                    "to": [{"email": to, "name": name}], "subject": subject, "htmlContent": html})
+                                    "to": [{"email": to, "name": name}], "subject": subject,
+                                    "htmlContent": html, "textContent": text})
     except httpx.HTTPError as e:
         log.warning("email to user failed: %s", type(e).__name__)
         return False
     if r.status_code >= 300:
         log.warning("email failed: %s %s", r.status_code, r.text[:200])
     return r.status_code < 300
-
-
-def _esc(s: str) -> str:
-    return str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")

@@ -44,7 +44,7 @@ def _load_env_file(path: Path):
 
 _load_env_file(ROOT / ".env")
 
-from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, interests, netguard, lookalike, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
+from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, interests, netguard, lookalike, mail, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
 from .utils import count_ar, give_back_memory  # noqa: E402
@@ -2428,6 +2428,17 @@ def _thumbnail(data: bytes) -> tuple[bytes, str]:
     return out.getvalue(), "image/webp"
 
 
+def _as_jpeg(webp: bytes) -> bytes:
+    from PIL import Image
+    with Image.open(io.BytesIO(webp)) as im:
+        im = im.convert("RGBA")
+        page = Image.new("RGB", im.size, "white")  # (JPEG has no transparency: it would come out black)
+        page.paste(im, mask=im.getchannel("A"))
+    out = io.BytesIO()
+    page.save(out, "JPEG", quality=82)
+    return out.getvalue()
+
+
 IMG_TRIES = 2          # a store's image server that refuses or times out once is asked again a moment later
 IMG_RETRY_WAIT = 1.0
 IMG_AT_ONCE = 6        # store pictures fetched at the same time: a page of cards mustn't fire 40 at one store
@@ -2565,9 +2576,12 @@ async def keep_deal_pictures(before: dict | None = None) -> dict:
 
 
 @app.get("/img")
-async def image(u: str = Query(..., max_length=1000)):
+async def image(u: str = Query(..., max_length=1000), f: str = Query("", max_length=4)):
+    """f=jpg: for our emails (app/mail.py), some mail apps don't show WebP."""
     try:
         body, ctype = await _thumb(u)
+        if f == "jpg" and ctype == "image/webp":
+            body, ctype = await asyncio.to_thread(_as_jpeg, body), "image/jpeg"
     except HTTPException as e:  # never kept by the browser or a cache on the way: the same address may work later
         raise HTTPException(e.status_code, e.detail, headers={"Cache-Control": "no-store"})
     return Response(body, media_type=ctype, headers={"Cache-Control": "public, max-age=604800"})
@@ -2654,6 +2668,34 @@ padding:0 16px;line-height:1.7"><h1 style="font-size:20px">اللينك ده ب�
 <p>ده مش منتج احنا عرضناه، فمش متأكدين منه. لو انت عارف الموقع ده افتحه:</p>
 <p><a href="{URL}" rel="noopener nofollow" style="word-break:break-all">{URL}</a></p>
 <p><a href="/">ارجع لـ Catchna</a></p></body></html>"""
+
+
+# the link in our emails that stops them (app/mail.py). It asks with a button: mail scanners open every link in an
+# email, and an opened link alone must not turn anything off.
+STOP_PAGE = """<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>إيميلات التنبيه - Catchna</title><body style="font-family:system-ui,sans-serif;max-width:480px;margin:60px auto;
+padding:0 16px;line-height:1.8;text-align:center"><h1 style="font-size:20px">{TITLE}</h1><p>{TEXT}</p>{BUTTON}
+<p><a href="/">افتح Catchna</a></p></body></html>"""
+
+
+def _stop_page(title: str, text: str, button: str = "", status: int = 200) -> Response:
+    return Response(STOP_PAGE.replace("{TITLE}", title).replace("{TEXT}", text).replace("{BUTTON}", button),
+                    status_code=status, media_type="text/html; charset=utf-8", headers=NO_INDEX)
+
+
+@app.api_route("/email/stop", methods=["GET", "POST"])
+async def stop_emails(request: Request, t: str = Query("", max_length=300)):
+    user_id = mail.read_stop_token(t)
+    if not user_id:
+        return _stop_page("اللينك ده مش شغال", "تقدر تقفل إيميلات التنبيه من الإعدادات في الموقع.", status=400)
+    if request.method == "POST":
+        await asyncio.to_thread(accounts.update_user, user_id, None, False)
+        return _stop_page("تمام، وقفنا إيميلات التنبيه",
+                          "الإشعارات في الموقع والأبلكيشن شغالة زي ما هي، وتقدر ترجّع الإيميلات من الإعدادات في أي وقت.")
+    return _stop_page("توقّف إيميلات التنبيه؟", "مش هنبعتلك إيميلات عروض ولا نزول أسعار تاني.",
+                      '<form method="post"><button style="font:inherit;font-weight:bold;color:#fff;background:#0F766E;'
+                      'border:0;border-radius:8px;padding:10px 22px;cursor:pointer">وقّف الإيميلات</button></form>')
 
 
 # ---------- accounts: Google sign-in, preferences, followed products, notifications ----------
@@ -3032,7 +3074,7 @@ async def _alert_followers(results: list[dict]) -> list[dict]:
     for n in made:
         log.info("price drop alert: %s", n["title"][:70])
         if n["email_alerts"] and accounts.email_enabled():
-            await accounts.send_email(_mail_client, n["email"], n["name"], n["title"], n["body"], n["url"])
+            await accounts.send_email(_mail_client, n["email"], n["name"], *mail.price_drop(n, _public_site()))
         if push.enabled():  # the phone app: a notification with sound at once, even with the app closed
             try:
                 await push.send(_mail_client, n)
@@ -3214,16 +3256,18 @@ async def _build_deals() -> dict:
     return {k: v for k, v in got.items() if k != "deals"} | {"deals": len(got["deals"])}
 
 
+def _public_site() -> str:
+    return (os.getenv("SITE_URL") or "https://catchna.com").rstrip("/")
+
+
 async def _alert_interests() -> int:
     """The new deals list to the shoppers who picked its sections: a notification in the bell, on the phone, and an
     email when they allowed alert emails. One message per shopper at most, as often as they chose."""
     got = await asyncio.to_thread(deals.current)
     made = await _db(interests.make_all, got.get("deals") or [], market.current().code, default=[]) or []
-    site = (os.getenv("SITE_URL") or "https://catchna.com").rstrip("/")
     for n in made:
         if n["email_alerts"] and accounts.email_enabled():
-            await accounts.send_email(_mail_client, n["email"], n["name"], n["title"], n["body"], site + n["url"],
-                                      label="شوف العروض")
+            await accounts.send_email(_mail_client, n["email"], n["name"], *mail.interest_deals(n, _public_site()))
         if push.enabled():
             try:
                 await push.send(_mail_client, n)
@@ -3236,7 +3280,7 @@ async def _post_telegram() -> None:
     if not telegram.enabled():
         return
     got = await asyncio.to_thread(deals.current)
-    site = (os.getenv("SITE_URL") or "https://catchna.com").rstrip("/")
+    site = _public_site()
     if await telegram.maybe_post(got.get("deals") or [], site):
         log.info("telegram: deals digest posted")
 
