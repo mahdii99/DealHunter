@@ -42,7 +42,7 @@ from .models import ParsedQuery, Product
 from .query import _folded as query_fold
 from .query import (CONCENTRATION_LABEL, VARIANTS, box_as_word, box_to_side, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
-from .query import (longer_than, longest_side, without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
+from .query import (without_age, longer_than, longest_side, without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, model_codes, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
@@ -4925,11 +4925,14 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
             # brand words, rare in the pool, outweighed "laptop stand": 0 of 50 kept, though most were stands)
             want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
             named += [str(want.get("kind") or "")] + _strs(plan.get("queries"), 6, 120)
-            guess = (guess or [p for p in _fallback_pick(fresh, [raw, plan.get("request") or ""] + web_queries + named)
+            asked = [without_age(q) for q in (raw, plan.get("request") or "")]
+            guess = (guess or [p for p in _fallback_pick(fresh, asked + [without_age(q) for q in web_queries + named])
                                if _matches_request(p, eng)])
             if len(guess) < JUDGE_DOWN_RESULTS:  # (style words like "مودرن" outweighed the product's own name)
-                guess += [p for p in _head_noun_pick(fresh, [raw, plan.get("request") or ""])
+                guess += [p for p in _head_noun_pick(fresh, asked)
                           if p not in guess and _matches_request(p, eng)]
+            if len(guess) < JUDGE_DOWN_RESULTS:
+                guess += [p for p in _clothes_pick(fresh, " ".join(asked)) if p not in guess and _matches_request(p, eng)]
             guess = _heard_first(guess, raw)[0][:JUDGE_DOWN_RESULTS]
             if info is not None:  # (the live check prints how the guess went)
                 info["fallback"] = {**counts, "kept": len(guess)}
@@ -5001,7 +5004,7 @@ def _fallback_words(raw: str, plan: dict) -> str:
     budget (live 2026-12-10: "لابتوب للمذاكرة تحت 20 ألف" kept "20" as a model number, so every laptop was "another
     model" and 1 of 32 offers was shown), and when those name no kind of product, the kind the planner understood
     ("حاجة أنضف بيها السجاد" -> "carpet cleaner"): the model already understood the request, only judging failed."""
-    eng = english_words(_without_budget(raw))
+    eng = english_words(without_age(_without_budget(raw)))
     want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
     kind = english_words(str(want.get("kind") or "")) if not kinds_in(eng) else ""
     if kind and kinds_in(kind):  # a kind our rules know (else its words would only be one more thing to match)
@@ -7559,7 +7562,7 @@ def _spec_claims_match(text: str, titles: list[str], about: bool = False) -> str
     return " ".join(x for x in (fix(x) for x in re.split(r"(?<=[.!؟?\n،])\s+", text)) if x.strip()).strip()
 
 
-_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب)ي(?![\u0600-\u06ff])")
+_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب|بتدور|قول)ي(?![\u0600-\u06ff])")
 
 
 def _no_gender(text: str) -> str:
@@ -7607,7 +7610,7 @@ def match_cards(d: dict) -> dict:
     if summary != (d.get("summary") or ""):
         out["summary"] = summary
     if isinstance(d.get("understood"), str) and (
-            u := _spec_claims_match(_says_only(d["understood"], brands, not results), titles)) != d["understood"]:
+            u := _spec_claims_match(_says_only(_no_gender(d["understood"]), brands, not results), titles)) != d["understood"]:
         out["understood"] = u
     if isinstance(d.get("suggested_products"), list) and titles:  # "Realme C100i (7000 mAh)": the cards' spec stands
         names = [n if not isinstance(n, str) else _spec_claims_match(n, titles) or re.sub(r"\s*\([^)]*\)", "", n)
@@ -8211,6 +8214,28 @@ def _fallback_pick(pool: list[Product], queries: list[str], keep: float = 0.6, o
 
 
 HEAD_SHARE = 0.25  # a request word in this share of the candidates' titles names the kind of product searched
+
+
+_GIRLS, _BOYS = re.compile(r"\bgirls?\b|بنات|بنوت", re.I), re.compile(r"\bboys?\b|ولاد|أولاد|اولاد", re.I)
+
+
+def _clothes_pick(pool: list[Product], request: str) -> list[Product]:
+    """No model could judge a clothes request that names no garment ("لبس أطفال بناتي خروج شتوي"): the clothes for
+    the same people, whatever the garment is called ("ترنج بناتي", "Girls Fur Set"), which share no word with the
+    request (live 2026-12-26: 1 of 69 kept). A garment it does name is kept to. Cheapest first."""
+    who, kind = local_brands.gender_of(request), local_brands.asked_kind(request)
+    if not who or not (kind or local_brands._CLOTHES.search(request)):
+        return []
+    girls, boys = bool(_GIRLS.search(request)), bool(_BOYS.search(request))
+
+    def fits(title: str) -> bool:
+        k = local_brands.kind_of(title)
+        if not k or (k != kind if kind else k in ("bag", "accessory", "shoes", "underwear", "swim")):
+            return False
+        if girls != boys and (_BOYS if girls else _GIRLS).search(title) and not (_GIRLS if girls else _BOYS).search(title):
+            return False
+        return local_brands.gender_of(title) == who
+    return sorted((p for p in pool if fits(p.title)), key=_paid)
 
 
 def _head_noun_pick(pool: list[Product], queries: list[str]) -> list[Product]:

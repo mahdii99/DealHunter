@@ -455,3 +455,20 @@ def test_with_no_model_the_new_amount_replaces_the_old_budget(monkeypatch):
     finally:
         agent.NO_LLM.reset(token)
     assert budget_in(asked[0])[:2] == (1050, 1575) and "1000" not in asked[0] and "ايربودز" in asked[0]
+
+
+def test_no_judge_keeps_kids_clothes_and_reads_an_age_as_no_model_number():
+    """Live 2026-12-26: girls' winter clothes for 4-5 years with the judge busy kept 1 of 69 (words matched: "4 5")."""
+    from app.query import without_age
+    raw = "لبس أطفال بناتي مقاس 4 لـ 5 سنين خروج شتوي"
+    assert without_age(raw) == "لبس أطفال بناتي خروج شتوي" and without_age("girls set 4-5 years") == "girls set"
+    for same in ("iphone 15", "شاشة 55 بوصة", "غسالة 9 كيلو"):
+        assert without_age(same) == same
+    assert not any(c.isdigit() for c in agent._fallback_words(raw, {"product": {"kind": "girls' winter clothing"}}))
+    titles = ["Miza Winter Girls Fur Set 2 Pieces", "ترنج بناتي شتوي مضلع", "طقم خروج شتوي بناتي قطيفة",
+              "BEBO Girls Winter Dress", "Boys Winter Jacket", "CPU AMD Ryzen 5 3400G 4 cores", "Leather jacket",
+              "Kids Winter Gloves Girls", "Women Wool Coat"]
+    pool = [Product("A", t, 300 + i, f"https://a.eg/{i}") for i, t in enumerate(titles)]
+    assert [p.title for p in agent._clothes_pick(pool, raw)] == titles[:2] + titles[2:4]
+    assert [p.title for p in agent._clothes_pick(pool, "فستان بناتي 5 سنين")] == [titles[3]]
+    assert agent._clothes_pick(pool, "لابتوب للمذاكرة") == []
