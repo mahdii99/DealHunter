@@ -207,6 +207,18 @@ def _new_amount(text: str, lo: float | None, hi: float | None) -> tuple[float | 
 _STORAGE_AMOUNTS = {64, 128, 256, 512, 1024}
 
 
+_AGE = re.compile(
+    r"(?:(?<![\u0600-\u06ff])(?:مقاس|سن|عمر|من|size|ages?|aged)\s+)*\d{1,2}\s*(?:(?:-|–|ل|لـ|لحد|الي|الى|إلى|او|أو|و|to)\s*\d{1,2}\s*)?"
+    r"(?:سنين|سنوات|سنه|سنة|شهور|اشهر|أشهر|شهر|years?|yrs?|months?)(?![a-z\u0600-\u06ff])", re.I)
+
+
+def without_age(text: str) -> str:
+    """The text without a child's age ("من 4 ل 5 سنين", "4-5 years"): a size to check on the page, never a model
+    number the titles must have (live 2026-12-26, no judge: girls' clothes for 4-5 years matched "4 5" against
+    processors, and kept 1 of 69)."""
+    return " ".join(_AGE.sub(" ", normalize(text or "")).split())
+
+
 def latest_budget(said: str) -> tuple[float | None, float | None, list[str]]:
     """The budget in the shopper's newest message that states one (messages joined with " | "): a later budget
     replaces an earlier one, never mixes with it ("تحت 1500" then "فوق 1000" is not 1000-1500)."""

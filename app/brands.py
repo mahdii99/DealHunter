@@ -45,7 +45,7 @@ KINDS = [
                                     r"home ?wear|بيجام|هوم ?وير|قميص نوم"),
     ("jumpsuit", "أوفرولات ورومبر", r"jump ?suit|romper|play ?suit|overalls?\b|dungarees?|onesie|سالوبيت|اوفرول|أوفرول|"
                                    r"جمب ?سوت|رومبر"),
-    ("tracksuit", "ترينجات", r"tracksuit|track suit|jogging suit|ترينج|ترينينج"),
+    ("tracksuit", "ترينجات", r"tracksuit|track suit|jogging suit|ترينج|ترينينج|ترنج|ترنك"),
     ("suit", "بدل", r"\bsuits?\b|tuxedo|بدل[ةه]?\b"),
     ("hoodie", "هوديز وسويتشيرت", r"hood(ie|y)|sweat ?shirt|crew ?neck|zip[- ]?up|هودي|سويت|كرو ?نيك"),
     ("jacket", "جواكت وبالطو", r"jacket|coat|blazer|parka|puffer|bomber|gilet|\bvests?\b|balto|poncho|\bcapes?\b|kimono|"
