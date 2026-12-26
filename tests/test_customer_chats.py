@@ -411,3 +411,47 @@ def test_no_model_luggage_is_no_scale_and_not_far_bigger():
     assert query.longer_than("Luggage Trolley Size 28 Inch", side)
     for ok in ("Sky Line 20 Inch Purple", "SKYTRAC 55 cm", "American Tourister"):
         assert not query.longer_than(ok, side), ok
+
+
+def test_a_follow_up_with_only_an_amount_is_the_new_budget():
+    """Live 2026-12-25: "طب لو ب ١٥٠٠" after earbuds "في حدود 1000 جنيه" was searched within 700-1,050."""
+    from app.query import latest_budget
+    said = "ايربودز كويسه بسعر معقول في حدود 1000 جنيه"
+    for more in ("طب لو ب ١٥٠٠", "ولو 1500؟", "خليها 1500 جنيه", "طب لو بـ 1500"):
+        assert latest_budget(f"{said} | {more}")[:2] == (1050, 1575), more
+    assert latest_budget(f"{said} | طب لو ب ١٥٠٠ | اللون اسود")[:2] == (1050, 1575)  # and stays
+    assert latest_budget("لابتوب تحت 20000 | طب لو ب 25000")[:2] == (None, 25000)
+    for other in ("256", "15", "مقاس 43", "غسالة 9 كيلو", "ايفون 15"):
+        assert latest_budget(f"{said} | {other}")[:2] == (700, 1050), other
+    assert latest_budget("ايربودز | طب لو ب 1500")[2] == []  # no budget before it to change
+    plan = {"min_price": 1050, "max_price": 1575, "budget_kind": "around", "request": "ايربودز"}
+    agent.settle_budget(plan, f"{said} | طب لو ب ١٥٠٠", [], (700, 1050), "طب لو ب ١٥٠٠")
+    assert (plan["min_price"], plan["max_price"]) == (1050, 1575)
+
+
+def test_a_condition_searched_but_not_in_the_request_changes_the_request():
+    """Live 2026-12-25: "خروج شتوي" after girls' clothes was in the searches only; the request, which is the saved
+    answer's key, stayed the same and the same 16 offers came back."""
+    current = "لبس أطفال بناتي مقاس 4-5 سنوات"
+    plan = {"action": "search", "request": current, "web_queries": ["لبس خروج شتوي بناتي 4-5 سنوات"], "requirements": []}
+    agent.keep_followup_words(plan, "خروج شتوي", current)
+    assert "خروج شتوي" in plan["request"] and plan["web_queries"] == ["لبس خروج شتوي بناتي 4-5 سنوات"]
+
+
+def test_with_no_model_the_new_amount_replaces_the_old_budget(monkeypatch):
+    from app.query import budget_in
+    asked = []
+
+    async def rules(q, note=""):
+        asked.append(q)
+        return {"results": [], "summary": "", "request": q}
+    monkeypatch.setattr(agent, "run_rules", rules)
+    monkeypatch.setattr(main, "DEMO", False)
+    token = agent.NO_LLM.set(True)
+    try:
+        asyncio.run(main._chat_turn(main.ChatTurn(
+            messages=[{"role": "user", "text": "ايربودز في حدود 1000 جنيه"}, {"role": "user", "text": "طب لو ب ١٥٠٠"}],
+            request="ايربودز في حدود 1000 جنيه (السعر من 700 لحد 1050 ج.م)", budget_min=700, budget_max=1050)))
+    finally:
+        agent.NO_LLM.reset(token)
+    assert budget_in(asked[0])[:2] == (1050, 1575) and "1000" not in asked[0] and "ايربودز" in asked[0]
