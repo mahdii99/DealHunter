@@ -182,14 +182,42 @@ def around_amount(lo: float | None, hi: float | None) -> float | None:
     return round(x) if abs(lo - x * AROUND_LOW) <= max(2.0, x * 0.002) else None
 
 
+# a follow-up that is only another amount: "طب لو ب ١٥٠٠", "ولو 2000؟", "خليها 1500", "ب 3 الاف"
+_NEW_AMOUNT = re.compile(
+    r"^\s*(?:(?:طب|طيب|و|ولو|لو|بس|خلي|خليها|خليه|خلاص|ممكن|يبقي|يبقى|معايا|معاي|بقي|بقى)\s+)*(?P<b>ب|بـ|بي|ل|لـ|لحد)?\s*"
+    r"(?P<n>\d[\d,.]*)\s*(?P<k>k|الف|ألف|الاف|آلاف|الآف|تلاف)?\s*(?:جنيه|جنيها|ج\.?م\.?|egp)?\s*(?:بس|كده)?\s*[؟?.!]*\s*$", re.I)
+
+
+def _new_amount(text: str, lo: float | None, hi: float | None) -> tuple[float | None, float | None, list[str]]:
+    """The budget (lo, hi) in force with the amount a follow-up gives instead ("طب لو ب ١٥٠٠" after "في حدود 1000"):
+    the same kind of budget. Only an amount near the old one: a bare "256" or "15" after it is a storage or a model."""
+    m = _NEW_AMOUNT.match(money_words(normalize(text or "")))
+    if not m or not (lo or hi):
+        return None, None, []
+    n, old = _money(m.group("n"), m.group("k")), hi or lo
+    if not n or n < 50 or not old / 5 <= n <= old * 5 or (not m.group("b") and n in _STORAGE_AMOUNTS):
+        return None, None, []
+    if lo and hi:
+        lo, hi = round(n * AROUND_LOW), round(n * AROUND_HIGH)
+    else:
+        lo, hi = (n, None) if lo else (None, n)
+    return lo, hi, [m.group(0).strip()]
+
+
+_STORAGE_AMOUNTS = {64, 128, 256, 512, 1024}
+
+
 def latest_budget(said: str) -> tuple[float | None, float | None, list[str]]:
     """The budget in the shopper's newest message that states one (messages joined with " | "): a later budget
     replaces an earlier one, never mixes with it ("تحت 1500" then "فوق 1000" is not 1000-1500)."""
-    for part in reversed((said or "").split(" | ")):
-        lo, hi, phrases = budget_in(part)
-        if phrases:
-            return lo, hi, phrases
-    return None, None, []
+    lo, hi, phrases = None, None, []
+    for part in (said or "").split(" | "):
+        got = budget_in(part)
+        if not got[2]:  # (live 2026-12-25: "طب لو ب ١٥٠٠" after a budget of 1000 kept the 700-1050)
+            got = _new_amount(part, lo, hi)
+        if got[2]:
+            lo, hi, phrases = got
+    return lo, hi, phrases
 
 
 def without_budget(text: str) -> str:

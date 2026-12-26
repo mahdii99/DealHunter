@@ -804,6 +804,10 @@ def keep_followup_condition(plan: dict, newest: str, current: str) -> None:
     said = [t for t in [request, *(plan.get("requirements") or []), *(plan.get("preferences") or []),
                         *(plan.get("web_queries") or [])] if isinstance(t, str)]
     if not _not_in(_content_words(newest), said):
+        # searched for, but not in the request: the request is also the saved answer's key, and "خروج شتوي" after
+        # girls' clothes got the same saved 16 offers back (live 2026-12-25)
+        if _not_in(_content_words(newest), [request]) and (add := re.sub(r"\s+", " ", without_budget(newest)).strip(" .،,!")[:80]):
+            plan["request"] = f"{current} {add}".strip()
         return
     add = re.sub(r"\s+", " ", without_budget(newest)).strip(" .،,!")[:80]
     if not add:

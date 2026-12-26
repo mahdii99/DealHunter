@@ -1414,6 +1414,11 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
     request = plan["request"] if plan else " ".join(filter(None, [turn.request, newest])) if joins else \
         agent.plain_request([turn.request if at[1] else newest]) if turn.request else agent.plain_request([m["text"] for m in messages if m["role"] == "user"
                              and (m["text"] == newest or not agent.open_request(m["text"]))])
+    if joins and not plan and (b := query.latest_budget(f"{turn.request} | {newest}"))[:2] != query.latest_budget(turn.request)[:2]:
+        # no model: the budget they just gave replaces the request's own, not next to it ("طب لو ب ١٥٠٠" after 1000)
+        more = "" if not query.budget_in(newest)[2] else query.without_budget(newest)
+        request = f"{query.without_budget(turn.request)} {more}".strip() + f" ({agent.price_range_text(b[0], b[1])})"
+        budget = {"max_price": b[1], "min_price": b[0]}
     if rng:  # the range set in the box is the budget: always applied, and part of the request (and its cache key)
         if plan:
             plan["max_price"], plan["min_price"], plan["budget_ok"] = hi, lo, True
