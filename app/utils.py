@@ -1,6 +1,8 @@
 import ctypes
 import gc
+import itertools
 import re
+import sys
 
 _AR_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
@@ -120,6 +122,38 @@ def give_back_memory() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
     except (OSError, AttributeError):  # not glibc (macOS, Windows): nothing to do
         pass
+
+
+def trim_memory() -> None:
+    """give_back_memory without the garbage collection, which stops every thread for a moment."""
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError):
+        pass
+
+
+def _size(x, depth: int = 4, sample: int = 25) -> int:
+    """About how many bytes a kept thing takes: a few of its entries measured, the rest taken to be like them."""
+    n = sys.getsizeof(x, 64)
+    if depth and isinstance(x, (dict, list, tuple, set, frozenset)) and x:
+        some = list(itertools.islice(x.items() if isinstance(x, dict) else x, sample))
+        n += sum(_size(v, depth - 1, 8) for v in some) * len(x) // len(some)
+    return n
+
+
+def biggest_kept(most: int = 6) -> dict[str, float]:
+    """{"main._thumbs": MB}: the modules' own kept things (caches) that take the most memory."""
+    got = {}
+    for name, mod in list(sys.modules.items()):
+        if not name.startswith("app.") or mod is None:
+            continue
+        for var, x in list(vars(mod).items()):
+            if isinstance(x, (dict, list, set)) and not var.startswith("__") and x:
+                try:
+                    got[id(x)] = (_size(x) / 1e6, f"{name[4:]}.{var}")
+                except RuntimeError:  # changed by another thread meanwhile
+                    continue
+    return {name: round(mb, 1) for mb, name in sorted(got.values(), reverse=True)[:most] if mb >= 1}
 
 
 def join_url(base: str, href: str) -> str:

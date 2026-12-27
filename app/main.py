@@ -49,7 +49,7 @@ _load_env_file(ROOT / ".env")
 from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, interests, netguard, lookalike, mail, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
-from .utils import count_ar, give_back_memory, rss_mb  # noqa: E402
+from .utils import count_ar, give_back_memory, rss_mb, trim_memory, biggest_kept  # noqa: E402
 from .money import FRACTION_CSS, html_ar, html_en, text_ar, text_en  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
@@ -2322,6 +2322,18 @@ async def _keep_awake(client: httpx.AsyncClient) -> None:
         _CLOCK["awake_ping"] = type(e).__name__
 
 
+MEMORY_REPORT_ROUNDS = 3  # every ~30 minutes: what is kept, and what freed memory went back to the system
+
+
+def _memory_report() -> None:
+    """The memory climbed for hours after each start until a search ended it (2026-12-27): this line says whether it
+    was kept by something here (the caches named) or freed and not given back (what the trim returned)."""
+    before = rss_mb()
+    trim_memory()
+    log.info("memory report: %.0f MB, %.0f after a trim, up %d min, kept: %s", before, rss_mb(),
+             (time.monotonic() - _STARTED) / 60, biggest_kept())
+
+
 async def _clock() -> None:
     _CLOCK["on"] = True
     await asyncio.sleep(CLOCK_FIRST)
@@ -2337,6 +2349,8 @@ async def _clock() -> None:
             except Exception:
                 log.exception("clock round failed")
             _CLOCK["rounds"] += 1
+            if _CLOCK["rounds"] % MEMORY_REPORT_ROUNDS == 0:
+                await asyncio.to_thread(_memory_report)
             await _keep_awake(client)  # a long job ran: the site's own address is asked again right away
             await asyncio.sleep(CLOCK_EVERY)
 

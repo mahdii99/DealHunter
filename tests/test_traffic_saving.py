@@ -108,3 +108,11 @@ def test_kept_brand_pages_stay_small_and_old_ones_go(monkeypatch):
     assert main._kept_brands_page(("k", main.BRANDS_PAGES_KEPT + 29)) is None
     main._keep_brands_page(("new",), html)
     assert set(main._BRANDS_PAGE) == {"facets", ("new",)}
+
+
+def test_the_memory_report_names_the_biggest_caches(monkeypatch):
+    from app import utils
+    monkeypatch.setattr(main, "_BRANDS_PAGE", {i: (0.0, "x" * 100_000) for i in range(100)})
+    got = utils.biggest_kept(50)
+    assert 9 < got["main._BRANDS_PAGE"] < 11
+    main._memory_report()
