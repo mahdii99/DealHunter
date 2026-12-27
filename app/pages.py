@@ -52,6 +52,44 @@ def _size(text: str) -> str:
     return re.sub(r"(\d)\s+(gb|tb|mb|kg|l|w|hp)\b", r"\1\2", t)
 
 
+_SIZES = re.compile(r"(\d+(?:\.\d+)?)\s*(gb|tb|inch|kg|hp)\b")
+
+
+def _size_values(text: str) -> tuple[str, set[float]] | None:
+    """The sizes a text names, by kind: storage in GB (a TB is 1024; under 32 GB is memory, not storage), screens
+    in inches, washers in kg, ACs in hp. None when it names none."""
+    found: dict[str, set[float]] = {}
+    for n, unit in _SIZES.findall(_size(text)):
+        v = float(n) * (1024 if unit == "tb" else 1)
+        kind = "gb" if unit in ("gb", "tb") else unit
+        if kind == "gb" and v < 32:
+            continue
+        found.setdefault(kind, set()).add(v)
+    return found or None
+
+
+def other_size(title: str, size: str) -> bool:
+    """Does an offer's title name a size of the page's kind but not the page's own? (A shop's listing shows its first
+    option for sale: Dream 2000's "iPhone 17 Pro - 12GB / 256GB" at 89,900 sat on the 512GB page as its cheapest, read
+    as 512GB when that option was the first for sale, live 2026-12-27.) A title naming no size says nothing."""
+    want, have = _size_values(size or ""), _size_values(title or "")
+    if not want or not have:
+        return False
+    return any(kind in have and not (vals & have[kind]) for kind, vals in want.items())
+
+
+def page_size(page: dict) -> str:
+    """A saved page's size, from its name ("Apple iPhone 17 Pro 512GB" -> "512gb"); '' when it names none."""
+    m = list(_SIZES.finditer(_size(page.get("name") or "")))
+    return m[-1].group(0) if m else ""
+
+
+def same_page(slug: str) -> str:
+    """One address for one product however stores space its name: "oppo-reno16f-256gb" and "oppo-reno-16f-256gb"
+    were two pages of one phone (live 2026-12-27)."""
+    return slug.replace("-", "")
+
+
 # what each section's products are (words of the LLM's English "kind"); a section not here takes any kind
 KINDS = {
     "phones": ("phone", "smartphone", "mobile", "mobile phone", "cell phone"),
@@ -196,10 +234,15 @@ def groups(rows) -> list[dict]:
         # (after the key: only products that would get a page are read word by word)
         if is_accessory(r.get("title") or ""):  # (a "USB C Docking" read as a laptop was the cheapest laptop page)
             continue
+        if other_size(r.get("title") or "", str(attrs.get("size") or "")):  # read when the title named another size
+            continue
         if said_used(r.get("title") or ""):
             key = (key[0][:90 - len(USED_END)].rstrip("-") + USED_END, key[1][:115] + " Used")
-        g = by.setdefault(key[0], {"slug": key[0], "names": Counter(), "category": Counter(), "rows": [],
-                                   "brand": attrs.get("brand")})
+        g = by.setdefault(same_page(key[0]), {"slug": key[0], "names": Counter(), "category": Counter(), "rows": [],
+                                              "brand": attrs.get("brand"), "size": str(attrs.get("size") or "")})
+        # the spaced way of writing the name gives the address, whichever store came first (it never flips)
+        if (key[0].count("-"), key[0]) > (g["slug"].count("-"), g["slug"]):
+            g["slug"] = key[0]
         g["names"][key[1]] += 1
         g["category"][cat] += 1
         g["rows"].append(r)
@@ -216,7 +259,7 @@ def groups(rows) -> list[dict]:
                 picked.append(r)
         cat = g["category"].most_common(1)[0][0]
         out.append({"slug": g["slug"], "name": g["names"].most_common(1)[0][0], "brand": g["brand"], "category": cat,
-                    "rows": picked, "stores": len(per_store)})
+                    "rows": picked, "stores": len(per_store), "size": g["size"]})
     rank = {c: i for i, c in enumerate(CATEGORY_ORDER)}
     out.sort(key=lambda g: (-min(g["stores"], 3), rank.get(g["category"], len(rank)), -len(g["rows"]), g["slug"]))
     return out
@@ -300,6 +343,7 @@ async def build(limit: int = MAX_PAGES) -> dict:
     # time: only those that get a page are kept (the whole list as dicts ran the server out of memory, 2026-12-22)
     todo = await asyncio.to_thread(lambda: spread(groups(db.catalog_since_iter(mk, since)), limit))
     picks, owner = [], {}
+    sizes = {g["slug"]: g.get("size") or "" for g in todo}
     for g in todo:
         for r in g["rows"]:
             owner[r["url"]] = g["slug"]
@@ -313,7 +357,8 @@ async def build(limit: int = MAX_PAGES) -> dict:
     now = time.time()
     checked: dict[str, list[dict]] = {}
     for p in shown:
-        checked.setdefault(owner[p.url], []).append(_offer(p, now))
+        if not other_size(p.title, sizes.get(owner[p.url], "")):  # (its page may show another option now)
+            checked.setdefault(owner[p.url], []).append(_offer(p, now))
     tried, ok = Counter(p.store for p in picks), Counter(p.store for p in shown)
     made = 0
     for g in todo:
@@ -418,9 +463,19 @@ def sane(offers: list[dict]) -> list[dict]:
 def fresh_offers(page: dict, now: float | None = None) -> list[dict]:
     """The page's offers whose check is recent enough to show their price (wild prices left out: sane; a second-hand
     offer only on a second-hand page)."""
-    since, used = (now or time.time()) - SHOW_HOURS * 3600, is_used(page)
+    since, used, size = (now or time.time()) - SHOW_HOURS * 3600, is_used(page), page_size(page)
     return sane([o for o in page.get("offers") or []
-                 if (o.get("checked_at") or 0) >= since and said_used(o.get("title") or "") == used])
+                 if (o.get("checked_at") or 0) >= since and said_used(o.get("title") or "") == used
+                 and not other_size(o.get("title") or "", size)])
+
+
+def twin(slug: str, pages_listed: list[dict]) -> str | None:
+    """The listed page of the same product under the address groups() keeps for it (same_page: the spaced spelling),
+    when this address is the other one. The old address then sends shoppers and search engines there (301)."""
+    key, rank = same_page(slug), (slug.count("-"), slug)
+    better = [p["slug"] for p in pages_listed
+              if same_page(p["slug"]) == key and (p["slug"].count("-"), p["slug"]) > rank]
+    return max(better, key=lambda s: (s.count("-"), s)) if better else None
 
 
 def get(slug: str) -> dict | None:
@@ -430,8 +485,14 @@ def get(slug: str) -> dict | None:
 def listed() -> list[dict]:
     """Every product page with an offer checked recently enough to show (the sitemap and the /p list)."""
     since = time.time() - SHOW_HOURS * 3600
-    return [p for p in db.product_pages(market.current().code, since)
-            if fresh_offers(p) and specific(_named_line(p)) and named_page(p) and p["category"] in _sections_ok(p)]
+    shown = [p for p in db.product_pages(market.current().code, since)
+             if fresh_offers(p) and specific(_named_line(p)) and named_page(p) and p["category"] in _sections_ok(p)]
+    kept: dict[str, str] = {}  # one address per product (same_page): the one groups() keeps
+    for p in shown:
+        k = same_page(p["slug"])
+        if k not in kept or (p["slug"].count("-"), p["slug"]) > (kept[k].count("-"), kept[k]):
+            kept[k] = p["slug"]
+    return [p for p in shown if kept[same_page(p["slug"])] == p["slug"]]
 
 
 def named_page(page: dict) -> bool:
