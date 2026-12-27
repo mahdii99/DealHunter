@@ -33,6 +33,10 @@ def _condition(d: dict) -> str | None:
         if k in ("tags", "condition", "itemCondition", "product_type", "type", "badges", "labels", "name", "title",
                  "collections", "category"):
             texts.append(json.dumps(v, ensure_ascii=False) if not isinstance(v, str) else v)
+    offers = d.get("offers")
+    offers = offers[0] if isinstance(offers, list) and offers else offers
+    if isinstance(offers, dict) and isinstance(c := offers.get("itemCondition"), str) and "new" not in c.lower():
+        texts.append(c)  # (schema.org puts it on the offer; "new" there never hides a title that says "used")
     blob = " ".join(texts).lower()
     if "newcondition" in blob.replace(" ", ""):
         return None

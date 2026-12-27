@@ -31,7 +31,7 @@ from urllib.parse import quote_plus, unquote, urlparse
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
 
-from . import answer_lang, buybox, delivery, devicespecs, netguard, pricemodel
+from . import ads, answer_lang, buybox, delivery, devicespecs, netguard, pricemodel
 from . import cards as cards_mod
 from . import brands as local_brands, catalog, coupons, db, fetchers, judgemodel, llm, market, noon_index, optionlearn, recipes, shelf, storesearch, trust, websearch
 from . import extract as extract_mod
@@ -4132,6 +4132,8 @@ def _unsure(p: Product) -> str:
     marked as a doubtful model, and the first card's size wasn't confirmed)."""
     if _doubtful(p):
         return "إنه أصلي وجديد"
+    if p.seller_ad:
+        return "إن الإعلان لسه ساري"
     if p.unconfirmed:
         return "الموديل"
     if _size_unsure(p):
@@ -6755,6 +6757,25 @@ async def _shopify_live(client: httpx.AsyncClient, sem: asyncio.Semaphore, todo:
     return out
 
 
+SELLER_AD_NOTE = "إعلان من بائع على موقع بيع وشراء، مش متجر: كلّمه واتأكد إنه لسه موجود، وعاينه قبل ما تدفع"
+
+
+def _ad_on_page(p: Product, page: str) -> bool:
+    """Marks an offer whose page is one seller's ad (app/ads.py). False when the ad is too old to be shown: its page
+    still shows the price, but the item is most likely sold."""
+    if not ads.is_ad(page):
+        return True
+    age = ads.age_days(page)
+    if age is not None and age > ads.MAX_DAYS:
+        log.info("agent: %s: an ad from %d days ago, not shown", p.store, age)
+        return False
+    p.seller_ad, p.best_deal = True, False
+    if p.condition is None:
+        p.condition = "used" if "UsedCondition" in page or _WANTS_USED.search(_fold(extract_mod._visible_text(page))) else "maybe used"
+    _add_note(p, SELLER_AD_NOTE)
+    return True
+
+
 async def _verify_stock(picks: list[Product], options: str = "", patient: bool = False,
                         quick: bool = False, use_llm: bool = True, take_moved: bool = False,
                         on_checked=None) -> tuple[list[Product], int]:
@@ -6845,6 +6866,8 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
 
         def check_page(p: Product, res) -> None:  # CPU work: in a worker thread, the server keeps answering
             products, html = res
+            if not _ad_on_page(p, html):
+                return
             _feature_on_page(p, html)
             _specs_on_page(p.url, p.title, html)
             _delivery_on_page(p.url, html)
@@ -7007,7 +7030,7 @@ async def _verify_stock(picks: list[Product], options: str = "", patient: bool =
                         continue
                     if extract_mod._page_says_sold_out(text, text, p.title):
                         sold.add(id(p))
-                    else:
+                    elif _ad_on_page(p, text):
                         to_read.append((p, text))
             await asyncio.to_thread(check_copies)
     if not use_llm:  # (today's deals list) no LLM call at all: its free daily quota is kept for shoppers' searches

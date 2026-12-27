@@ -61,7 +61,9 @@ class OfferCard extends StatelessWidget {
       if (p['best_deal'] == true) const Badge2('أحسن عرض', kind: BadgeKind.deal),
       if ((p['variant'] ?? '').toString().isNotEmpty) Badge2(p['variant'].toString()),
       if (p['condition'] != null) Badge2(_cond[p['condition']] ?? p['condition'].toString(), kind: BadgeKind.warn),
-      if (p['trusted'] == true)
+      if (p['seller_ad'] == true)
+        const Badge2('إعلان من بائع', kind: BadgeKind.warn)
+      else if (p['trusted'] == true)
         const Badge2('متجر مشهور', kind: BadgeKind.ok)
       else if (score >= 60)
         Badge2('متجر موثوق ${pct(score)}', kind: BadgeKind.ok)
@@ -69,9 +71,9 @@ class OfferCard extends StatelessWidget {
         Badge2('ثقة متوسطة ${pct(score)}')
       else
         const Badge2('متجر غير مؤكد', kind: BadgeKind.warn),
-      if (p['verified'] == true)
+      if (p['seller_ad'] != true && p['verified'] == true)
         const Badge2('متوفر، اتأكدنا', kind: BadgeKind.ok)
-      else if (p['verified'] == false)
+      else if (p['seller_ad'] != true && p['verified'] == false)
         const Badge2('اتأكد إنه متوفر', kind: BadgeKind.warn),
       if ((p['option'] ?? '').toString().isNotEmpty)
         p['option_ok'] == true
