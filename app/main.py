@@ -5354,6 +5354,8 @@ async def product_page(slug: str = UrlPart(..., max_length=100, pattern="^[a-z0-
         raise HTTPException(404, "مفيش صفحة للمنتج ده")
     if not pages.named_page(page):  # an old page that gathered different products under one address
         raise HTTPException(410, "الصفحة دي اتشالت")
+    if to := pages.twin(slug, await _db(pages.listed, default=[]) or []):
+        return RedirectResponse(f"/p/{to}", status_code=301)  # the same product under its kept address
     page = await pages.refresh(page, wait=not is_bot(request))  # checked over an hour ago: its store pages are opened again
     urls = [o["url"] for o in pages.fresh_offers(page)]
     hist = await _db(db.histories, urls, time.time() - 90 * 86400, default={}) if urls else {}
@@ -6591,6 +6593,8 @@ async def english_product(slug: str = UrlPart(..., max_length=100, pattern="^[a-
         raise HTTPException(404, "No page for this product")
     if not pages.named_page(page):  # an old page that gathered different products under one address
         raise HTTPException(410, "This page was removed")
+    if to := pages.twin(slug, await _db(pages.listed, default=[]) or []):
+        return RedirectResponse(f"/en/p/{to}", status_code=301)  # the same product under its kept address
     page = await pages.refresh(page, wait=not is_bot(request))
     offers = pages.fresh_offers(page)
     hist = (await _db(db.histories, [o["url"] for o in offers], time.time() - 90 * 86400, default={}) if offers else {}) or {}
