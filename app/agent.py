@@ -10,6 +10,7 @@
 Fallbacks: no search key -> the built-in direct stores (app.stores); no LLM key -> simple rules.
 """
 import asyncio
+import contextlib
 from collections import OrderedDict
 import copy
 from dataclasses import fields, replace as _replace
@@ -1278,7 +1279,7 @@ READER_SHORT = 6         # ... this much
 async def _within(seconds: float, coros: list, more: tuple[float, list[bool]] | None = None) -> list:
     """Run all, wait at most `seconds`; anything not done by then counts as a TimeoutError result.
     `more`: (extra seconds, which ones): those still running at the deadline get that much longer, the others don't."""
-    tasks = [asyncio.ensure_future(c) for c in coros]
+    tasks = [fetchers._owned(asyncio.ensure_future(c)) for c in coros]
     if not more or not tasks:
         return await _results(seconds, tasks)
     extra, which = more
@@ -2686,26 +2687,44 @@ async def _open_page(client: httpx.AsyncClient, sem: asyncio.Semaphore, url: str
     # the store's crawler rules apply to our own requests too, not only to the reader service (cached per site)
     if not await asyncio.wait_for(fetchers.robots_allows(client, url), timeout=PAGE_TIMEOUT):
         raise RobotsDisallowed(fetchers.robots_reason(url))
-    async with _host_sem(url), sem:  # (its site's turn first: no shared slot held while it waits)
-        # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
-        try:
-            r = await asyncio.wait_for(_get_page(client, url, host, timeout), timeout=timeout)
-        except (asyncio.TimeoutError, httpx.TimeoutException):
-            if patient:
+    # background work (price pages, deals): only a few store pages held in memory at once, from download to parsed.
+    # A batch of 25 pages downloaded together waited for the 2 parse slots with every page (up to 3 MB, more as a
+    # Python string) in memory, next to the price list: Render's 512 MB ran out as the price pages job began
+    # (2026-12-22 20:21 and 2026-12-27 00:01 UTC). Shoppers' pages don't wait for these slots.
+    async with (_background_pages() if llm.in_background() else contextlib.nullcontext()):
+        async with _host_sem(url), sem:  # (its site's turn first: no shared slot held while it waits)
+            # one page gets PAGE_TIMEOUT in all (a site that sends a trickle never ends a read timeout)
+            try:
+                r = await asyncio.wait_for(_get_page(client, url, host, timeout), timeout=timeout)
+            except (asyncio.TimeoutError, httpx.TimeoutException):
+                if patient:
+                    raise
+                host["timeouts"] += 1
+                if host["timeouts"] >= HOST_SLOW_AFTER:
+                    host["slow_until"] = time.time() + HOST_SLOW_SECONDS
+                    log.info("web: %s timed out %d times in a row: reader service only for %d min", trust.domain(url),
+                             host["timeouts"], HOST_SLOW_SECONDS // 60)
                 raise
-            host["timeouts"] += 1
-            if host["timeouts"] >= HOST_SLOW_AFTER:
-                host["slow_until"] = time.time() + HOST_SLOW_SECONDS
-                log.info("web: %s timed out %d times in a row: reader service only for %d min", trust.domain(url),
-                         host["timeouts"], HOST_SLOW_SECONDS // 60)
-            raise
-    host["timeouts"] = 0
-    r.raise_for_status()
-    host["opened"], host["slow_until"] = True, 0.0  # it answered in time: no longer a slow site
-    # reading a page is CPU work: in a worker thread, so the server keeps answering (Render's health check gives
-    # 5 s; 20 pages parsed on the event loop of a free instance's slow CPU went past that, live 2026-11-28)
-    async with _parse_sem():  # (a page whose caller gave up while it waited here is never parsed)
-        return await asyncio.to_thread(_parse_page, url, r)
+        host["timeouts"] = 0
+        r.raise_for_status()
+        host["opened"], host["slow_until"] = True, 0.0  # it answered in time: no longer a slow site
+        # reading a page is CPU work: in a worker thread, so the server keeps answering (Render's health check gives
+        # 5 s; 20 pages parsed on the event loop of a free instance's slow CPU went past that, live 2026-11-28)
+        async with _parse_sem():  # (a page whose caller gave up while it waited here is never parsed)
+            return await asyncio.to_thread(_parse_page, url, r)
+
+
+BACKGROUND_PAGES_AT_ONCE = 6  # background store pages in memory at the same time (download + parse)
+_BG_PAGE_SEMS: dict[int, asyncio.Semaphore] = {}
+
+
+def _background_pages() -> asyncio.Semaphore:  # one per event loop (the tests start several)
+    key = id(asyncio.get_running_loop())
+    if key not in _BG_PAGE_SEMS:
+        if len(_BG_PAGE_SEMS) > 50:
+            _BG_PAGE_SEMS.clear()
+        _BG_PAGE_SEMS[key] = asyncio.Semaphore(BACKGROUND_PAGES_AT_ONCE)
+    return _BG_PAGE_SEMS[key]
 
 
 # Parts of a page no reader looks at: style sheets, comments, drawings, and scripts that are only code (no product
@@ -3400,7 +3419,7 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         first = worth_reading(unread, MAX_LLM_PAGES) if llm.available() else []
         if first:
             log.info("web: LLM reading %s", [trust.domain(u) for u, _ in first])
-        first_tasks = [asyncio.ensure_future(read_one(u, h)) for u, h in first]
+        first_tasks = [fetchers._owned(asyncio.ensure_future(read_one(u, h))) for u, h in first]
         later: list[tuple[str, str]] = []
         # pages we couldn't open but the search service already crawled: read its copy, no reader service needed
         have = [u for u in failed if u in crawled]
@@ -3415,9 +3434,9 @@ async def _web_find(web_queries: list[str], seed: list[dict] | None = None,
         # check; Amazon answered with its robot check, so one store was left). One more try each, side by side with
         # the reader service, now that the big pages are done
         again = [u for u in timed_out if not trust.is_known(u)][:RETRY_PAGES]
-        retry = asyncio.ensure_future(_within(RETRY_DEADLINE, [_fetch_page(client, asyncio.Semaphore(RETRY_PAGES), u,
+        retry = fetchers._owned(asyncio.ensure_future(_within(RETRY_DEADLINE, [_fetch_page(client, asyncio.Semaphore(RETRY_PAGES), u,
                                                                            timeout=RETRY_DEADLINE, even_slow=True)
-                                                               for u in again])) if again else None
+                                                               for u in again]))) if again else None
         if failed and llm.available():
             # the reader service gets part of the reading time and returns what it has by then; the LLM needs the rest
             failed = [u for u, _ in worth_reading([(u, "") for u in failed], MAX_READER_PAGES)]
