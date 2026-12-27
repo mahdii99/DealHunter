@@ -406,6 +406,7 @@ class _Store:
         if conn is None:
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             conn = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
+            conn.create_function("md5", 1, _md5, deterministic=True)  # Postgres has it built in (seeded shuffles)
             conn.executescript(_SCHEMA.format(ID="INTEGER PRIMARY KEY", FLOAT="REAL"))
             for stmt in _ADDED_COLUMNS:
                 try:
@@ -1362,6 +1363,11 @@ def add_event(kind: str, client: str, member: bool = False, **fields) -> None:
         _db.run("DELETE FROM events WHERE at < ?", (now - EVENTS_DAYS * 86400,))
 
 
+def _md5(text) -> str:
+    import hashlib
+    return hashlib.md5(str(text).encode()).hexdigest()
+
+
 def _rows(sql: str, args: tuple, names: str) -> list[dict]:
     return [dict(zip(names.split(), r)) for r in _db.run(sql, args)]
 
@@ -1798,10 +1804,13 @@ BRAND_OTHER_GENDER = {"women": "men", "men": "women"}
 
 def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "", gender: str = "", size: str = "",
                         max_price: float | None = None, domain: str = "", limit: int = 120,
-                        order: str = "new", unisex: bool = False, season: str = "", skip: int = 0) -> list[dict]:
+                        order: str = "new", unisex: bool = False, season: str = "", skip: int = 0,
+                        seed: int | None = None, featured: tuple[str, ...] = ()) -> list[dict]:
     """Brand products seen since `since` that have all of these title words, the kind, gender (a men's search
     shows unisex too), season (with the ones worn all year), size for sale, price cap and shop asked for; `skip`
-    leaves out that many first ones (a later page)."""
+    leaves out that many first ones (a later page). Order "new" with a `seed`: brands in turn, but which brand and
+    which of its products come first is shuffled by the seed (a new order each visit, the same one across its pages);
+    `featured` shops get two turns in each round."""
     where, args = ["seen_at > ?"], [since]
     for w in words[:6]:
         where.append("LOWER(title) LIKE ?")
@@ -1849,6 +1858,16 @@ def brand_products_find(since: float, words: tuple[str, ...] = (), kind: str = "
     # (the shops are read in no fixed order): by name, the brands starting with A led every page
     # products the shop gave no picture last (an empty box among photos looks broken, live 2026-12-23)
     bare = "CASE WHEN COALESCE(image, '') = '' THEN 1 ELSE 0 END"
+    if seed is not None:
+        # every visit sees other brands and products first (mahdy 2026-12-27: the same order each visit showed a
+        # returning shopper only what they saw before); md5 of url/domain + seed is the same in SQLite and Postgres
+        feat = [d for d in featured if d][:20]
+        turn = (f"CASE WHEN domain IN ({', '.join('?' * len(feat))}) THEN (turn + 1) / 2 ELSE turn END" if feat else "turn")
+        inner = list(args)
+        return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY {bare}, "
+                     f"md5(url || CAST(? AS TEXT))) AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t "
+                     f"ORDER BY {bare}, {said}{turn}, md5(domain || CAST(? AS TEXT)) LIMIT ? OFFSET ?",
+                     (str(seed), *inner, *feat, str(seed), limit, skip), _BP_COLS)
     return _rows(f"SELECT {cols} FROM (SELECT {cols}, ROW_NUMBER() OVER (PARTITION BY domain ORDER BY {bare}, seen_at DESC, url) "
                  f"AS turn FROM brand_products WHERE {' AND '.join(where)}) AS t ORDER BY {bare}, {said}turn, seen_at DESC, domain "
                  "LIMIT ? OFFSET ?", (*args, limit, skip), _BP_COLS)

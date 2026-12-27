@@ -13,6 +13,7 @@ import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import secrets
 import sys
@@ -3591,10 +3592,21 @@ def admin_brand_action(domain: str, action: str, request: Request):
 _BRANDS_PAGE: dict = {}
 BRANDS_PAGE_SECONDS = 600  # the products change twice a day: one page per filter is kept this long
 BRANDS_PER_PAGE = 60
+BRANDS_ORDERS = 24  # orders a first visit picks from at random (each one's pages stay cached; a next page keeps its seed)
+
+
+def _brands_seed(seed: str, sort: str, look: str) -> str:
+    """The shuffle of this visit's "every brand in turn" order: the one its earlier page used, else a new one at random
+    (mahdy 2026-12-27: a returning shopper must see other brands and products first). Not for prices or a photo."""
+    if sort not in ("", "new") or look:
+        return ""
+    if re.fullmatch(r"\d{1,4}", seed or ""):
+        return seed
+    return str(secrets.randbelow(BRANDS_ORDERS) + 1)
 
 
 async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: str, sort: str, page: int,
-                       look: str, season: str = "") -> tuple[list[dict], dict, list[dict], dict]:
+                       look: str, season: str = "", seed: str = "") -> tuple[list[dict], dict, list[dict], dict]:
     """The products the /brands page (and the app's brands tab, /api/brands) shows for these filters: (rows, facets,
     brands listed, the filters as applied). What's typed in the search box counts as filters too."""
     q = " ".join(q.split())[:60]
@@ -3607,6 +3619,8 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
     sort = sort if sort in ("new", "cheap", "dear") else "new"
     page = min(max_(1, page), 50)
     look = look if re.fullmatch(r"[\w-]{6,20}", look or "") else ""
+    seed = _brands_seed(seed, sort, look)
+    shuffle = dict(seed=int(seed), featured=brands.FEATURED) if seed else {}
     if look in _LOOKS_COMING:  # opened before its list was ready (the chat's link): wait for it
         try:
             await asyncio.wait_for(asyncio.shield(_LOOKS_COMING[look]), 30)
@@ -3645,11 +3659,12 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
         # only this page's products (+1 to know a next page exists) come from the database: crawlers walk page 50,
         # and reading every earlier page's products too sent thousands of rows for 60 shown
         skip = BRANDS_PER_PAGE * (page - 1)
-        rows = db.brand_products_find(since, words, max_price=top, limit=BRANDS_PER_PAGE + 1, order=sort, skip=skip, **pick)
+        rows = db.brand_products_find(since, words, max_price=top, limit=BRANDS_PER_PAGE + 1, order=sort, skip=skip,
+                                      **shuffle, **pick)
         if not rows and words:  # a word no title has (often Arabic, "اسود"): the rest of the search still answers
             said["loose"] = True
             rows = db.brand_products_find(since, (), max_price=top, limit=BRANDS_PER_PAGE + 1, order=sort, skip=skip,
-                                          **pick)
+                                          **shuffle, **pick)
         # the pages slice rows[skip:skip + BRANDS_PER_PAGE] and count len(rows) for "more": the earlier pages' places
         # are held by this page's first product (only its brand picture is ever read from them)
         rows = rows[:1] * skip + rows if rows else rows
@@ -3665,22 +3680,25 @@ async def _brands_find(q: str, kind: str, g: str, size: str, max: str, brand: st
              size=said.get("size", size),
              max=max if top else "", brand=said.get("domain", brand), sort=sort,
              loose=" ".join(said.get("words") or []) if said.get("loose") else "",
-             hist=said.get("hist") or {}, look=look, look_gone=bool(said.get("look_gone")), page=page)
+             hist=said.get("hist") or {}, look=look, look_gone=bool(said.get("look_gone")), page=page, seed=seed)
     return rows, facets, listed, f
 
 
 @app.get("/brands")
 async def brands_page(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
-                      brand: str = "", sort: str = "new", page: int = 1, look: str = "", season: str = ""):
+                      brand: str = "", sort: str = "new", page: int = 1, look: str = "", season: str = "", seed: str = ""):
     """Egyptian local clothing brands in one place: every product with its price and sizes for sale, read from the
     brand's own shop (app/brands.py). Filters are a plain form (works with no script, and search engines read it)."""
     site = _site(request)
-    key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season)
+    # a visit with no order of its own gets a new one each time: never kept by the browser or Render's edge
+    cache = "public, max-age=600" if seed or sort not in ("", "new") else "private, no-cache"
+    seed = _brands_seed(seed, sort, look)
+    key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season, seed)
     hit = _BRANDS_PAGE.get(key)
     if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
         return Response(_with_sponsored(hit[1], await _spots("brands")), media_type="text/html; charset=utf-8",
-                        headers={"Cache-Control": "public, max-age=600"})
-    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
+                        headers={"Cache-Control": cache})
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page)
     if len(_BRANDS_PAGE) > 400:
@@ -3690,19 +3708,22 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     if look:  # one shopper's photo: not a page for search engines, nor for shared caches
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})
-    return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "public, max-age=600"})
+    return Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": cache})
 
 
 @app.get("/en/brands")
 async def english_brands(request: Request, q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "",
-                         brand: str = "", sort: str = "new", page: int = 1, look: str = "", season: str = ""):
+                         brand: str = "", sort: str = "new", page: int = 1, look: str = "", season: str = "",
+                         seed: str = ""):
     """The local brands page in English: same products and filters as /brands."""
     site = _site(request)
-    key = ("en", " ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season)
+    cache = "public, max-age=600" if seed or sort not in ("", "new") else "private, no-cache"
+    seed = _brands_seed(seed, sort, look)
+    key = ("en", " ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season, seed)
     hit = _BRANDS_PAGE.get(key)
     if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return _html(hit[1])
-    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
+        return _html(hit[1], cache)
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page, "en")
     if len(_BRANDS_PAGE) > 400:
@@ -3711,17 +3732,20 @@ async def english_brands(request: Request, q: str = "", kind: str = "", g: str =
     if look:
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})
-    return _html(html)
+    return _html(html, cache)
 
 
 @app.get("/api/brands")
 async def brands_api(q: str = "", kind: str = "", g: str = "", size: str = "", max: str = "", brand: str = "",
-                     sort: str = "new", page: int = 1, look: str = "", season: str = ""):
-    """The /brands page as data, for the phone app's brands tab: the same products, filters and choices."""
-    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season)
+                     sort: str = "new", page: int = 1, look: str = "", season: str = "", seed: str = ""):
+    """The /brands page as data, for the phone app's brands tab: the same products, filters and choices. The answer's
+    "seed" goes back with the next page (the same shuffled order)."""
+    cache = ("private, max-age=300" if look else "public, max-age=300" if seed or sort not in ("", "new")
+             else "private, no-cache")
+    rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     got = await asyncio.to_thread(_brands_data, rows, facets, listed, f, page)
-    return JSONResponse(got, headers={"Cache-Control": "private, max-age=300" if look else "public, max-age=300"})
+    return JSONResponse(got, headers={"Cache-Control": cache})
 
 
 max_ = max  # (the /brands page's "max" price filter shadows max() inside it)
@@ -3751,9 +3775,13 @@ def _brands_choices(facets: dict, listed: list[dict], lang: str = "ar") -> tuple
 FACE_WIDTH = 160  # pixels: a brand's round picture is ~64 wide
 
 
-def _brand_faces(rows: list[dict], shops: dict, facets: dict) -> list[dict]:
-    """The brands as round avatars (like stories), most products first: each one's picture is its first product in
-    this list, else any of its products; a brand with none shows its initial."""
+BRAND_FEATURED_FRONT = 3  # a featured brand's avatar lands among this many first ones
+
+
+def _brand_faces(rows: list[dict], shops: dict, facets: dict, seed: str = "") -> list[dict]:
+    """Every brand as a round avatar (like stories): in the visit's shuffled order (each brand gets its turn in front,
+    mahdy 2026-12-27; a featured one among the first few), else most products first. Each one's picture is its first
+    product in this list, else any of its products; a brand with none shows its initial."""
     pic: dict[str, str] = {d: brands.small_image(u, FACE_WIDTH) for d, u in (facets.get("faces") or {}).items() if u}
     seen: set[str] = set()
     for r in rows:
@@ -3761,8 +3789,14 @@ def _brand_faces(rows: list[dict], shops: dict, facets: dict) -> list[dict]:
             seen.add(r["domain"])
             pic[r["domain"]] = brands.small_image(r["image"], FACE_WIDTH)
     counts = facets.get("shops", {})
-    return [{"v": d, "name": shops[d]["name"], "n": n, "image": pic.get(d, "")}
-            for d, n in sorted(counts.items(), key=lambda x: -x[1]) if d in shops and n][:40]
+    order = sorted((d for d, n in counts.items() if d in shops and n), key=lambda d: (-counts[d], d))
+    if seed:
+        rng = random.Random(f"faces{seed}")
+        rng.shuffle(order)
+        for d in [d for d in order if d in brands.FEATURED]:
+            order.remove(d)
+            order.insert(rng.randrange(min(BRAND_FEATURED_FRONT, len(order) + 1)), d)
+    return [{"v": d, "name": shops[d]["name"], "n": counts[d], "image": pic.get(d, "")} for d in order]
 
 
 def _brand_card(r: dict, shops: dict, hist: dict, now: float) -> dict:
@@ -3780,7 +3814,7 @@ def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, pa
     """/api/brands: the page's products and choices as data (the app draws them itself)."""
     shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed)
     more = len(rows) > BRANDS_PER_PAGE * page
-    faces = _brand_faces(rows, shops, facets)
+    faces = _brand_faces(rows, shops, facets, f.get("seed") or "")
     rows = rows if f.get("look") else rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
     now = time.time()
     out = []
@@ -3792,6 +3826,7 @@ def _brands_data(rows: list[dict], facets: dict, listed: list[dict], f: dict, pa
                     "hours": c["hours"]})
     return {"products": out, "more": more, "page": page,
             "filters": {k: f.get(k) or "" for k in ("q", "kind", "g", "season", "size", "max", "brand", "sort", "look")},
+            "seed": f.get("seed") or "",
             "loose": f.get("loose") or "", "look_gone": bool(f.get("look_gone")),
             "kinds": [{"v": k, "name": t} for k, t in kinds],
             "genders": [{"v": k, "name": v} for k, v in brands.GENDER_NAMES.items()],
@@ -3821,7 +3856,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
         return arabic if ar else eng
     shops, insta, kinds, sizes, shop_opts = _brands_choices(facets, listed, lang)
     more = len(rows) > BRANDS_PER_PAGE * page
-    faces = _brand_faces(rows, shops, facets)
+    faces = _brand_faces(rows, shops, facets, f.get("seed") or "")
     rows = rows[BRANDS_PER_PAGE * (page - 1):BRANDS_PER_PAGE * page]
     now = time.time()
     cards = []
@@ -4162,7 +4197,8 @@ async def deals_api():
     # the phone app shows the same tabs and section names as /deals: whether we measured the discount ourselves
     # (deals.proven) and the section's Arabic name come with each deal. Same order and numbers as the page: the real
     # deals (💯) first, with the price we saw ourselves as "before" (never the store's crossed-out number)
-    return {**got, "deals": await asyncio.to_thread(_deals_for_app, got.get("deals") or [])}
+    return JSONResponse({**got, "deals": await asyncio.to_thread(_deals_for_app, got.get("deals") or [], random.Random())},
+                        headers={"Cache-Control": "private, no-cache"})
 
 
 _TOP_DEALS: dict = {}
@@ -4197,9 +4233,11 @@ TOP_FIELDS = {"title", "url", "image", "price", "was", "was_from", "pct", "kind"
               "checked_at", "proven", "sure", "store", "store_name", "store_en"}
 
 
-def _deals_for_app(rows: list[dict]) -> list[dict]:
+def _deals_for_app(rows: list[dict], rng=None) -> list[dict]:
+    """The app's deals tab: the page's cards, in a new order each visit like the page (rng None: the list's own)."""
     now = time.time()
-    return [_deal_for_app(d, now) for d in deals.sure_first(rows)]
+    out = [_deal_for_app(d, now) for d in deals.sure_first(rows)]
+    return [out[i] for i in _visit_order([_deal_weight(d) for d in out], rng)] if rng else out
 
 
 def _deal_for_app(d: dict, now: float) -> dict:
@@ -4232,11 +4270,12 @@ async def deals_page(request: Request):
     _deals_later(got)
     key = (got.get("checked_at"), len(got.get("deals") or []), site)
     if _DEALS_PAGE.get("key") != key:  # the list changes twice a day: the page is made once per list, off the loop
-        _DEALS_PAGE.update(key=key, html=await asyncio.to_thread(_deals_html, got, site))
+        _DEALS_PAGE.update(key=key, parts=await asyncio.to_thread(_deals_parts, got, site))
     _remember_deals(got)
-    # an empty list is never kept by the browser or Render's edge: the next visit gets the list once it's there
-    cache = "public, max-age=600" if got.get("deals") else "no-store"
-    return Response(_with_sponsored(_DEALS_PAGE["html"], await _spots("deals")), media_type="text/html; charset=utf-8",
+    # each visit puts the cards in a new order (_deals_join), so no browser or edge keeps the page; an empty list is
+    # never kept either: the next visit gets the list once it's there
+    cache = "private, no-cache" if got.get("deals") else "no-store"
+    return Response(_with_sponsored(_deals_join(_DEALS_PAGE["parts"], random.Random()), await _spots("deals")), media_type="text/html; charset=utf-8",
                     headers={"Cache-Control": cache})
 
 
@@ -5925,7 +5964,46 @@ MIN_PROVEN_SHOWN = 12  # fewer deals we measured ourselves than this: the page o
 
 
 def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
-    """Today's deals page; lang "en": the same cards in English (/en/deals)."""
+    """Today's deals page; lang "en": the same cards in English (/en/deals). In the list's own order (the routes
+    shuffle each visit: _deals_join)."""
+    return _deals_join(_deals_parts(got, site, lang), None)
+
+
+GRID_SPOT = "\x00GRID\x00"
+
+
+def _deal_weight(d: dict) -> float:
+    """How strongly a deal pulls to the front of a visit's shuffled order: the real deals we watched drop (💯) most,
+    then our own measured ones, then the stores' claims."""
+    return 4.0 if d.get("sure") else 2.0 if d.get("real") or d.get("kind") == "drop" else 1.5 if d.get("proven") else 1.0
+
+
+def _visit_order(weights: list[float], rng) -> list[int]:
+    """A new order for each visit (mahdy 2026-12-27: a returning shopper saw the same deals first every time): a
+    weighted shuffle, so the strongest deals still come up front more often, but every one gets its turn."""
+    return sorted(range(len(weights)), key=lambda i: -(rng.random() ** (1 / max(weights[i], 0.1))))
+
+
+def _deals_join(parts: tuple, rng) -> str:
+    """The deals page from its made parts, with the cards in this visit's order (rng None: the list's own order).
+    The first page of the default tab is shown before the script runs; the rest wait hidden (a phone laid out all
+    700 cards, then the script hid most of them)."""
+    page, cards, weights, kd = parts
+    if not cards:
+        return page
+    order = _visit_order(weights, rng) if rng else range(len(cards))
+    out, shown_first = [], 0
+    for n, i in enumerate(order):
+        c = cards[i]
+        fits = kd == "all" or 'data-k="ok"' in c
+        shown_first += fits
+        out.append(c.replace("{HIDE}", "" if fits and shown_first <= DEALS_FIRST_PAGE else " hidden", 1)
+                   .replace("{I}", str(n), 1))
+    return page.replace(GRID_SPOT, "".join(out), 1)
+
+
+def _deals_parts(got: dict, site: str, lang: str = "ar") -> tuple:
+    """The deals page with a spot for its cards, the cards, their weights and the tab the page opens on."""
     from html import escape as e
     from urllib.parse import quote
     ar = lang != "en"
@@ -5939,7 +6017,8 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
     # the deals we are sure of first (shoes and cosmetics first among them): the page's promise
     rows = deals.sure_first(got.get("deals") or [])
     n_store = n_sure = 0
-    for i, (d, f) in enumerate(zip(rows, deals.facets(rows))):
+    weights: list[float] = []
+    for d, f in zip(rows, deals.facets(rows)):
         dom = coupons.domain_of(d["url"])
         stores[dom] = ((coupons.store_name(dom) if dom in coupons.STORE_NAMES else d["store"]) if ar
                        else english.store(d["url"], d["store"]))
@@ -5948,6 +6027,7 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
         if held:  # what we saw ourselves on this page, never the store's crossed-out number
             n_sure += 1
             d = {**d, "was": held["was"], "pct": held["pct"], "was_from": "seen"}
+        weights.append(_deal_weight({**d, "sure": held, "proven": deals.proven(d)}))
         ours = d.get("was_from") == "ours"  # the store shows no "before" price: ours isn't crossed out as if it were
         sure = bool(held) or deals.proven(d)  # we measured it: only then the big "-N%", the crossed-out price and "you save X"
         days = round((held["dropped"] - held["since"]) / 86400) if held else 0
@@ -5997,7 +6077,7 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
         hist = (f'<div class="acts">{hist}<a class="wa" href="https://wa.me/" data-m="{e(msg)}" target="_blank" '
                 f'rel="noopener" aria-label="{L("ابعته لحد على واتساب", "Send it on WhatsApp")}">{WA_USE}</a></div>')
         cards.append(
-            f'<div class="deal"{{HIDE}} data-i="{i}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
+            f'<div class="deal"{{HIDE}} data-i="{{I}}" data-store="{e(dom)}" data-cat="{e(d["category"])}" '
             f'data-brand="{e(f["brand"])}" data-bn="{e(f["brand_name"])}" data-price="{d["price"]:.0f}" '
             f'data-pct="{d["pct"]}" data-save="{save:.0f}" data-q="{e(q)}" '
             f'data-u="{e(d["url"])}" data-k="{"ok" if sure else "store"}"{" data-sure=1" if held else ""}'
@@ -6014,15 +6094,8 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
             f'<span class="why{" real" if good else ""}">{"✓ " if good else ""}{e(why)}</span>{checked}'
             f'<span class="st">{e(stores[dom])}</span></a>{hist}</div>')
     when = got.get("checked_at")
-    # the first page of the default tab is shown before the script runs; the rest wait hidden (a phone laid out all
-    # 700 cards, then the script hid most of them)
     kd = "ok" if n_store and (len(cards) - n_store >= MIN_PROVEN_SHOWN or n_sure >= MIN_SURE_SHOWN) else "all"
-    shown_first = 0
-    for n, c in enumerate(cards):
-        fits = kd == "all" or 'data-k="ok"' in c
-        shown_first += fits
-        cards[n] = c.replace("{HIDE}", "" if fits and shown_first <= DEALS_FIRST_PAGE else " hidden", 1)
-    body = (f'{WA_SYMBOL if cards else ""}<div class="grid" id="grid">{"".join(cards)}</div>'
+    body = (f'{WA_SYMBOL if cards else ""}<div class="grid" id="grid">{GRID_SPOT if cards else ""}</div>'
             '<button type="button" class="moredeals" id="moredeals" hidden></button>'
             + L('<div class="empty" id="none" hidden>مفيش عروض بالفلاتر دي. <button type="button" class="reset">امسح '
                 'الفلاتر</button> أو <a href="/">دوّر على اللي انت عايزه في كل المتاجر</a>.</div>',
@@ -6076,14 +6149,15 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
                f'<span data-ts="{when:.0f}"></span>. Prices change, so check the store\'s page before you order.</p>')
              if when else "")
     if not ar:
-        return _fill(_shell_en("en/deals", site, "", "deals"),
+        return (_fill(_shell_en("en/deals", site, "", "deals"),
                      "Today's best deals in Egypt: phones and appliances that dropped in price | Catchna",
                      "Today's deals from Amazon, Jumia, B.TECH, Cairo Sales and more: phones, TVs and appliances whose "
                      "price dropped below the last 30 days by our own measure, and store discounts marked as the "
                      "store's number. Every price checked on the store's page.", "Today's best deals in Egypt",
                      "💯 Real deals first: we saw on the same store page that the price was higher for a week or more "
                      "before it dropped. Then products below the lowest price we saw in 30 days, and a tab for the "
-                     "stores' own discounts (the store's number, not our measure).", stamp + tools + body)
+                     "stores' own discounts (the store's number, not our measure).", stamp + tools + body),
+                cards, weights, kd)
     return (_shell("deals", site).replace("{TITLE}", "أحسن العروض النهارده في مصر: موبايلات وأجهزة نزل سعرها | Catchna")
             .replace("{DESC}", "عروض النهارده من أمازون وجوميا وبي تك وكايرو سيلز وغيرهم: موبايلات وشاشات وأجهزة نزل سعرها عن آخر 30 يوم "
                                "بقياسنا إحنا، وخصومات المتاجر مكتوب إنها رقم المتجر. واتأكدنا من سعر كل واحد في صفحة المتجر.")
@@ -6091,7 +6165,7 @@ def _deals_html(got: dict, site: str, lang: str = "ar") -> str:
             .replace("{LEAD}", "💯 العروض الحقيقية الأول: شفنا بعنينا في نفس صفحة المتجر إن سعرها كان أغلى أسبوع أو أكتر "
                               "قبل ما ينزل. بعدها منتجات نزل سعرها عن أقل سعر شفناه في آخر 30 يوم، وتاب لخصومات المتاجر "
                               "(الخصم ده رقم المتجر نفسه، مش قياسنا).")
-            .replace("{BODY}", stamp + tools + body))
+            .replace("{BODY}", stamp + tools + body), cards, weights, kd)
 
 
 def _coupons_html(rows: list[dict], site: str) -> str:
@@ -6517,8 +6591,8 @@ async def english_deals(request: Request):
     _deals_later(got)
     key = (got.get("checked_at"), len(got.get("deals") or []), site)
     if _DEALS_PAGE_EN.get("key") != key:
-        _DEALS_PAGE_EN.update(key=key, html=await asyncio.to_thread(_deals_html, got, site, "en"))
-    return _html(_DEALS_PAGE_EN["html"], "public, max-age=600" if got.get("deals") else "no-store")
+        _DEALS_PAGE_EN.update(key=key, parts=await asyncio.to_thread(_deals_parts, got, site, "en"))
+    return _html(_deals_join(_DEALS_PAGE_EN["parts"], random.Random()), "private, no-cache" if got.get("deals") else "no-store")
 
 
 @app.get("/en/p")

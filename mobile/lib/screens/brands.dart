@@ -88,7 +88,9 @@ class _BrandsScreenState extends State<BrandsScreen> {
       }
     });
     try {
-      final d = await Api.instance.brands({..._f, if (page > 1) 'page': '$page'});
+      // a next page keeps the first page's shuffled order (each visit shows other brands first)
+      final seed = (_d?['seed'] ?? '').toString();
+      final d = await Api.instance.brands({..._f, if (page > 1) 'page': '$page', if (page > 1 && seed.isNotEmpty) 'seed': seed});
       if (!mounted) return;
       final got = (d['products'] as List? ?? []).whereType<Map>().map((m) => m.cast<String, dynamic>());
       setState(() {
