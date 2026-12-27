@@ -203,3 +203,19 @@ def test_background_store_pages_held_in_memory_a_few_at_a_time(monkeypatch):
     top[0] = 0
     asyncio.run(run(False))
     assert top[0] > agent.BACKGROUND_PAGES_AT_ONCE  # a shopper's pages don't wait for those slots
+
+
+def test_near_the_memory_limit_the_log_says_what_runs(monkeypatch, caplog):
+    # out-of-memory restarts left nothing in the log about their cause (2026-12-22..27)
+    monkeypatch.setattr(main, "rss_mb", lambda: 450.0)
+    monkeypatch.setattr(main, "MEMORY_NOTE_EVERY", 0)
+    monkeypatch.setattr(main, "_JOB_STARTED", {"deals": time.time() - 500, "pages": time.time() - 5})
+
+    async def go():
+        watch = asyncio.create_task(main._watch_event_loop())
+        await asyncio.sleep(1.5)
+        watch.cancel()
+    with caplog.at_level("WARNING", logger="uvicorn.error"):
+        asyncio.run(go())
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("memory 450 MB")]
+    assert len(said) >= 1 and "last job pages" in said[0]
