@@ -49,6 +49,9 @@ class Product:
     branch: Optional[str] = None  # the shopper wants a store in a place and this store has a branch there:
     # "فرع في دمياط" (app/places.py)
 
+    seller_ad: bool = False  # one seller's ad on a buy-and-sell site, not a shop (app/ads.py): its card says so, and
+    # never "in stock, checked"
+
     def to_dict(self):
         return asdict(self)
 

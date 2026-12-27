@@ -32,6 +32,14 @@ void main() {
     expect(find.textContaining('لسه بنجمع تاريخ سعره'), findsOneWidget);
   });
 
+  testWidgets('a seller\'s ad says so, never "in stock, checked"', (tester) async {
+    const offer = {'title': 'iPhone XS Max', 'price': 12150, 'store': 'ads.example', 'url': 'https://ads.example/1',
+      'verified': true, 'seller_ad': true, 'condition': 'used'};
+    await tester.pumpWidget(_app(ListView(children: const [OfferCard(offer: offer, index: 0, rank: 0)])));
+    expect(find.text('إعلان من بائع'), findsOneWidget);
+    expect(find.text('متوفر، اتأكدنا'), findsNothing);
+  });
+
   testWidgets('a result can be saved and taken out again', (tester) async {
     await Saved.instance.load();
     const offer = {'title': 'Redmi 15C', 'price': 6999, 'store': 'Jumia', 'url': 'https://www.jumia.com.eg/x'};
