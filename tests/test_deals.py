@@ -563,7 +563,7 @@ def test_a_busy_database_never_turns_the_deals_page_empty(monkeypatch):
     monkeypatch.setattr(agent, "checked_only", checked)
     assert c.post("/api/cron/deals", headers={"X-Cron-Secret": "s3"}).json()["deals"] == 1
     first = c.get("/deals")
-    assert "Galaxy A56" in first.text and "max-age=600" in first.headers["cache-control"]
+    assert "Galaxy A56" in first.text and "no-cache" in first.headers["cache-control"]
 
     real = deals.current
 

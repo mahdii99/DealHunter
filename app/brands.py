@@ -18,6 +18,7 @@ the database directly: the free server (0.1 CPU) only shows the page and answers
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from urllib.parse import quote, unquote, urlparse
@@ -1020,6 +1021,11 @@ def submit(link: str, name: str = "", source: str = "submit") -> dict:
 
 
 # ---- on the server: the page and the searches (database reads only) ----
+
+# brands we give a little more room (mahdy 2026-12-27: every brand equal until deals with brands are agreed; Stem &
+# Stitch a bit more): two turns per round on /brands and a place among the first round avatars. Comma-separated domains
+FEATURED = tuple(d.strip().lower() for d in os.environ.get("FEATURED_BRANDS", "stemandstitchh.com").split(",") if d.strip())
+
 
 def shown_since() -> float:
     return time.time() - SHOW_HOURS * 3600
