@@ -42,7 +42,7 @@ from .models import ParsedQuery, Product
 from .query import _folded as query_fold
 from .query import (CONCENTRATION_LABEL, VARIANTS, box_as_word, box_to_side, concentration, heard_name, is_perfume, named_model, other_concentration,
                     unknown_names, _ar_skeleton as ar_skeleton, _latin_skeletons as latin_skeletons)
-from .query import (without_age, longer_than, longest_side, without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
+from .query import (lettered_model, without_age, longer_than, longest_side, without_box, AR_UNITS, AR_WORDS, AROUND_HIGH, AROUND_LOW, BRAND_ALIASES, BRANDS, around_amount, budget_in, money_words,
                     about_size, latest_budget, copy_or_tester, english_words, is_accessory, is_beauty,
                     kind_synonyms, kinds_in, lacks_wanted, made_for, misses_feature, model_codes, names_brand, other_edition, other_gender,
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
@@ -4523,15 +4523,18 @@ def _mark_other_size(p: Product, got: str, eng: str) -> Product:
 ALT_CLASS_FLOOR = 0.5  # a named model's alternative under half its typical price is another class of product
 
 
+ALT_CLASS_CEIL = 3  # ... and over three times it (a new 80,000 iPhone for a used XS Max)
+
+
 def _below_class(p: Product, plan: dict, typical: float | None) -> bool:
-    """An alternative to a NAMED model that costs under half what that model typically costs: another class of
+    """An alternative to a NAMED model that costs under half (or many times) what that model typically costs: another class of
     product, not a choice for this shopper (live 2026-12-22: ten 9-15k budget phones offered for "ريد ماجيك 11 برو",
     a gaming flagship). Only with a model named and the judge's typical price; a need or a brand+kind keeps all."""
     product = plan.get("product") or {}
     model = str(product.get("model") or "").strip()
-    if not typical or not re.search(r"\d", model):  # (a model is named by its number: "11 Pro", "A15")
-        return False
-    return _paid(p) < typical * ALT_CLASS_FLOOR
+    if not typical or not (re.search(r"\d", model) or lettered_model(english_words(model).split())):
+        return False  # (a model is named by its number, "11 Pro", "A15", or its letters, "iPhone XS Max")
+    return not typical * ALT_CLASS_FLOOR <= _paid(p) <= typical * ALT_CLASS_CEIL
 
 
 def _mark_other_model(p: Product) -> Product:
@@ -6226,6 +6229,9 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     near.sort(key=lambda p: (-len(series & set(english_words(p.title).split())),
                              -len(wants & set(english_words(p.title).split())),
                              abs(_paid(p) - ref) if ref else 0))
+    if lettered_model(eng.split()) or _WANTS_USED.search(_fold(request)):
+        # an old model, wanted used: its nearest choices are the cheapest ones, not this year's "Max" (live 2026-12-27)
+        near.sort(key=_paid)
     _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب بدائل ليه (نفس الموديل بسعة "
               "تانية أو موديلات قريبة من نفس الماركة)...")
     sizes.sort(key=lambda x: _paid(x[0]))
