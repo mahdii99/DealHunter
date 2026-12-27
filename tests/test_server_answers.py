@@ -161,3 +161,45 @@ def test_background_work_waits_while_memory_is_near_the_limit(monkeypatch):
     monkeypatch.setattr(utils, "rss_mb", lambda: 999.0)
     assert asyncio.run(shopper()) < 0.5
     assert utils.rss_mb.__module__  # (real rss_mb reads /proc on Linux)
+
+
+def test_background_store_pages_held_in_memory_a_few_at_a_time(monkeypatch):
+    # the price pages job downloaded 25 pages together that waited for 2 parse slots, all in memory: Render ran out
+    # of its 512 MB as the job began (2026-12-27 00:01 UTC). Background pages now take a slot from download to parsed.
+    import asyncio
+    import httpx
+    from app import agent, llm, fetchers
+
+    live, top = [0], [0]
+
+    async def fake_get(client, url, host, timeout=0):
+        live[0] += 1
+        top[0] = max(top[0], live[0])
+        await asyncio.sleep(0.02)
+        return httpx.Response(200, text="<html></html>", request=httpx.Request("GET", url))
+
+    def fake_parse(url, r):
+        live[0] -= 1
+        return [], ""
+
+    async def allowed(client, url):
+        return True
+    monkeypatch.setattr(agent, "_get_page", fake_get)
+    monkeypatch.setattr(agent, "_parse_page", fake_parse)
+    monkeypatch.setattr(fetchers, "robots_allows", allowed)
+
+    async def run(background):
+        token = llm.background() if background else None
+        try:
+            sem = asyncio.Semaphore(25)
+            async with httpx.AsyncClient() as c:
+                await asyncio.gather(*[agent._open_page(c, sem, f"https://shop{i}.example/p", patient=True)
+                                       for i in range(20)])
+        finally:
+            if token:
+                llm.background_end(token)
+    asyncio.run(run(True))
+    assert top[0] <= agent.BACKGROUND_PAGES_AT_ONCE
+    top[0] = 0
+    asyncio.run(run(False))
+    assert top[0] > agent.BACKGROUND_PAGES_AT_ONCE  # a shopper's pages don't wait for those slots

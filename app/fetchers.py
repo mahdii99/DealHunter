@@ -199,6 +199,20 @@ async def _firecrawl_scrape(client: httpx.AsyncClient, urls: list[str]) -> dict[
     return {u: t for x in got if not isinstance(x, BaseException) for u, t in [x] if t}
 
 
+ANT_AT_ONCE = 1  # ScrapingAnt's free plan: one request at a time
+_ANT_SEMS: dict[int, asyncio.Semaphore] = {}
+_ANT_NO_DOMAIN: dict[str, float] = {}  # host -> until when the free plan's "domain not allowed" holds
+
+
+def _ant_sem() -> asyncio.Semaphore:  # one per event loop (the tests start several)
+    key = id(asyncio.get_running_loop())
+    if key not in _ANT_SEMS:
+        if len(_ANT_SEMS) > 50:
+            _ANT_SEMS.clear()
+        _ANT_SEMS[key] = asyncio.Semaphore(ANT_AT_ONCE)
+    return _ANT_SEMS[key]
+
+
 async def _scrapingant(client: httpx.AsyncClient, urls: list[str]) -> dict[str, str]:
     """ScrapingAnt (scrapingant.com: 10,000 free credits a month, no card): the page as markdown, without a browser
     (1 credit a page; a browser would cost 10)."""
@@ -208,11 +222,17 @@ async def _scrapingant(client: httpx.AsyncClient, urls: list[str]) -> dict[str, 
     from . import websearch
 
     async def one(u):
-        if _reader_off("scrapingant"):
+        host = urlparse(u).hostname or ""
+        if _reader_off("scrapingant") or _ANT_NO_DOMAIN.get(host, 0) > time.time():
             return u, ""
-        websearch._count("scrapingant", "scrapingant_read", 1)
-        r = await client.get("https://api.scrapingant.com/v2/markdown", timeout=15,
-                             params={"url": u, "browser": "false"}, headers={"x-api-key": key})
+        async with _ant_sem():  # the free plan takes one page at a time: more at once all came back 409 (2026-12-27)
+            websearch._count("scrapingant", "scrapingant_read", 1)
+            r = await client.get("https://api.scrapingant.com/v2/markdown", timeout=15,
+                                 params={"url": u, "browser": "false"}, headers={"x-api-key": key})
+        if r.status_code == 422 and "not allowed" in r.text:  # a site the free plan never opens (noon...): skipped
+            _ANT_NO_DOMAIN[host] = time.time() + 7 * 86400
+            log.info("scrapingant: %s not open to the free plan, skipped for a week", host)
+            return u, ""
         if r.status_code != 200:
             log.warning("scrapingant %s: %s", r.status_code, r.text[:150])
             _refused("scrapingant", r)
@@ -277,8 +297,9 @@ async def _jina(client: httpx.AsyncClient, url: str) -> str:
         return ""  # done at once, so Tavily starts on the page right away instead of after Jina's share of the time
     r = await _jina_response(client, url)
     if r.status_code == 402:  # "InsufficientBalanceError" (live 2026-12-02): every page would fail the same way
+        if _jina_off_until <= time.time():  # (the pages asked together all get 402: said once)
+            log.warning("jina reader: key balance used up, resting it for %d h", JINA_REST_SECONDS // 3600)
         _jina_off_until = time.time() + JINA_REST_SECONDS
-        log.warning("jina reader: key balance used up, resting it for %d h", JINA_REST_SECONDS // 3600)
         return ""
     if r.status_code != 200:
         log.warning("jina reader %s for %s: %s", r.status_code, urlparse(url).netloc, r.text[:150])
@@ -287,6 +308,13 @@ async def _jina(client: httpx.AsyncClient, url: str) -> str:
         log.info("jina reader: %s refused it too", urlparse(url).netloc)
         return ""
     return r.text[:MAX_TEXT_CHARS]
+
+
+def _owned(task: asyncio.Task) -> asyncio.Task:
+    """A task whose result may never be asked for (its search gave up or was cancelled): its exception is taken here,
+    so it doesn't end up in the log as "Task exception was never retrieved"."""
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())
+    return task
 
 
 async def read_pages(client: httpx.AsyncClient, urls: list[str], deadline: float = 12) -> tuple[dict[str, str], dict[str, str]]:
@@ -308,7 +336,7 @@ async def read_pages(client: httpx.AsyncClient, urls: list[str], deadline: float
     if not allowed:
         return {}, why
     texts: dict[str, str] = {}
-    jina = {u: asyncio.ensure_future(_jina(client, u)) for u in allowed}
+    jina = {u: _owned(asyncio.ensure_future(_jina(client, u))) for u in allowed}
     metered = None
 
     def take(task):
@@ -323,20 +351,22 @@ async def read_pages(client: httpx.AsyncClient, urls: list[str], deadline: float
             if len(task.result()) >= MIN_TEXT and u not in texts:
                 texts[u] = task.result()
     pending = set(jina.values())
-    while len(texts) < len(allowed):
-        spent = time.monotonic() - t0
-        if metered is None and (spent >= deadline * JINA_SHARE or not pending):
-            # Jina (free) had its share of the time, or is done: a quota reader only for the pages still missing
-            metered = asyncio.ensure_future(_metered_read(client, [u for u in allowed if u not in texts]))
-            pending.add(metered)
-        left = deadline - spent if metered else deadline * JINA_SHARE - spent
-        if not pending or deadline - spent <= 0:
-            break
-        done, pending = await asyncio.wait(pending, timeout=max(left, 0.01), return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            take(task)
-    for task in pending:
-        task.cancel()
+    try:
+        while len(texts) < len(allowed):
+            spent = time.monotonic() - t0
+            if metered is None and (spent >= deadline * JINA_SHARE or not pending):
+                # Jina (free) had its share of the time, or is done: a quota reader only for the pages still missing
+                metered = _owned(asyncio.ensure_future(_metered_read(client, [u for u in allowed if u not in texts])))
+                pending.add(metered)
+            left = deadline - spent if metered else deadline * JINA_SHARE - spent
+            if not pending or deadline - spent <= 0:
+                break
+            done, pending = await asyncio.wait(pending, timeout=max(left, 0.01), return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                take(task)
+    finally:  # also when the search that asked was cancelled: its client closes, and nothing may go on using it
+        for task in pending:
+            task.cancel()
     for u in allowed:
         if u not in texts:
             why[u] = "reader couldn't open it" if time.monotonic() - t0 < deadline else "reader too slow"

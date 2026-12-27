@@ -89,6 +89,10 @@ def background_end(token: contextvars.Token) -> None:
     _BACKGROUND.reset(token)
 
 
+def in_background() -> bool:
+    return bool(_BACKGROUND.get())
+
+
 def live_searches() -> int:
     return _LIVE
 
@@ -984,6 +988,23 @@ def _note_too_big(model: str, need: int, r: httpx.Response) -> None:
     _TOO_BIG[model] = min(cap, _TOO_BIG.get(model, cap))
 
 
+# Groq's free qwen models allow 1,000 OUTPUT tokens a minute, and a request without max_tokens asks for the model's
+# whole answer length, so every one came back 413 "Request too large ... output tokens per minute (OTPM): Limit 1000"
+# (live 2026-12-27). Such a model is asked with max_tokens at its limit from then on (our JSON answers fit).
+_OUT_CAP: dict[str, int] = {}
+
+
+def _note_output_cap(model: str, r: httpx.Response) -> bool:
+    text = r.text[:600]
+    if "output tokens per minute" not in text.lower():
+        return False
+    m = re.search(r"limit\D{0,4}(\d+)", text, re.I)
+    if not m or int(m.group(1)) < 200:
+        return False
+    _OUT_CAP[model] = int(m.group(1))
+    return True
+
+
 def _overload_wait(model: str) -> float:
     """Seconds to rest a model that just said "overloaded": 4 s, then twice as long each time in a row."""
     now = time.time()
@@ -1237,6 +1258,8 @@ async def _compat(provider: str, client: httpx.AsyncClient, model: str, prompt: 
         body["thinking"] = {"type": "disabled"}
     if provider == "cloudflare":  # its default is 256 tokens: a reasoning model (gpt-oss) uses them up thinking and
         body["max_tokens"] = 4096  # returns no answer at all
+    if cap := _OUT_CAP.get(model):
+        body["max_tokens"] = min(body.get("max_tokens") or cap, cap)
     if on_text:
         r = await _stream(client, url, headers, body, on_text)
         if r.status_code not in (400, 422):
@@ -1750,7 +1773,9 @@ async def _ask_json(prompt: str, timeout: float, prefer: str | None, spread: int
                     _fail(provider, model, str(r.status_code))
                     _note_outcome(model, False)
                     log.warning("LLM %s said: %s", model, r.text[:200].replace("\n", " "))
-                    if r.status_code == 413:
+                    if r.status_code == 413 and _note_output_cap(model, r):
+                        pass  # asked again later with an answer that fits (max_tokens), not counted as too big
+                    elif r.status_code == 413:
                         _note_too_big(model, need, r)
                     if r.status_code in RETRY_STATUS or r.status_code in (401, 402, 403, 404, 410):  # busy/quota/not allowed/gone
                         _note_reported(provider, model, r)
