@@ -27,13 +27,18 @@ class ThemeChoice extends ValueNotifier<ThemeMode> {
 /// Colours that Material's scheme has no slot for (deal orange, checked green), per mode.
 @immutable
 class Brand extends ThemeExtension<Brand> {
-  const Brand({required this.deal, required this.dealSoft, required this.ok, required this.soft, required this.ink});
+  const Brand(
+      {required this.deal, required this.dealSoft, required this.ok, required this.soft, required this.ink, required this.info});
   final Color deal, dealSoft, ok, soft, ink;
+
+  /// prices (the site's --new-text blue): the price-list section's colour
+  final Color info;
 
   static Brand of(BuildContext context) => Theme.of(context).extension<Brand>()!;
 
   @override
-  Brand copyWith({Color? deal, Color? dealSoft, Color? ok, Color? soft, Color? ink}) => Brand(
+  Brand copyWith({Color? deal, Color? dealSoft, Color? ok, Color? soft, Color? ink, Color? info}) => Brand(
+      info: info ?? this.info,
       deal: deal ?? this.deal,
       dealSoft: dealSoft ?? this.dealSoft,
       ok: ok ?? this.ok,
@@ -44,6 +49,7 @@ class Brand extends ThemeExtension<Brand> {
   Brand lerp(Brand? other, double t) => other == null
       ? this
       : Brand(
+          info: Color.lerp(info, other.info, t)!,
           deal: Color.lerp(deal, other.deal, t)!,
           dealSoft: Color.lerp(dealSoft, other.dealSoft, t)!,
           ok: Color.lerp(ok, other.ok, t)!,
@@ -108,7 +114,8 @@ ThemeData appTheme(Brightness b) {
     scaffoldBackgroundColor: bg,
     cardColor: card,
     dividerColor: border,
-    extensions: [Brand(deal: deal, dealSoft: dealSoft, ok: dark ? const Color(0xFF34D399) : const Color(0xFF047857), soft: soft, ink: ink)],
+    extensions: [Brand(deal: deal, dealSoft: dealSoft, ok: dark ? const Color(0xFF34D399) : const Color(0xFF047857), soft: soft, ink: ink,
+          info: dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8))],
     textTheme: base.textTheme.apply(bodyColor: text, displayColor: text),
     appBarTheme: AppBarTheme(
       backgroundColor: bg,

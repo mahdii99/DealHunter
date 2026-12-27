@@ -682,36 +682,25 @@ class _SearchScreenState extends State<SearchScreen> {
             Expanded(child: Text(text, style: const TextStyle(fontWeight: FontWeight.w500))),
           ]),
         );
-    return ListView(padding: const EdgeInsets.fromLTRB(20, 28, 20, 20), children: [
+    return ListView(padding: const EdgeInsets.fromLTRB(20, 18, 20, 20), children: [
       Center(
         child: Container(
-          width: 72,
-          height: 72,
+          width: 60,
+          height: 60,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
             gradient: LinearGradient(colors: [b.soft, cs.surface], begin: Alignment.topCenter, end: Alignment.bottomCenter),
           ),
-          child: Icon(Icons.travel_explore_rounded, size: 38, color: cs.primary),
+          child: Icon(Icons.travel_explore_rounded, size: 32, color: cs.primary),
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 12),
       Text('أرخص سعر لأي منتج في متاجر مصر',
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800, height: 1.3)),
       const SizedBox(height: 8),
       Text('اكتب أو قول عايز إيه بكلامك، أو صوّر المنتج. هندوّرلك في المتاجر ونتأكد من السعر من صفحة المنتج نفسها.',
           textAlign: TextAlign.center, style: TextStyle(color: cs.onSurfaceVariant, height: 1.55)),
-      const SizedBox(height: 20),
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          child: Column(children: [
-            trust(Icons.verified_outlined, 'كل سعر بنعرضه شفناه في صفحة المتجر نفسه'),
-            trust(Icons.storefront_outlined, 'أمازون ونون وجوميا وبي تك ومتاجر تانية'),
-            trust(Icons.notifications_active_outlined, 'تابع السعر ونبلغك أول ما ينزل'),
-          ]),
-        ),
-      ),
       const SizedBox(height: 20),
       Text('جرّب تكتب', style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600, fontSize: 13)),
       const SizedBox(height: 8),
@@ -723,6 +712,29 @@ class _SearchScreenState extends State<SearchScreen> {
             onPressed: () => _send(s),
           ),
       ]),
+      // the app is more than this chat (mahdy 2026-12-27): the other tabs, one tap away, same as the site's home
+      const SizedBox(height: 22),
+      Text('وكمان في Catchna', style: TextStyle(color: cs.onSurfaceVariant, fontWeight: FontWeight.w600, fontSize: 13)),
+      const SizedBox(height: 8),
+      Row(children: [
+        _discover(Icons.local_offer_outlined, 'العروض', 'خصومات حقيقية قسناها بنفسنا', b.deal, b.dealSoft, 1),
+        const SizedBox(width: 8),
+        _discover(Icons.checkroom_outlined, 'براندات مصرية', 'لبس محلي بمقاساته المتاحة', b.ink, b.soft, 3),
+        const SizedBox(width: 8),
+        _discover(Icons.insights_outlined, 'أسعار النهارده', 'نفس المنتج في كل المتاجر', b.info,
+            b.info.withValues(alpha: .13), 2),
+      ]),
+      const SizedBox(height: 20),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Column(children: [
+            trust(Icons.verified_outlined, 'كل سعر بنعرضه شفناه في صفحة المتجر نفسه'),
+            trust(Icons.storefront_outlined, 'أمازون ونون وجوميا وبي تك ومتاجر تانية'),
+            trust(Icons.notifications_active_outlined, 'تابع السعر ونبلغك أول ما ينزل'),
+          ]),
+        ),
+      ),
       if (_top.isNotEmpty) ...[
         const SizedBox(height: 22),
         Row(children: [
@@ -744,6 +756,44 @@ class _SearchScreenState extends State<SearchScreen> {
         ),
       ],
     ]);
+  }
+
+  /// one of the home screen's "وكمان في Catchna" cards: opens that tab
+  Widget _discover(IconData icon, String title, String sub, Color c, Color bg, int tab) {
+    final cs = Theme.of(context).colorScheme;
+    return Expanded(
+      child: Material(
+        color: cs.surfaceContainerLowest,
+        shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16), side: BorderSide(color: cs.outlineVariant)),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => goToTab.value = tab,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 12, 6, 10),
+            child: Column(children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+                child: Icon(icon, size: 22, color: c),
+              ),
+              const SizedBox(height: 6),
+              Text(title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14, color: c)),
+              const SizedBox(height: 2),
+              Text(sub,
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  style: TextStyle(fontSize: 11.5, height: 1.35, color: cs.onSurfaceVariant)),
+            ]),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _composer(ColorScheme cs) {
