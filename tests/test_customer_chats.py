@@ -489,3 +489,23 @@ def test_an_iphone_named_by_letters_is_that_model():
     plan = {"product": {"model": "iPhone XS Max"}}
     cost = lambda n: agent._below_class(Product("A", "iPhone", n, "https://a.eg/1"), plan, 9000)  # noqa: E731
     assert cost(79440) and cost(3000) and not cost(15000)
+
+
+def test_shops_ways_of_writing_xs_max_are_the_model():
+    """Live 2026-12-27 after #471: yojad.com's XS Max listings were marked as other models."""
+    from app.query import english_words, why_not
+    eng = english_words("ايفون X Max")
+    for t in ("اكس ماكس256", "iphone xsmax", "اكس ماكس٢٥٦ مع علبه وصله", "آيفون XS ماكس كسر زيرو", "ايفون اكس اس ماكس"):
+        assert why_not(t, eng) is None, t
+    for t in ("ايفون XS جولد 64", "ايفون Xابيض 64", "ايفون 17 برو ماكس"):
+        assert why_not(t, eng) == "model", t
+
+
+def test_a_named_model_is_searched_not_talked_about(monkeypatch):
+    async def ask(*a, **k):
+        return {"action": "answer", "reply": "الموديل ده قديم", "request": "iPhone XS Max مستعمل"}
+    monkeypatch.setattr(llm, "ask_json", ask)
+    plan_of = lambda said: asyncio.run(agent.plan_turn([{"role": "user", "text": said}], "", []))  # noqa: E731
+    plan = plan_of("ايفون XS Max مستعمل بحالة كويسة")
+    assert plan["action"] == "search" and plan["web_queries"]
+    assert plan_of("ايه رأيك في ايفون XS Max؟")["action"] == "answer"
