@@ -472,3 +472,20 @@ def test_no_judge_keeps_kids_clothes_and_reads_an_age_as_no_model_number():
     assert [p.title for p in agent._clothes_pick(pool, raw)] == titles[:2] + titles[2:4]
     assert [p.title for p in agent._clothes_pick(pool, "فستان بناتي 5 سنين")] == [titles[3]]
     assert agent._clothes_pick(pool, "لابتوب للمذاكرة") == []
+
+
+def test_an_iphone_named_by_letters_is_that_model():
+    """Live 2026-12-27: "ايفون X Max" used showed iPhone 17 and 18 Pro Max from 79,440 as matches, twice."""
+    from app.query import english_words, named_model, why_not
+    for said in ("iPhone XS Max مستعمل", "ايفون X Max", "ايفون اكس ماكس", "لا عايزه اكس ماكس"):
+        eng = english_words(said)
+        assert named_model(eng), said
+        assert why_not("Apple iPhone XS Max 64GB Gold", eng) is None, said
+        for other in ("Apple iPhone 18 Pro Max", "iPhone XS 64GB", "iPhone X 64GB", "iPhone XR", "iPhone 11"):
+            assert why_not(other, eng) == "model", (said, other)
+    assert why_not("ايفون اكس ار 128 جيجا", english_words("iphone xr")) is None
+    assert why_not("Apple iPhone 16 Pro 256GB", english_words("ايفون 16 برو")) is None
+    assert not named_model(english_words("موبايل ايفون"))
+    plan = {"product": {"model": "iPhone XS Max"}}
+    cost = lambda n: agent._below_class(Product("A", "iPhone", n, "https://a.eg/1"), plan, 9000)  # noqa: E731
+    assert cost(79440) and cost(3000) and not cost(15000)

@@ -376,6 +376,9 @@ AR_PHRASES = {
     "إم إس آي": "msi", "ون بلس": "oneplus", "وان بلس": "oneplus", "لاب توب": "لابتوب", "نو فروست": "نوفروست",
     "مكبر صوت": "speaker", "هيد فون": "هيدفون", "سمارت واتش": "smartwatch", "ساعة ذكية": "smartwatch",
     "ساعه ذكيه": "smartwatch",
+    "ايفون اكس ماكس": "iphone xs max", "ايفون اكس اس ماكس": "iphone xs max", "ايفون اكس اس": "iphone xs",
+    "ايفون اكس ار": "iphone xr", "ايفون اكس": "iphone x", "ايفون اس اي": "iphone se", "ايفون إكس": "iphone x",
+    "آيفون اكس": "iphone x", "آيفون اكس ماكس": "iphone xs max", "اكس ماكس": "iphone xs max",
     "شنطة سفر": "luggage", "شنطه سفر": "luggage", "شنط سفر": "luggage", "حقيبة سفر": "luggage", "حقيبه سفر": "luggage",
     "حقائب سفر": "luggage", "شنطة السفر": "luggage", "شنطه السفر": "luggage", "شنط السفر": "luggage",
     # a kind named in two words whose first word alone is another kind ("غسالة" is a washing machine)
@@ -878,6 +881,20 @@ def _title_words(title: str) -> list[str]:
     return [w for w in re.split(r"[^a-z0-9.]+", t) if w]
 
 
+# iPhones named by letters, not a number ("XS Max", "XR", "SE"), and how they're written in Arabic
+_LETTERED = {"x", "xs", "xr", "se"}
+
+
+def lettered_model(words: list[str]) -> tuple[str, frozenset] | None:
+    """The iPhone these words name by its letters, with its variant words ("iphone xs max" -> ("xs", {"max"}));
+    "X Max", which Apple never made, is how shoppers write the XS Max. None when they name none."""
+    for i, w in enumerate(words[:-1]):
+        if w == "iphone" and words[i + 1] in _LETTERED:
+            got, more = words[i + 1], _variants_after(words, i + 1)
+            return ("xs", more) if got == "x" and "max" in more else (got, more)
+    return None
+
+
 def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
     """The request names a model number ("12" in "realme 12 pro", "a15" in "galaxy a15", not a size like "55 inch")
     and the title never names that model: the number isn't in it (a "C85 Pro", an "A16" for an "A15"), or every time
@@ -885,6 +902,8 @@ def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
     model codes with a letter ("a15") and a phone line's number ("realme 12", "iphone 16"), never any other number
     alone ("ثلاجة 16 قدم", "مقاس 46" are sizes no rule can tell)."""
     req = eng.lower().split()
+    if letters := lettered_model(req):  # (live 2026-12-27: iPhone 17 and 18 Pro Max shown as "iPhone XS Max")
+        return lettered_model(_title_words(title)) != letters
     sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
     t_words = _title_words(title)
     names = _model_names(t_words)
