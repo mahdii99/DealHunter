@@ -114,6 +114,9 @@ def is_local_market(url: str) -> bool:
 # reviews, guides (they mention prices, but you can't buy there). Any site, any product.
 _ARTICLE_HOST = re.compile(r"^(?:blog|blogs|news|magazine|mag|articles?)\.", re.I)
 _ARTICLE_PATH = re.compile(r"/(?:news|blogs?|articles?|posts?|story|stories|magazine|buying-guides?|reviews?|"
+                           # what a model sells for on average, not an offer (live 2026-12-27: "8,300, checked" was
+                           # the low end of a used-phone price guide)
+                           r"price-(?:guides?|index|history|trends?|estimates?)|دليل-(?:ال)?[أا]سعار|"
                            r"مقالات|اخبار|أخبار)(?:/|$)|/(?:19|20)\d\d/[01]?\d/", re.I)
 
 
