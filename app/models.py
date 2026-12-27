@@ -51,6 +51,7 @@ class Product:
 
     seller_ad: bool = False  # one seller's ad on a buy-and-sell site, not a shop (app/ads.py): its card says so, and
     # never "in stock, checked"
+    old_ad: bool = False  # such an ad from months ago: not shown
 
     def to_dict(self):
         return asdict(self)

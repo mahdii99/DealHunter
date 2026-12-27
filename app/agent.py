@@ -967,6 +967,11 @@ OLD_MODEL_ASK = "مستعمل أو كسر زيرو"
 _X_MAX = re.compile(r"(?<![a-z0-9])x[\s-]?max(?![a-z0-9])", re.I)
 
 
+def _lettered_name(model: tuple) -> str:
+    """lettered_model's answer as it is written: "XS Max"."""
+    return " ".join([model[0].upper(), *(w.title() for w in sorted(model[1]))])
+
+
 def _old_iphone_used(plan: dict) -> None:
     """The iPhones named by letters (X, XS, XR, SE) are no longer made: what's sold is used, so that is searched when
     the shopper doesn't say it (live 2026-12-27: "ايفون X Max" showed only new iPhones from 58,490, while a shop
@@ -983,8 +988,7 @@ def _old_iphone_used(plan: dict) -> None:
     if not _WANTS_USED.search(_fold(request)):
         plan["request"] = request = f"{request} {OLD_MODEL_ASK}"
     # the small shops selling used ones name it in either language, and one search finds only some of them
-    name = " ".join([model[0].upper(), *(w.title() for w in sorted(model[1]))])  # "XS Max"
-    asks = [request, f"iPhone {name} used for sale Egypt"]
+    asks = [request, f"iPhone {_lettered_name(model)} used for sale Egypt"]
     queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip() and q not in asks]
     plan["web_queries"] = (asks + queries)[:MAX_WEB_QUERIES]
 
@@ -1152,7 +1156,8 @@ cheaper: keep them when their trust is 35+ (real Egyptian phone, cash on deliver
 Drop shops with trust below 30, copies/replicas, blogs, price-list / specs sites (titles like "سعر ومواصفات في مصر",
 "price in Egypt <year>", links under /blog/ or /buying-guides/: they list prices but you can't buy there), classifieds and used listings (an ad by a
 person selling their own item: links like /ad/ or /listing/, titles like "للبيع", "للبدل", "زي الجديد", "وارد ..."
-with no shop behind it, even if the site looks organized), and prices
+with no shop behind it, even if the site looks organized; but when the shopper asked for a used one, such ads of the
+very product they want ARE matches: keep them, the note naming its state), and prices
 suspiciously far below the others for the same item. A branded item sold by a shop that isn't the brand or a big
 retailer, far below what that brand charges in Egypt (common with clothes, shoes, perfume, bags), is likely a copy:
 drop it, or keep it with "sure": false, "copy": true and a note saying it may not be original (same for any offer you
@@ -2889,6 +2894,35 @@ BEAUTY_SEARCHES = {"EG": ["https://sourcebeauty.com" + shopify.SUGGEST, "https:/
 # electronics and appliance shops searched too when the request is for one of those (mahdy 2026-12-22: Dream 2000,
 # good prices and offers on electronics). Its English pages ("/en") name the products in English, like our searches
 ELECTRONICS_SEARCHES = {"EG": ["https://dream2000.com/en" + shopify.SUGGEST, "https://myxprs.com" + shopify.SUGGEST]}
+# buy-and-sell sites of used devices, searched only when the shopper wants a used one (or a phone no longer made):
+# their offers are private sellers' ads, each marked so on its card (app/ads.py), the old ones never shown
+USED_SEARCHES = {"EG": [("https://vatix.store/products?q={q}", re.compile(r"")),
+                        ("https://hatbe3.com/search?q={q}", re.compile(r"iphone|ipad|macbook|imac|airpods|apple", re.I))]}
+
+
+def used_searches(plan: dict, raw: str) -> list[str]:
+    """Those sites' search pages for this request, by the model's own name ("iPhone XS Max"); [] when the shopper
+    doesn't want a used device."""
+    request = str(plan.get("request") or raw or "")
+    if not _WANTS_USED.search(_fold(f"{request} {raw or ''}")) or _is_part(raw) or _is_part(request):
+        return []
+    want = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    brand, model, kind = (str(want.get(k) or "").strip() for k in ("brand", "model", "kind"))
+    if old := lettered_model(english_words(request).split()):
+        name = f"iPhone {_lettered_name(old)}"
+    else:
+        name = model if not brand or brand.lower() == "apple" or brand.lower() in model.lower() else f"{brand} {model or kind}"
+        name = name.strip() or kind
+    if not re.fullmatch(r"[A-Za-z0-9 .&+'-]{2,60}", name) or not is_electronics(f"{kind} {name}"):
+        return []
+    return [url.format(q=quote_plus(name)) for url, sells in USED_SEARCHES.get(market.current().code, [])
+            if sells.search(f"{brand} {name}")]
+
+
+def _is_used_search(url: str) -> bool:
+    return any(url.startswith(t.split("{q}")[0]) for t, _ in USED_SEARCHES.get(market.current().code, []))
+
+
 _ELECTRONICS = re.compile(
     r"phone|mobile|iphone|galaxy|redmi|tablet|ipad|laptop|notebook|macbook|computer|monitor|printer|router|"
     r"headphone|headset|earbud|earphone|airpods|speaker|smart ?watch|smart ?band|console|playstation|\bps5\b|xbox|"
@@ -3011,6 +3045,10 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
             errors[f"{trust.domain(url)} search"] = f"{code}" if code else type(res).__name__
             continue
         products, html = res
+        used = _is_used_search(url)
+        if used:  # (their page data names one ad out of many; a price far under the others' is a joke or a part)
+            products = _without_cheap_parts(await asyncio.to_thread(
+                cards_mod.listing_cards, html, trust.store_name(url), url, True) or products)[:MAX_PER_PAGE]
         if not products:
             products = (await asyncio.to_thread(_search_page_cards, html, url))[:MAX_PER_PAGE]
         if not products:  # a store with its own layout: its product cards (app/cards.py), no LLM call
@@ -3026,7 +3064,7 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
                 else:  # a smaller store's own search (app/storesearch.py): the trust its shop earned before
                     p.store, p.trusted = trust.store_name(p.url), False
                     p.trust_score = storesearch.trust_of(trust.domain(p.url)) or MIN_TRUST
-                    p.trust_signals = ["أسعاره اتأكدت في بحث قبل كده"]
+                    p.trust_signals = [] if used else ["أسعاره اتأكدت في بحث قبل كده"]
                 out.append(p)
     TIMES["store_search"] = round(time.monotonic() - t, 1)
     log.info("stores: %d products from %d search pages in %.1fs, errors=%s", len(out), len(urls),
@@ -3112,10 +3150,11 @@ async def _foreign_shop(client: httpx.AsyncClient, url: str) -> str | None:
     home = f"{urlparse(url).scheme or 'https'}://{urlparse(url).netloc}/"
     cur = SHOP_MONEY_UNKNOWN
     try:
-        if await fetchers.robots_allows(client, home):
-            r = await client.get(home, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
-            if r.status_code == 200:
-                cur = await asyncio.to_thread(extract_mod.shop_currency, r.text) or SHOP_MONEY_UNKNOWN
+        for page in (home, url):  # (a home page with no currency in it: the offer's own page says it, live 2026-12-27)
+            if cur == SHOP_MONEY_UNKNOWN and await fetchers.robots_allows(client, page):
+                r = await client.get(page, headers=HEADERS, timeout=PAGE_TIMEOUT, follow_redirects=True)
+                if r.status_code == 200:
+                    cur = await asyncio.to_thread(extract_mod.shop_currency, r.text) or SHOP_MONEY_UNKNOWN
     except Exception as e:
         log.info("agent: %s home page: %s", host, type(e).__name__)
     local = {a.upper() for a in market.current().currency_aliases} | {market.current().currency.upper()}
@@ -4134,10 +4173,10 @@ def _unsure(p: Product) -> str:
     """What the offer's own card still asks the shopper to check ('' when nothing): the cheapest-price line never
     names such an offer as the cheapest confirmed one (live 2026-12-09: "cheapest checked price 600" was a card
     marked as a doubtful model, and the first card's size wasn't confirmed)."""
+    if p.seller_ad:  # (used, and its card says so: never "check it's new")
+        return "إن الإعلان لسه ساري"
     if _doubtful(p):
         return "إنه أصلي وجديد"
-    if p.seller_ad:
-        return "إن الإعلان لسه ساري"
     if p.unconfirmed:
         return "الموديل"
     if _size_unsure(p):
@@ -5064,6 +5103,19 @@ def _index(v) -> int | None:
 # the answer when no model could judge the offers found and none is shown (main._older_answer adds OLDER_NOTE)
 UNCONFIRMED_ONLY = ("لقينا {n} ممكن يناسبوا طلبك، بس مقدرناش نتأكد من سعرهم{what} من صفحة المتجر دلوقتي، "
                     "فمش بنعرضهم عشان ميطلعش سعر غلط. جرب تاني كمان شوية.")
+OLD_ADS_ONLY = ("كل اللي لقيناه لطلبك إعلانات من أشخاص نازلة من أكتر من 3 شهور، وغالبًا الحاجة اتباعت، فمش بنعرضها. "
+                "جرب تاني بعد كام يوم، أو اكتب موديل قريب منه.")
+
+
+def _unconfirmed_line(unchecked: list[dict], options: str = "") -> str:
+    """Why nothing is shown though offers were found: old ads (their price is on the page, the item most likely
+    gone), else offers whose price no page confirmed."""
+    left = [u for u in unchecked if not (isinstance(u, dict) and u.get("old_ad"))]
+    if unchecked and not left:
+        return OLD_ADS_ONLY
+    return UNCONFIRMED_ONLY.format(n=count_ar(len(left), "عرض"), what=" ومقاسهم" if options else "")
+
+
 NOTHING_FIT = ("مالقيناش عرض متأكدين إنه مطابق لطلبك{what} وسعره ظاهر على صفحة المتجر دلوقتي. جرب تكتب الطلب "
                "بشكل أوسع شوية (ماركة أو مواصفة أقل) أو جرب تاني كمان شوية.")
 REVIEW_FAILED = ("الموديلات الذكية مشغولة دلوقتي فمقدرناش نراجع العروض اللي لقيناها ونتأكد إنها مناسبة لطلبك، "
@@ -5217,7 +5269,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     budget = {"minp": minp, "maxp": maxp} if maxp and _open_budget(plan) else {}
     # the stores the owner wants in this kind of request, and a few smaller stores that sold this kind before: their
     # own search pages, one each (app/storesearch.py), read side by side with the big stores' own search
-    extra = preferred_searches(plan, raw)
+    extra = preferred_searches(plan, raw) + used_searches(plan, raw)
     extra += await asyncio.to_thread(storesearch.pick, plan, raw, preferred_domains() | direct_domains(["x"]),
                                      _preferred_queries(plan, raw))
     if extra:
@@ -5635,7 +5687,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif review_failed:  # not "0 fit": we couldn't look at them (main shows an earlier answer to it, if any)
         summary = REVIEW_FAILED
     elif not picks and unchecked:  # the judge found fitting offers, but no page confirmed one: not "0 fit" either
-        summary = (UNCONFIRMED_ONLY.format(n=count_ar(len(unchecked), "عرض"), what=" ومقاسهم" if options else "") + " " + summary).strip()
+        summary = f"{_unconfirmed_line(unchecked, options)} {summary}".strip()
     elif not picks and not re.sub(r"\([^)]*\)", "", summary or "").strip():  # (only "removed N sold out" said)
         # never an empty answer with no word on why (live 2026-12-10: sneakers size 46, "reviewed 50" and nothing else)
         summary = (NOTHING_FIT.format(what=f" و{options} متاح فيه" if options else "") + " " + (summary or "")).strip()
@@ -6776,6 +6828,7 @@ def _ad_on_page(p: Product, page: str) -> bool:
     age = ads.age_days(page)
     if age is not None and age > ads.MAX_DAYS:
         log.info("agent: %s: an ad from %d days ago, not shown", p.store, age)
+        p.old_ad = True
         return False
     p.seller_ad, p.best_deal = True, False
     if p.condition is None:
@@ -7289,7 +7342,8 @@ async def checked_only(picks: list[Product], options: str = "", patient: bool = 
     picks, gone = await _verify_stock(picks, options, patient, quick, use_llm, take_moved, on_checked)
     for p in picks:
         _option_settled(p, options)
-    unchecked = [{"store": p.store, "title": p.title, "url": p.url} for p in picks if not p.verified]
+    unchecked = [{"store": p.store, "title": p.title, "url": p.url, **({"old_ad": True} if p.old_ad else {})}
+                 for p in picks if not p.verified]
     now = time.time()
     for p in picks:
         if p.verified:
@@ -7722,7 +7776,7 @@ async def recheck(payload: dict) -> dict:
     if perfume_note and perfume_note not in summary:
         summary += perfume_note
     if not shown and unchecked and not summary.strip():  # (never an empty answer with no words)
-        summary = UNCONFIRMED_ONLY.format(n=count_ar(len(unchecked), "عرض"), what="")
+        summary = _unconfirmed_line(unchecked)
     return {**payload, "results": [extra[id(p)] | p.to_dict() for p in _ordered(shown, payload.get("options") or "")],
             "unchecked": unchecked + [u for u in payload.get("unchecked") or [] if u not in unchecked],
             "count": len(shown), "summary": summary, "over_budget": over[:4] or payload.get("over_budget") or [],

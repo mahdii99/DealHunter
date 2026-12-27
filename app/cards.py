@@ -254,14 +254,15 @@ def _shown_text(card) -> str:
     return " ".join(" ".join(parts).split())
 
 
-def _name(card, anchors) -> str:
+def _name(card, anchors, short: bool = False) -> str:
     """The product's name: the text (or title) of its own link, else the card's heading, else its picture's alt
-    text. Buttons ("View Full Details"), prices and slide counters ("1 / 6") aren't names."""
+    text. Buttons ("View Full Details"), prices and slide counters ("1 / 6") aren't names. `short`: a word and a number
+    is enough ("iPhone 13")."""
     def fine(n: str) -> str:
         n = _BADGES.sub(" ", " ".join(unescape(n or "").split()))
         n = " ".join(n.strip(" ·|-–—").split())
         words = [w for w in n.split() if re.search(r"[^\W\d_]{2,}", w)]
-        return n if (len(words) >= 2 and 8 <= len(n) <= 220 and not _JUNK_NAME.match(n)
+        return n if ((len(words) >= 2 or short and words and re.search(r"\d", n)) and 8 <= len(n) <= 220 and not _JUNK_NAME.match(n)
                      and not _text_prices(n)) else ""
     groups = [[t for a in anchors for t in (" ".join(a.text(deep=True, separator=" ").split()), a.attributes.get("title"))],
               # (a link that is the whole card has its price in its text: the element its class calls the name)
@@ -284,8 +285,10 @@ def _image(card, base: str) -> str | None:
     return None
 
 
-def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
-    """The products of a listing page's cards, [] when the page isn't clearly a list of priced products."""
+def listing_cards(html: str, store: str, base_url: str, few: bool = False) -> list[Product]:
+    """The products of a listing page's cards, [] when the page isn't clearly a list of priced products. `few`: a page
+    we know is a site's own search results, where one or two cards are a whole answer ("iPhone 13" a whole name)."""
+    least = 1 if few else MIN_CARDS
     site = urlparse(base_url).netloc.lower().removeprefix("www.")
     if not site:
         return []
@@ -308,7 +311,7 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
                 break  # (everything above already has it, and another link too)
             got.add(k)
             n = n.parent
-    if len(by_key) < MIN_CARDS:
+    if len(by_key) < least:
         return []
     out, seen = [], set()
     for k, links in by_key.items():
@@ -317,7 +320,7 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
         # a link that is the whole card (name, picture and price inside it) is the card: walking up from a slider's
         # only card reached the slider's heading ("Top Picks For You" named a Galaxy A18, Raya Shop 2026-12-24)
         own = _prices(a)
-        for _ in range(0 if len(own) == 1 and _name(a, [a]) else MAX_CARD_DEPTH):
+        for _ in range(0 if len(own) == 1 and _name(a, [a], few) else MAX_CARD_DEPTH):
             up = node.parent
             if up is None or up.tag in ("body", "html") or under.get(up.mem_id, set()) - {k}:
                 break
@@ -331,7 +334,7 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
         sale = _sale(_shown_text(card), prices) if len(prices) > 1 else None
         if len(prices) != 1 and not sale:
             continue
-        name = _name(card, [x for _, x in links])
+        name = _name(card, [x for _, x in links], few)
         if not name:
             continue
         seen.add(k)
@@ -350,4 +353,4 @@ def listing_cards(html: str, store: str, base_url: str) -> list[Product]:
                            old_price=max(old) if old and price < max(old) <= price * 10 else None,
                            condition=condition,
                            in_stock=False if (classes & _OOS_CLASSES or any(w in text for w in OOS_WORDS)) else None))
-    return out if len(out) >= MIN_CARDS else []
+    return out if len(out) >= least else []
