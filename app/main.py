@@ -48,7 +48,7 @@ _load_env_file(ROOT / ".env")
 from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, interests, netguard, lookalike, mail, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
-from .utils import count_ar, give_back_memory  # noqa: E402
+from .utils import count_ar, give_back_memory, rss_mb  # noqa: E402
 from .money import FRACTION_CSS, html_ar, html_en, text_ar, text_en  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
@@ -66,7 +66,11 @@ if DEMO:  # offline demo: stores read saved sample pages instead of the internet
         _s.search = _fake
 
 LOOP_LAG_WARN = 1.0  # seconds the event loop may be late before it's logged
-LOOP_DUMP_AFTER = 4  # seconds the event loop may be held before its stack is written to the log
+# seconds since the loop's last beat (one a second) before what it is doing is written to the log: 2.2 = held for over
+# a second. It was 4, so the 1-3.4 s holds during searches (live 2026-12-27) were counted in the log but never named
+LOOP_DUMP_AFTER = 2.2
+MEMORY_NOTE_MB = 420     # the free server has 512 MB: above this, what is running is written to the log ...
+MEMORY_NOTE_EVERY = 30   # ... at most this often (seconds), so an out-of-memory restart leaves its cause behind
 _LOOP_BEAT = {"at": 0.0, "thread": None}
 
 
@@ -94,21 +98,45 @@ def _loop_watchdog() -> None:
     It replaced faulthandler.dump_traceback_later, which walks every thread's frames from a C thread while they run:
     it ran on every hold, and the server died with a segfault ("Exited with status 139") right after such holds
     (live 2026-12-12/13/19; CPython issue 44449 is such a crash)."""
-    import traceback
-    dumped = 0.0
+    dumped = noted = 0.0
     while True:
-        time.sleep(1)
-        beat = _LOOP_BEAT["at"]
-        held = time.monotonic() - beat
-        if _LOOP_BEAT["thread"] is None or held < LOOP_DUMP_AFTER or beat == dumped:
+        time.sleep(0.5)
+        if _LOOP_BEAT["thread"] is None:
             continue
-        dumped = beat
         try:
-            frame = sys._current_frames().get(_LOOP_BEAT["thread"])
-            stack = "".join(traceback.format_stack(frame)) if frame is not None else "(no stack)"
-            log.warning("event loop held %.0fs, now in:\n%s", held, stack[-6000:])
-        except Exception:
+            beat, now = _LOOP_BEAT["at"], time.monotonic()
+            if now - beat >= LOOP_DUMP_AFTER and beat != dumped:
+                dumped = beat
+                log.warning("event loop held %.1fs, now in: %s | other threads: %s", now - beat,
+                            _where(sys._current_frames().get(_LOOP_BEAT["thread"]), 8), _busy_threads())
+            if (mb := rss_mb()) >= MEMORY_NOTE_MB and (not noted or now - noted >= MEMORY_NOTE_EVERY):
+                noted = now
+                jobs = dict(_JOB_STARTED)  # (a copy: the event loop may add to it meanwhile)
+                job = max(jobs, key=jobs.get, default=None)
+                log.warning("memory %.0f MB: searches running %d, last job %s (began %.0f s ago), threads: %s", mb,
+                            agent.llm.live_searches(), job, time.time() - jobs[job] if job else 0,
+                            _busy_threads())
+        except Exception:  # (the watcher itself never stops, and never costs the server anything)
             pass
+
+
+def _where(frame, most: int = 3) -> str:
+    """Where a thread is, innermost last: "agent.py:120 _judge > utils.py:40 strip_tags". Python's own and the
+    libraries' files are left out. Only file names, lines and function names: nothing a shopper wrote."""
+    out = []
+    while frame is not None and len(out) < most:
+        name = frame.f_code.co_filename
+        if "site-packages" not in name and "/lib/python" not in name and not name.startswith("<"):
+            out.append(f"{os.path.basename(name)}:{frame.f_lineno} {frame.f_code.co_name}")
+        frame = frame.f_back
+    return " > ".join(reversed(out)) or "(no code of ours)"
+
+
+def _busy_threads() -> str:
+    """Our code each worker thread is in (they share the one CPU, and the interpreter, with the event loop)."""
+    skip = {_LOOP_BEAT["thread"], threading.get_ident()}
+    at = [_where(f) for t, f in sys._current_frames().items() if t not in skip]
+    return "; ".join(x for x in at if x != "(no code of ours)")[:1500] or "none"
 
 
 async def _load_saved_state() -> None:
