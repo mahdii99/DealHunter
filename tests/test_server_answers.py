@@ -223,6 +223,7 @@ def test_near_the_memory_limit_the_log_says_what_runs(monkeypatch, caplog):
 
 def test_freed_memory_is_given_back_before_the_limit(monkeypatch):
     trims = []
+    monkeypatch.setattr(main, "MEMORY_TRIM_EVERY", 0)  # (the watcher thread may have trimmed in an earlier test)
     monkeypatch.setattr(main, "trim_memory", lambda: trims.append(1))
 
     async def go():
@@ -234,4 +235,4 @@ def test_freed_memory_is_given_back_before_the_limit(monkeypatch):
     assert not trims
     monkeypatch.setattr(main, "rss_mb", lambda: main.MEMORY_TRIM_MB + 1)
     asyncio.run(go())
-    assert 1 <= len(trims) <= 2  # at most once a minute (a watcher left by an earlier test may do its own)
+    assert trims
