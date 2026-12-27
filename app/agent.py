@@ -977,12 +977,16 @@ def _old_iphone_used(plan: dict) -> None:
                 plan[key] = _X_MAX.sub("XS Max", plan[key])
         plan["web_queries"] = [_X_MAX.sub("XS Max", q) if isinstance(q, str) else q for q in plan.get("web_queries") or []]
     request = str(plan.get("request") or "")
-    if (not lettered_model(english_words(request).split()) or _WANTS_USED.search(_fold(request))
-            or _ASKS_NEW.search(request) or _is_part(request)):
+    model = lettered_model(english_words(request).split())
+    if not model or _ASKS_NEW.search(request) or _is_part(request):
         return
-    plan["request"] = f"{request} {OLD_MODEL_ASK}"
-    queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]
-    plan["web_queries"] = [f"{request} {OLD_MODEL_ASK}"] + queries[:MAX_WEB_QUERIES - 1]
+    if not _WANTS_USED.search(_fold(request)):
+        plan["request"] = request = f"{request} {OLD_MODEL_ASK}"
+    # the small shops selling used ones name it in either language, and one search finds only some of them
+    name = " ".join([model[0].upper(), *(w.title() for w in sorted(model[1]))])  # "XS Max"
+    asks = [request, f"iPhone {name} used for sale Egypt"]
+    queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip() and q not in asks]
+    plan["web_queries"] = (asks + queries)[:MAX_WEB_QUERIES]
 
 
 def _asks(text: str) -> bool:
@@ -6260,6 +6264,8 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     if lettered_model(eng.split()) or _WANTS_USED.search(_fold(request)):
         # an old model, wanted used: its nearest choices are the cheapest ones, not this year's "Max" (live 2026-12-27)
         near.sort(key=_paid)
+        if not ref and lettered_model(eng.split()):  # none of it found: this year's phones at 5 times its price are no
+            near = []  # choice for who wants it (live 2026-12-27: from 58,490 for an XS Max that sells around 12,000)
     if ref:  # another class of product by its price: a new 78,800 iPhone 17 next to the XS Max at 12,150
         near = [p for p in near if ref * ALT_CLASS_FLOOR <= _paid(p) <= ref * ALT_CLASS_CEIL]
     _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب بدائل ليه (نفس الموديل بسعة "

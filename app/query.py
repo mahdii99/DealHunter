@@ -750,7 +750,8 @@ ACCESSORY_WORDS = {
     # 2026-12-04 a 197 EGP laptop table was shown as the cheapest laptop for "لابتوب تحت 20000 جنيه"
     "table", "tables", "desk", "tray", "طاوله", "طربيزه", "ترابيزه", "تربيزه", "ترابيزات",
 }
-ACCESSORY_PHRASES = ("cooling pad", "mouse pad", "laptop pad", "قاعده تبريد")
+ACCESSORY_PHRASES = ("cooling pad", "mouse pad", "laptop pad", "قاعده تبريد",
+                     "screen privacy", "privacy screen", "privacy glass")
 _WITH = {"with", "w/", "+", "مع", "including", "includes"}
 _FREE_PHRASES = ("table top", "table-top", "tabletop", "vacuum cleaner", "robot cleaner", "charging case", "wireless charging", "fast charging", "charging", "cleaning mode", "self cleaning",
                  "self-cleaning", "تنظيف ذاتي")

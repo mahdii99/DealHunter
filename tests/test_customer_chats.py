@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from app import agent, llm, main
 from app.models import Product
+from app.query import is_accessory
 
 ETISALAT = "https://www.etisalat.com.eg/eshop2/product/Handset-Infinix-Note60-Pro-12-256GB?pid=156845"
 SHOWN = [{"title": "Infinix Note 60 Pro 256GB", "price": 24430, "store": "Jumia"},
@@ -534,3 +535,18 @@ def test_x_max_is_searched_under_its_real_name():
 def test_the_unconfirmed_line_is_kept_whole():
     line = agent.UNCONFIRMED_ONLY.format(n="3 عروض", what="")
     assert agent._says_only(line, set(), True) == line
+
+
+def test_an_old_iphone_is_searched_in_both_languages():
+    plan = {"request": "ايفون XS Max مستعمل بحالة كويسة", "web_queries": ["سعر ايفون XS Max مستعمل"]}
+    agent._old_iphone_used(plan)
+    assert plan["request"] == "ايفون XS Max مستعمل بحالة كويسة"
+    assert plan["web_queries"][:2] == ["ايفون XS Max مستعمل بحالة كويسة", "iPhone XS Max used for sale Egypt"]
+
+
+def test_new_phones_are_no_alternative_to_an_old_model_nobody_has(monkeypatch):
+    new = Product(store="Dream 2000", title="Apple iPhone 15", price=58490, url="https://dream2000.com/products/a", trusted=True)
+    monkeypatch.setattr(agent, "_shelf_offers", lambda *a, **k: [new])
+    got = asyncio.run(agent._other_models_instead("ايفون XS Max", "ايفون XS Max مستعمل", None, None, found=[]))
+    assert got == []
+    assert is_accessory("Apple D Lito Iphone 11 Pro Max Screen Privacy Orginal")
