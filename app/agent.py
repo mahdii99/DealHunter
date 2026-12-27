@@ -726,6 +726,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     else:
         plan["action"] = "search"
         plan["understood"] = shopper_text(str(plan.get("understood") or reply).strip(), shown)
+        _old_iphone_used(plan)
     if hits and plan["action"] in ("search", "recommend"):
         plan["checked"], plan["check_hits"] = True, hits
     said = " ".join(m.get("text", "") for m in messages if m.get("role") == "user")
@@ -960,6 +961,22 @@ _ABOUT_SHOWN = re.compile(r"مقارن|قارن|الفرق|فرق بين|بين�
 def _about_shown(text: str) -> bool:
     """The message asks to compare or weigh the offers on screen (a tapped suggestion often has no "?")."""
     return bool(_ABOUT_SHOWN.search(text or ""))
+
+
+OLD_MODEL_ASK = "مستعمل أو كسر زيرو"
+
+
+def _old_iphone_used(plan: dict) -> None:
+    """The iPhones named by letters (X, XS, XR, SE) are no longer made: what's sold is used, so that is searched when
+    the shopper doesn't say it (live 2026-12-27: "ايفون X Max" showed only new iPhones from 58,490, while a shop
+    had the XS Max at 12,150). An accessory for one, or one asked for new, stays as it is."""
+    request = str(plan.get("request") or "")
+    if (not lettered_model(english_words(request).split()) or _WANTS_USED.search(_fold(request))
+            or _ASKS_NEW.search(request) or _is_part(request)):
+        return
+    plan["request"] = f"{request} {OLD_MODEL_ASK}"
+    queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip()]
+    plan["web_queries"] = [f"{request} {OLD_MODEL_ASK}"] + queries[:MAX_WEB_QUERIES - 1]
 
 
 def _asks(text: str) -> bool:
