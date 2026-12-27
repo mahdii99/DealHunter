@@ -19,6 +19,7 @@ import secrets
 import sys
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -48,7 +49,7 @@ _load_env_file(ROOT / ".env")
 from . import accounts, admin, affiliate, compare, push, agent, answer_lang, brands, guides, catalog, chaterrors, choices, coupons, db, deals, delivery, english, extract, indexnow, fetchers, imagesearch, interests, netguard, lookalike, mail, market, noon_index, pages, priceindex, pricechart, problems, query, shelf, shoplist, sponsored, specsheet, storepages, storesearch, telegram, theme, trending, websearch  # noqa: E402  (after .env is loaded)
 from .stores import ALL_STORES  # noqa: E402
 from .stores.base import HEADERS  # noqa: E402
-from .utils import count_ar, give_back_memory, rss_mb  # noqa: E402
+from .utils import count_ar, give_back_memory, rss_mb, trim_memory, biggest_kept  # noqa: E402
 from .money import FRACTION_CSS, html_ar, html_en, text_ar, text_en  # noqa: E402
 
 log = logging.getLogger("uvicorn.error")
@@ -307,10 +308,14 @@ def _site(request: Request) -> str:
     return f"{proto}://{request.url.netloc}"
 
 
+# (saving_traffic) the filter pages: the same products in every order, brand and size
+SAVING_ROBOTS = "Disallow: /brands?\nDisallow: /en/brands?\nDisallow: /compare?\nDisallow: /deals?\nDisallow: /en/deals?\n"
+
+
 @app.get("/robots.txt")
 def robots(request: Request):
     """Search engines may list the pages, not the API (search results are made per visitor)."""
-    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /img\nDisallow: /go\nDisallow: /admin\nSitemap: {_site(request)}/sitemap.xml\n",
+    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /img\nDisallow: /go\nDisallow: /admin\n{SAVING_ROBOTS if saving_traffic() else ''}Sitemap: {_site(request)}/sitemap.xml\n",
                     media_type="text/plain")
 
 
@@ -1839,6 +1844,16 @@ _NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
 
 
 @app.middleware("http")
+async def _crawlers_later(request: Request, call_next):
+    """While traffic is saved: a crawler walking the filter pages is told to come back later (503 + Retry-After, which
+    search engines read as "try again", not as a removed page). The pages themselves and every person are served."""
+    if (saving_traffic() and request.url.query and request.url.path in SAVING_CRAWL_PATHS and is_bot(request)
+            and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", ""))):
+        return Response("", status_code=503, headers={"Retry-After": "86400", "Cache-Control": "no-store"})
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def _count_page_views(request: Request, call_next):
     """Adds TRACK_JS to every HTML page the site serves (the shell pages, /deals, /p, /prices, /brands, /coupons,
     /about...), so /admin sees each page a person opens and where they came from, not only the chat page."""
@@ -2114,6 +2129,39 @@ _JOB_STARTED: dict[str, float] = {}
 _CLOCK = {"on": False, "rounds": 0, "last_job": None, "last_at": None, "last_error": None, "awake_ping": None}
 
 
+# The free plan's 5 GB of outgoing traffic a month: at 100% Render stops the site until the 1st. On 2026-12-27 Render's
+# own numbers said 4.87 GB, so until 1 January (UTC) the jobs run less often and crawlers are asked to come back later
+# on the filter pages (hundreds of ~60 KB pages a day). Ends by itself; TRAFFIC_SAVING_UNTIL (a timestamp) moves it.
+TRAFFIC_SAVING_UNTIL = float(os.getenv("TRAFFIC_SAVING_UNTIL") or 1798761600)
+SAVING_DUE_HOURS = {"prices": 27, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7}
+SAVING_CRAWL_PATHS = ("/brands", "/en/brands", "/compare", "/deals", "/en/deals")
+LINK_PREVIEW_AGENT = re.compile(r"(?i)facebookexternalhit|whatsapp|twitterbot|telegrambot|linkedinbot|slackbot|discordbot")
+
+
+def saving_traffic(now: float | None = None) -> bool:
+    return (now or time.time()) < TRAFFIC_SAVING_UNTIL
+
+
+def _due_hours(job: str) -> float:
+    return (SAVING_DUE_HOURS if saving_traffic() else CLOCK_DUE_HOURS)[job]
+
+
+async def _skip_to_save(job: str) -> dict | None:
+    """While traffic is saved, GitHub's run of a job is skipped when the job last ran a short while ago (its
+    schedule there is for normal days). The price list is read by the morning run only."""
+    if not saving_traffic():
+        return None
+    if job == "prices":
+        if time.gmtime().tm_hour < 15:
+            return None
+    else:
+        runs = await _db(db.last_job_runs, market.current().code, default={}) or {}
+        if time.time() - (runs.get(job) or 0) > (_due_hours(job) - 1) * 3600:
+            return None
+    log.info("%s: skipped, saving this month's traffic", job)
+    return {"skipped": "saving this month's outgoing traffic"}
+
+
 def _started(job: str) -> None:
     _JOB_STARTED[job] = time.time()
 
@@ -2134,7 +2182,7 @@ def clock_due(runs: dict, now: float | None = None) -> list[str]:
         at = runs.get(job)
         if job == "watches" and not at:
             continue  # nobody follows a price yet
-        if not at or now - at > CLOCK_DUE_HOURS[job] * 3600:
+        if not at or now - at > _due_hours(job) * 3600:
             out.append(job)
     return out
 
@@ -2274,6 +2322,18 @@ async def _keep_awake(client: httpx.AsyncClient) -> None:
         _CLOCK["awake_ping"] = type(e).__name__
 
 
+MEMORY_REPORT_ROUNDS = 3  # every ~30 minutes: what is kept, and what freed memory went back to the system
+
+
+def _memory_report() -> None:
+    """The memory climbed for hours after each start until a search ended it (2026-12-27): this line says whether it
+    was kept by something here (the caches named) or freed and not given back (what the trim returned)."""
+    before = rss_mb()
+    trim_memory()
+    log.info("memory report: %.0f MB, %.0f after a trim, up %d min, kept: %s", before, rss_mb(),
+             (time.monotonic() - _STARTED) / 60, biggest_kept())
+
+
 async def _clock() -> None:
     _CLOCK["on"] = True
     await asyncio.sleep(CLOCK_FIRST)
@@ -2289,6 +2349,8 @@ async def _clock() -> None:
             except Exception:
                 log.exception("clock round failed")
             _CLOCK["rounds"] += 1
+            if _CLOCK["rounds"] % MEMORY_REPORT_ROUNDS == 0:
+                await asyncio.to_thread(_memory_report)
             await _keep_awake(client)  # a long job ran: the site's own address is asked again right away
             await asyncio.sleep(CLOCK_EVERY)
 
@@ -3261,6 +3323,8 @@ async def scrape_catalog(request: Request, store: str = Query("", max_length=300
     stores = [d for d in store.split(",") if d] or None
     if stores and not set(stores) <= set(catalog.STORES):
         raise HTTPException(400, f"unknown store, one of: {', '.join(catalog.STORES)}")
+    if skipped := await _skip_to_save("prices"):
+        return skipped
     _started("prices")
     report = await catalog.scrape(stores, [c for c in category.split(",") if c] or None, pages or None)
     out = {"report": report, "total": sum(r["products"] for r in report.values())}
@@ -3292,7 +3356,7 @@ async def build_deals(request: Request):
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
-    return await _build_deals()
+    return await _skip_to_save("prices") or await _build_deals()  # (made after the price list, once a day then)
 
 
 async def _build_deals() -> dict:
@@ -3383,6 +3447,8 @@ async def build_pages(request: Request, limit: int = Query(pages.MAX_PAGES, ge=1
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
+    if skipped := await _skip_to_save("pages"):
+        return skipped
     _started("pages")
     token = agent.llm.background()  # waits for shoppers' searches
     try:
@@ -3620,6 +3686,25 @@ def admin_brand_action(domain: str, action: str, request: Request):
 _BRANDS_PAGE: dict = {}
 BRANDS_PAGE_SECONDS = 600  # the products change twice a day: one page per filter is kept this long
 BRANDS_PER_PAGE = 60
+BRANDS_PAGES_KEPT = 60
+
+
+def _keep_brands_page(key: tuple, html: str) -> None:
+    """A made page, kept packed (~60 KB). Kept as text it took 1.2 MB (one emoji makes Python hold every letter in 4
+    bytes), and up to 400 of them stayed, old ones too: crawlers walking the brands filled the server's 512 MB over
+    some hours until any search stopped it (out of memory, 2026-12-27 and before)."""
+    now = time.time()
+    packed = zlib.compress(html.encode(), 1)
+    pages = [k for k in list(_BRANDS_PAGE) if k != "facets"]
+    old = [k for k in pages if now - (_BRANDS_PAGE.get(k) or (0,))[0] > BRANDS_PAGE_SECONDS]
+    for k in old or pages[:len(pages) - BRANDS_PAGES_KEPT + 1 if len(pages) >= BRANDS_PAGES_KEPT else 0]:
+        _BRANDS_PAGE.pop(k, None)
+    _BRANDS_PAGE[key] = (now, packed)
+
+
+def _kept_brands_page(key: tuple) -> str | None:
+    hit = _BRANDS_PAGE.get(key)
+    return zlib.decompress(hit[1]).decode() if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS else None
 BRANDS_ORDERS = 24  # orders a first visit picks from at random (each one's pages stay cached; a next page keeps its seed)
 
 
@@ -3722,16 +3807,14 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     cache = "public, max-age=600" if seed or sort not in ("", "new") else "private, no-cache"
     seed = _brands_seed(seed, sort, look)
     key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season, seed)
-    hit = _BRANDS_PAGE.get(key)
-    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return Response(_with_sponsored(hit[1], await _spots("brands")), media_type="text/html; charset=utf-8",
+    if not look and (hit := _kept_brands_page(key)):
+        return Response(_with_sponsored(hit, await _spots("brands")), media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": cache})
     rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page)
-    if len(_BRANDS_PAGE) > 400:
-        _BRANDS_PAGE.clear()
-    _BRANDS_PAGE[key] = (time.time(), html)
+    if not look and not is_bot(request):  # (a crawler asks for each address once)
+        await asyncio.to_thread(_keep_brands_page, key, html)
     html = _with_sponsored(html, await _spots("brands"))
     if look:  # one shopper's photo: not a page for search engines, nor for shared caches
         return Response(html, media_type="text/html; charset=utf-8",
@@ -3748,15 +3831,13 @@ async def english_brands(request: Request, q: str = "", kind: str = "", g: str =
     cache = "public, max-age=600" if seed or sort not in ("", "new") else "private, no-cache"
     seed = _brands_seed(seed, sort, look)
     key = ("en", " ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season, seed)
-    hit = _BRANDS_PAGE.get(key)
-    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return _html(hit[1], cache)
+    if not look and (hit := _kept_brands_page(key)):
+        return _html(hit, cache)
     rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page, "en")
-    if len(_BRANDS_PAGE) > 400:
-        _BRANDS_PAGE.clear()
-    _BRANDS_PAGE[key] = (time.time(), html)
+    if not look and not is_bot(request):  # (a crawler asks for each address once)
+        await asyncio.to_thread(_keep_brands_page, key, html)
     if look:
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})
