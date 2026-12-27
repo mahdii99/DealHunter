@@ -885,6 +885,15 @@ def _title_words(title: str) -> list[str]:
 _LETTERED = {"x", "xs", "xr", "se"}
 
 
+_GLUED_LETTERS = re.compile(r"(?:(?:iphone|[اآأ]يفون)\s*)?(?:(?<![a-z0-9])xs?\s*-?\s*max(?![a-z])|"
+                            r"(?<![\u0600-\u06ff])[اإ]كس\s*(?:[اإ]س\s*)?ماكس(?![\u0621-\u064a]))", re.I)
+
+
+def _xs_max_spelled(title: str) -> str:
+    """The ways small shops write it ("اكس ماكس256", "iphone xsmax") as "iphone xs max"."""
+    return _GLUED_LETTERS.sub(" iphone xs max ", (title or "").translate(_ARABIC_DIGITS))
+
+
 def lettered_model(words: list[str]) -> tuple[str, frozenset] | None:
     """The iPhone these words name by its letters, with its variant words ("iphone xs max" -> ("xs", {"max"}));
     "X Max", which Apple never made, is how shoppers write the XS Max. None when they name none."""
@@ -903,7 +912,7 @@ def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
     alone ("ثلاجة 16 قدم", "مقاس 46" are sizes no rule can tell)."""
     req = eng.lower().split()
     if letters := lettered_model(req):  # (live 2026-12-27: iPhone 17 and 18 Pro Max shown as "iPhone XS Max")
-        return lettered_model(_title_words(title)) != letters
+        return lettered_model(_title_words(_xs_max_spelled(title))) != letters
     sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
     t_words = _title_words(title)
     names = _model_names(t_words)
@@ -1245,6 +1254,8 @@ def why_not(title: str, eng: str, model: bool = True) -> str | None:
     """Why a product with this title isn't what the request (english_words output) asks for, or None when it is.
     With no model to judge (the quick answer, noon's links), every offer passes these word checks first. model=False
     leaves the model number out: a close alternative (an "A16" for an "A15") passes, everything else is checked."""
+    if lettered_model(eng.lower().split()):
+        title = _xs_max_spelled(title)
     if not all(names_brand(title, brand) for brand in {w for w in eng.split() if w in BRANDS}):
         return "brand"  # as a whole word: an LG request never shows a Levon TV whose model code is "50LG8070Q"
     if not same_kind(title, kinds_in(eng)):

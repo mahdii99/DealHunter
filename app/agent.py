@@ -701,8 +701,11 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
              "tier": str(r.get("tier") or "").strip()[:40]}
             for r in plan.get("recommendations") or [] if isinstance(r, dict) and str(r.get("name") or "").strip()]
     action = plan.get("action")
-    if action == "answer" and current and not _asks(last) and not _about_shown(last) \
-            and _adds_words(plan["request"], current, last):
+    # ("ايفون XS Max مستعمل": a model named with no question is wanted, even one no longer made new: live 2026-12-27
+    # the shopper got a talk about its age and had to ask again)
+    names_it = not (current or shown) and named_model(english_words(last))
+    if action == "answer" and not _asks(last) and not _about_shown(last) \
+            and (names_it or current and _adds_words(plan["request"], current, last)):
         # no question, and the planner's request says more than the one on screen: the shopper told more about
         # their need ("بشرتي جافة" after "كريم مرطب سيرافي", launch audit 2026-12-18: advice, no results): search
         log.info("agent: %r adds to the request with no question: a search, not an answer", last)
@@ -6232,6 +6235,8 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     if lettered_model(eng.split()) or _WANTS_USED.search(_fold(request)):
         # an old model, wanted used: its nearest choices are the cheapest ones, not this year's "Max" (live 2026-12-27)
         near.sort(key=_paid)
+    if ref:  # another class of product by its price: a new 78,800 iPhone 17 next to the XS Max at 12,150
+        near = [p for p in near if ref * ALT_CLASS_FLOOR <= _paid(p) <= ref * ALT_CLASS_CEIL]
     _progress("الموديل ده مش لاقيين منه عروض كفاية بسعر مؤكد، فبتأكد من أسعار أقرب بدائل ليه (نفس الموديل بسعة "
               "تانية أو موديلات قريبة من نفس الماركة)...")
     sizes.sort(key=lambda x: _paid(x[0]))
@@ -8938,6 +8943,9 @@ async def _outage_answer(raw: str, request: str, wait: float | None, note: str) 
     if not picks:  # not the model they named anywhere: the same model in another storage, then the same brand's
         # other models, marked as alternatives
         near = pool + [p for p in await asyncio.to_thread(_shelf_offers, *asked, False) if p.url not in have]
+        if lettered_model(eng.split()):  # (an old iPhone's nearest choices: the cheapest iPhones, not this year's "Max")
+            near = sorted({p.url: p for p in near + await asyncio.to_thread(_shelf_offers, "iphone", "iphone", False)
+                           }.values(), key=_paid)
         picks = [_mark_other_size(p, got, eng) for p in near if fits(p) and (got := _storage_alternative(p.title, eng))]
         picks += [_mark_other_model(p) for p in near if not p.other_size and other_variant(p.title, eng) and fits(p)
                   and why_not(p.title, eng, model=False) is None][:OUTAGE_MAX - len(picks)]
