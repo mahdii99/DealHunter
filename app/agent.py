@@ -5269,7 +5269,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
             source = "web"
             if reqs := [r for r in plan.get("requirements") or [] if isinstance(r, str)]:
                 want += " (" + "; ".join(reqs[:6]) + ")"
-            if len(stocked) >= CATALOG_ENOUGH and len(covered) >= 2:
+            # (an iPhone no longer made is in no big store: what they have here is the brand's new ones)
+            old = lettered_model(english_words(str(plan.get("request") or "")).split()) and not _is_part(raw)
+            if len(stocked) >= CATALOG_ENOUGH and len(covered) >= 2 and not old:
                 # the big stores' offers are already here: one web search round (not 2-3) for the other shops, and
                 # the well-known group's places go to the big stores we don't read ourselves
                 searched = web_queries[:1]
@@ -6778,6 +6780,8 @@ def _ad_on_page(p: Product, page: str) -> bool:
     p.seller_ad, p.best_deal = True, False
     if p.condition is None:
         p.condition = "used" if "UsedCondition" in page or _WANTS_USED.search(_fold(extract_mod._visible_text(page))) else "maybe used"
+    if _TRUSTED_SHOPS.search(p.note or ""):  # (the judge's "used, from a trusted store")
+        p.note = None
     _add_note(p, SELLER_AD_NOTE)
     return True
 
@@ -7445,6 +7449,8 @@ _NOTHING_FITS = re.compile(r"مفيش\s+(?:اي\s+|أي\s+)?(?:عروض|عرض|�
                            r"no\s+(?:matching\s+)?(?:offers?|results?|matches)|nothing\s+(?:fits|matches)", re.I)
 
 
+_TRUSTED_SHOPS = re.compile(r"(?:متاجر|متجر|محلات|أماكن|اماكن|مواقع|بائعين)\s+(?:\S+\s+)?(?:موثوق|مضمون|معروف|مشهور)|"
+                            r"trusted\s+(?:stores?|shops?|sellers?)", re.I)
 RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
 
 
@@ -7468,6 +7474,8 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
         sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
+    if any(p.seller_ad for p in picks):  # a private seller's ad is no "trusted store"
+        sentences = [x for x in sentences if not _TRUSTED_SHOPS.search(x)]
     exact = [p for p in picks if not p.alternative]
     if exact:  # offers that fit are on screen: a judge's "nothing fits" about one batch never stays (live 2026-12-19:
         # "للأسف مفيش عروض مطابقة" over 11 phones in the budget)

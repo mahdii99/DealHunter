@@ -3,7 +3,7 @@ Max shown as "in stock, checked", with nothing saying it was used or a private s
 import asyncio
 import datetime as dt
 
-from app import ads, agent, extract
+from app import ads, agent, extract, trust
 from app.models import Product
 
 TODAY = dt.date(2026, 12, 27)
@@ -58,3 +58,15 @@ def test_the_offers_own_condition_is_read():
     d["offers"]["itemCondition"] = "https://schema.org/NewCondition"
     assert extract._condition(d) is None
     assert extract._condition(d | {"name": "iPhone XS Max مستعمل"}) == "used"
+
+
+def test_a_price_guide_is_not_an_offer():
+    assert not trust.is_shop_candidate("https://vatix.store/price-guide/816-iphone-xs-max")
+    assert trust.is_shop_candidate("https://vatix.store/products/iphone-xs-max-23")
+
+
+def test_the_summary_never_calls_an_ad_a_trusted_store():
+    p = Product(store="ads.example", title="iPhone XS Max", price=12150, url="https://ads.example/1", verified=True,
+                seller_ad=True, condition="used")
+    got = agent._honest_summary("لقيت لك جهاز iPhone XS Max مستعمل من متاجر موثوقة. افحص البطارية بنفسك.", [p])
+    assert "موثوقة" not in got and "الإعلان لسه ساري" in got and "البطارية" in got
