@@ -371,6 +371,9 @@ def _on_event_loop() -> bool:
 LOCK_WAIT = 90  # seconds a query waits for the one connection before it gives up
 
 
+VALUES_AT_ONCE = 200  # rows in one statement (run_values)
+
+
 class _Store:
     """One connection, to Postgres (DATABASE_URL) or SQLite. Queries are written once, with ? placeholders."""
 
@@ -434,6 +437,8 @@ class _Store:
         # simply left as it is (its columns are there already)
         conn.execute(f"SET lock_timeout = {SCHEMA_LOCK_WAIT * 1000}")
         stmts = [x for x in _SCHEMA.format(ID="BIGSERIAL PRIMARY KEY", FLOAT="DOUBLE PRECISION").split(";") if x.strip()]
+        # (Postgres only: SQLite has no md5 of its own, and a local file opened by another tool couldn't be written)
+        stmts.append("CREATE INDEX IF NOT EXISTS catalog_key ON catalog (substr(md5(url), 1, 12))")  # _URL_KEY
         for stmt in stmts + [x.replace("ADD COLUMN", "ADD COLUMN IF NOT EXISTS") for x in _ADDED_COLUMNS]:
             try:
                 conn.execute(stmt)
@@ -486,6 +491,15 @@ class _Store:
     def run_many(self, sql: str, rows: list[tuple]) -> None:
         if rows:
             self._do(lambda conn: conn.cursor().executemany(self._sql(sql), rows))
+
+    def run_values(self, sql: str, rows: list[tuple], args: tuple = ()) -> None:
+        """One statement for many rows ({VALUES} in `sql` becomes "(?, ?), (?, ?), ..."), `args` after the rows.
+        executemany sends the whole statement again with every row, and the free plan counts each byte the server
+        sends (live 2026-12-27: a price list run sent ~24 MB, most of it the same SQL text over and over)."""
+        for i in range(0, len(rows), VALUES_AT_ONCE):
+            part = rows[i:i + VALUES_AT_ONCE]
+            marks = ", ".join(["(" + ", ".join("?" * len(part[0])) + ")"] * len(part))
+            self.run(sql.replace("{VALUES}", marks), tuple(x for r in part for x in r) + args)
 
     def close(self):
         if self._conn is not None:
@@ -826,28 +840,65 @@ def add_price_context(results: list[dict]) -> None:
 FOUND = "found"  # catalog category of offers a search found on the web and checked on their own page
 
 
+_URL_KEY = "substr(md5(catalog.url), 1, 12)"  # a page's short name in the price list: 12 letters instead of its address
+
+
 def save_catalog(rows: list[dict], market: str, category: str, history: bool = True) -> int:
     """Products just read from a store's category page (or checked on their own page by a search: category FOUND,
     with the shop's trust score): the latest price per page, plus the price history. A page's category from the
-    stores' own lists is kept when a search finds it again. A new title is understood again (norm_at back to NULL)."""
+    stores' own lists is kept when a search finds it again. A new title is understood again (norm_at back to NULL).
+
+    Most products are the same as in the last run, so only what changed is sent in full; the others are only marked
+    as seen, by their short names (what the server sends is counted by the free plan, what it receives isn't)."""
     now = time.time()
     rows = [r for r in rows if r.get("url") and r.get("price") and r.get("title")]
-    rows = list({r["url"]: r for r in rows}.values())
+    by_key = {_md5(r["url"])[:12]: r for r in rows}
+    if not by_key:
+        return 0
+    keys = tuple(by_key)
+    named = f"{_URL_KEY} IN ({', '.join('?' * len(keys))})"
+    last = "(SELECT p.{} FROM prices p WHERE p.url = catalog.url ORDER BY p.seen_at DESC LIMIT 1)"
+    saved = {r[0]: r[1:] for r in _db.run(
+        f"SELECT {_URL_KEY}, market, category, store, price, old_price, trust, md5(title), md5(image)"
+        + (f", {last.format('price')}, {last.format('seen_at')}" if history else "") + f" FROM catalog WHERE {named}", keys)}
+    changed = [r for k, r in by_key.items() if k not in saved or not _same_product(r, saved[k], market, category)]
     keep_cat = "CASE WHEN catalog.category <> 'found' THEN catalog.category ELSE excluded.category END" \
         if category == FOUND else "excluded.category"
-    _db.run_many("INSERT INTO catalog (url, market, category, store, title, price, old_price, image, first_seen, seen_at,"
-                 " trust) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (url) DO UPDATE SET "
-                 f"market = excluded.market, category = {keep_cat}, store = excluded.store, "
-                 "norm_at = CASE WHEN catalog.title = excluded.title THEN catalog.norm_at ELSE NULL END, "
-                 "title = excluded.title, price = excluded.price, old_price = excluded.old_price, "
-                 "image = CASE WHEN excluded.image <> '' THEN excluded.image ELSE catalog.image END, "
-                 "seen_at = excluded.seen_at, "
-                 "trust = CASE WHEN catalog.trust IS NULL AND catalog.category <> 'found' THEN NULL ELSE excluded.trust END",
-                 [(r["url"], market, category, r.get("store") or "", r["title"][:300], r["price"], r.get("old_price"),
-                   (r.get("image") or "")[:1000], now, now, r.get("trust")) for r in rows])
+    _db.run_values("INSERT INTO catalog (url, market, category, store, title, price, old_price, image, first_seen, seen_at,"
+                   " trust) VALUES {VALUES} ON CONFLICT (url) DO UPDATE SET "
+                   f"market = excluded.market, category = {keep_cat}, store = excluded.store, "
+                   "norm_at = CASE WHEN catalog.title = excluded.title THEN catalog.norm_at ELSE NULL END, "
+                   "title = excluded.title, price = excluded.price, old_price = excluded.old_price, "
+                   "image = CASE WHEN excluded.image <> '' THEN excluded.image ELSE catalog.image END, "
+                   "seen_at = excluded.seen_at, "
+                   "trust = CASE WHEN catalog.trust IS NULL AND catalog.category <> 'found' THEN NULL ELSE excluded.trust END",
+                   [(r["url"], market, category, r.get("store") or "", r["title"][:300], r["price"], r.get("old_price"),
+                     (r.get("image") or "")[:1000], now, now, r.get("trust")) for r in changed])
+    if len(changed) < len(by_key):
+        _db.run(f"UPDATE catalog SET seen_at = ? WHERE {named}", (now, *keys))
     if history:
-        record_prices(rows, market)
-    return len(rows)
+        # the same price seen again within a day isn't saved twice (as in record_prices); the reading is copied from
+        # the row just saved above, so its address and title aren't sent a second time
+        due: dict = {}
+        for k, r in by_key.items():
+            price, at = saved[k][-2:] if k in saved else (None, None)
+            if at is None or price != r["price"] or now - at >= 24 * 3600:
+                stock = r.get("in_stock")
+                due.setdefault(None if stock is None else int(bool(stock)), []).append(k)
+        for stock, some in due.items():
+            _db.run("INSERT INTO prices (market, url, store, title, price, old_price, in_stock, seen_at) "
+                    f"SELECT market, url, store, title, price, old_price, {'NULL' if stock is None else stock}, seen_at "
+                    f"FROM catalog WHERE {_URL_KEY} IN ({', '.join('?' * len(some))})", tuple(some))
+    return len(by_key)
+
+
+def _same_product(r: dict, saved: tuple, market: str, category: str) -> bool:
+    """The product as just read says nothing the price list doesn't have already (save_catalog)."""
+    mk, cat, store, price, old, trust, title, image = saved[:8]
+    return (mk == market and (cat == category or (category == FOUND and cat != FOUND))
+            and store == (r.get("store") or "") and price == r["price"] and old == r.get("old_price")
+            and title == _md5(r["title"][:300]) and (not r.get("image") or image == _md5(r["image"][:1000]))
+            and (trust == r.get("trust") or (trust is None and cat != FOUND)))
 
 
 _CATALOG_COLS = ("url", "store", "title", "price", "old_price", "image", "category", "seen_at", "trust", "attrs",
@@ -893,9 +944,11 @@ def save_understood(items: list[tuple[str, str, str]]) -> None:
     """(url, attrs JSON, keywords) for products the LLM read the title of."""
     now = time.time()
     # a title the LLM skipped ("{}") keeps what was read of it with no LLM (catalog.guess_attrs)
-    _db.run_many("UPDATE catalog SET attrs = CASE WHEN ? = '{}' AND attrs <> '' THEN attrs ELSE ? END, "
-                 "keywords = CASE WHEN ? = '{}' AND attrs <> '' THEN keywords ELSE ? END, norm_at = ? WHERE url = ?",
-                 [(attrs[:2000], attrs[:2000], attrs[:2000], words[:1000], now, url) for url, attrs, words in items])
+    _db.run_values("WITH v(attrs, words, url) AS (VALUES {VALUES}) UPDATE catalog SET "
+                   "attrs = CASE WHEN v.attrs = '{}' AND catalog.attrs <> '' THEN catalog.attrs ELSE v.attrs END, "
+                   "keywords = CASE WHEN v.attrs = '{}' AND catalog.attrs <> '' THEN catalog.keywords ELSE v.words END, "
+                   "norm_at = ? FROM v WHERE catalog.url = v.url",
+                   [(attrs[:2000], words[:1000], url) for url, attrs, words in items], (now,))
     _CATALOG_TOUCHED.update(url for url, _, _ in items)
 
 
@@ -911,8 +964,9 @@ def catalog_unread(market: str, categories: tuple[str, ...], limit: int) -> list
 def save_guessed(items: list[tuple[str, str, str]]) -> None:
     """(url, attrs JSON, keywords) read with no LLM: saved while the LLM hasn't read the title (norm_at stays NULL, so
     it still does, and its reading replaces this)."""
-    _db.run_many("UPDATE catalog SET attrs = ?, keywords = ? WHERE url = ? AND norm_at IS NULL",
-                 [(attrs[:2000], words[:1000], url) for url, attrs, words in items])
+    _db.run_values("WITH v(attrs, words, url) AS (VALUES {VALUES}) UPDATE catalog SET attrs = v.attrs, "
+                   "keywords = v.words FROM v WHERE catalog.url = v.url AND norm_at IS NULL",
+                   [(attrs[:2000], words[:1000], url) for url, attrs, words in items])
     _CATALOG_TOUCHED.update(url for url, _, _ in items)
 
 

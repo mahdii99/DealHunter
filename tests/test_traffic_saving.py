@@ -1,0 +1,96 @@
+"""The free plan's outgoing traffic: what the price list sends, and the days it is saved (main.TRAFFIC_SAVING_UNTIL)."""
+import asyncio
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import db, main
+
+CHROME = "Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36"
+GOOGLE = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"
+
+
+@pytest.fixture
+def store(tmp_path, monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "p.db")
+    yield
+    db.close()
+
+
+def _rows(**changed):
+    return [{"url": f"https://s.com/{i}", "store": "S", "title": f"Phone {i}", "price": 100.0 + i, "old_price": None,
+             "image": f"https://s.com/{i}.jpg", "in_stock": True, **(changed if i == 1 else {})} for i in range(5)]
+
+
+def test_a_product_that_did_not_change_is_only_marked_as_seen(store, monkeypatch):
+    assert db.save_catalog(_rows(), "eg", "phones") == 5
+    db.save_understood([(f"https://s.com/{i}", '{"brand": "x"}', "words") for i in range(5)])
+    db._db.run("UPDATE catalog SET seen_at = 1, first_seen = 1")
+    sent = []
+    real = db._db.run_values
+    monkeypatch.setattr(db._db, "run_values", lambda sql, rows, args=(): (sent.extend(rows), real(sql, rows, args)))
+    assert db.save_catalog(_rows(price=90.0, image=""), "eg", "phones") == 5
+    assert [r[0] for r in sent] == ["https://s.com/1"]  # only the product with a new price is sent whole
+    rows = db._db.run("SELECT url, price, image, first_seen, seen_at, norm_at FROM catalog ORDER BY url")
+    assert all(r[3] == 1 and r[4] > time.time() - 60 and r[5] for r in rows)
+    assert rows[1][1:3] == (90.0, "https://s.com/1.jpg")  # an empty picture never replaces a good one
+    assert [len(db.history(f"https://s.com/{i}")) for i in range(3)] == [1, 2, 1]  # same price within a day: once
+    assert db.history("https://s.com/1")[-1]["price"] == 90.0 and db.history("https://s.com/1")[-1]["in_stock"] is True
+
+
+def test_the_same_price_is_saved_again_after_a_day_and_a_new_title_is_read_again(store):
+    db.save_catalog(_rows(), "eg", "phones")
+    db.save_understood([(f"https://s.com/{i}", "{}", "") for i in range(5)])
+    db._db.run("UPDATE prices SET seen_at = seen_at - 90000")
+    db.save_catalog(_rows(title="Phone 1 Pro"), "eg", "phones")
+    assert [len(db.history(f"https://s.com/{i}")) for i in range(5)] == [2] * 5
+    assert [r["url"] for r in db.catalog_to_understand("eg", 10)] == ["https://s.com/1"]
+
+
+def test_what_a_search_found_keeps_the_stores_own_section_and_trust(store):
+    db.save_catalog(_rows(), "eg", "phones")
+    found = [{**r, "trust": 70} for r in _rows()[:1]] + [{"url": "https://n.com/1", "store": "N", "title": "New", "price": 5,
+                                                          "trust": 70}]
+    db.save_catalog(found, "eg", db.FOUND, history=False)
+    assert db._db.run("SELECT category, trust FROM catalog WHERE url = 'https://s.com/0'") == [("phones", None)]
+    assert db._db.run("SELECT category, trust FROM catalog WHERE url = 'https://n.com/1'") == [("found", 70)]
+    assert db.history("https://n.com/1") == []
+
+
+def test_a_guess_is_saved_only_while_nothing_read_the_title(store):
+    db.save_catalog(_rows(), "eg", "phones")
+    db.save_understood([("https://s.com/0", '{"a": 1}', "llm")])
+    db.save_guessed([("https://s.com/0", '{"g": 1}', "guess"), ("https://s.com/1", '{"g": 1}', "guess")])
+    db.save_understood([("https://s.com/1", "{}", "")])  # a title the LLM skipped keeps the guess
+    assert db._db.run("SELECT keywords FROM catalog WHERE url IN ('https://s.com/0', 'https://s.com/1') ORDER BY url") == [
+        ("llm",), ("guess",)]
+
+
+def test_crawlers_wait_on_filter_pages_only_while_traffic_is_saved(monkeypatch):
+    client = TestClient(main.app)
+    crawl = {"user-agent": GOOGLE}
+    assert "Disallow: /brands?" not in client.get("/robots.txt").text
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", time.time() + 60)
+    r = client.get("/compare?s=a", headers=crawl)
+    assert r.status_code == 503 and r.headers["retry-after"]
+    assert client.get("/compare?s=a", headers={"user-agent": CHROME}).status_code != 503
+    assert client.get("/compare?s=a", headers={"user-agent": "WhatsApp/2.23"}).status_code != 503  # a shared link's picture
+    assert client.get("/compare", headers=crawl).status_code == 200
+    assert "Disallow: /brands?" in client.get("/robots.txt").text
+
+
+def test_jobs_run_less_often_while_traffic_is_saved(monkeypatch):
+    now = time.time()
+    runs = {"prices": now - 20 * 3600, "deals": now - 8 * 3600, "pages": now - 3 * 3600, "watches": now - 7 * 3600}
+    monkeypatch.setattr(main, "_JOB_STARTED", {})
+    monkeypatch.setattr(main.catalog, "REFUSED", {})
+    assert main.clock_due(runs, now) == ["prices", "deals", "pages", "watches"]
+    assert asyncio.run(main._skip_to_save("pages")) is None
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", now + 60)
+    assert main.clock_due(runs, now) == []
+    monkeypatch.setattr(main.db, "last_job_runs", lambda mk: runs)
+    assert asyncio.run(main._skip_to_save("pages"))["skipped"]
+    runs["pages"] = now - 4.5 * 3600
+    assert asyncio.run(main._skip_to_save("pages")) is None

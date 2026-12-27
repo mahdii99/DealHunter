@@ -307,10 +307,14 @@ def _site(request: Request) -> str:
     return f"{proto}://{request.url.netloc}"
 
 
+# (saving_traffic) the filter pages: the same products in every order, brand and size
+SAVING_ROBOTS = "Disallow: /brands?\nDisallow: /en/brands?\nDisallow: /compare?\nDisallow: /deals?\nDisallow: /en/deals?\n"
+
+
 @app.get("/robots.txt")
 def robots(request: Request):
     """Search engines may list the pages, not the API (search results are made per visitor)."""
-    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /img\nDisallow: /go\nDisallow: /admin\nSitemap: {_site(request)}/sitemap.xml\n",
+    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /img\nDisallow: /go\nDisallow: /admin\n{SAVING_ROBOTS if saving_traffic() else ''}Sitemap: {_site(request)}/sitemap.xml\n",
                     media_type="text/plain")
 
 
@@ -1839,6 +1843,16 @@ _NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
 
 
 @app.middleware("http")
+async def _crawlers_later(request: Request, call_next):
+    """While traffic is saved: a crawler walking the filter pages is told to come back later (503 + Retry-After, which
+    search engines read as "try again", not as a removed page). The pages themselves and every person are served."""
+    if (saving_traffic() and request.url.query and request.url.path in SAVING_CRAWL_PATHS and is_bot(request)
+            and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", ""))):
+        return Response("", status_code=503, headers={"Retry-After": "86400", "Cache-Control": "no-store"})
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def _count_page_views(request: Request, call_next):
     """Adds TRACK_JS to every HTML page the site serves (the shell pages, /deals, /p, /prices, /brands, /coupons,
     /about...), so /admin sees each page a person opens and where they came from, not only the chat page."""
@@ -2114,6 +2128,39 @@ _JOB_STARTED: dict[str, float] = {}
 _CLOCK = {"on": False, "rounds": 0, "last_job": None, "last_at": None, "last_error": None, "awake_ping": None}
 
 
+# The free plan's 5 GB of outgoing traffic a month: at 100% Render stops the site until the 1st. On 2026-12-27 Render's
+# own numbers said 4.87 GB, so until 1 January (UTC) the jobs run less often and crawlers are asked to come back later
+# on the filter pages (hundreds of ~60 KB pages a day). Ends by itself; TRAFFIC_SAVING_UNTIL (a timestamp) moves it.
+TRAFFIC_SAVING_UNTIL = float(os.getenv("TRAFFIC_SAVING_UNTIL") or 1798761600)
+SAVING_DUE_HOURS = {"prices": 27, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7}
+SAVING_CRAWL_PATHS = ("/brands", "/en/brands", "/compare", "/deals", "/en/deals")
+LINK_PREVIEW_AGENT = re.compile(r"(?i)facebookexternalhit|whatsapp|twitterbot|telegrambot|linkedinbot|slackbot|discordbot")
+
+
+def saving_traffic(now: float | None = None) -> bool:
+    return (now or time.time()) < TRAFFIC_SAVING_UNTIL
+
+
+def _due_hours(job: str) -> float:
+    return (SAVING_DUE_HOURS if saving_traffic() else CLOCK_DUE_HOURS)[job]
+
+
+async def _skip_to_save(job: str) -> dict | None:
+    """While traffic is saved, GitHub's run of a job is skipped when the job last ran a short while ago (its
+    schedule there is for normal days). The price list is read by the morning run only."""
+    if not saving_traffic():
+        return None
+    if job == "prices":
+        if time.gmtime().tm_hour < 15:
+            return None
+    else:
+        runs = await _db(db.last_job_runs, market.current().code, default={}) or {}
+        if time.time() - (runs.get(job) or 0) > (_due_hours(job) - 1) * 3600:
+            return None
+    log.info("%s: skipped, saving this month's traffic", job)
+    return {"skipped": "saving this month's outgoing traffic"}
+
+
 def _started(job: str) -> None:
     _JOB_STARTED[job] = time.time()
 
@@ -2134,7 +2181,7 @@ def clock_due(runs: dict, now: float | None = None) -> list[str]:
         at = runs.get(job)
         if job == "watches" and not at:
             continue  # nobody follows a price yet
-        if not at or now - at > CLOCK_DUE_HOURS[job] * 3600:
+        if not at or now - at > _due_hours(job) * 3600:
             out.append(job)
     return out
 
@@ -3261,6 +3308,8 @@ async def scrape_catalog(request: Request, store: str = Query("", max_length=300
     stores = [d for d in store.split(",") if d] or None
     if stores and not set(stores) <= set(catalog.STORES):
         raise HTTPException(400, f"unknown store, one of: {', '.join(catalog.STORES)}")
+    if skipped := await _skip_to_save("prices"):
+        return skipped
     _started("prices")
     report = await catalog.scrape(stores, [c for c in category.split(",") if c] or None, pages or None)
     out = {"report": report, "total": sum(r["products"] for r in report.values())}
@@ -3292,7 +3341,7 @@ async def build_deals(request: Request):
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
-    return await _build_deals()
+    return await _skip_to_save("prices") or await _build_deals()  # (made after the price list, once a day then)
 
 
 async def _build_deals() -> dict:
@@ -3383,6 +3432,8 @@ async def build_pages(request: Request, limit: int = Query(pages.MAX_PAGES, ge=1
     secret = os.getenv("CRON_SECRET", "")
     if not secret or not hmac.compare_digest(request.headers.get("x-cron-secret", ""), secret):
         raise HTTPException(403, "forbidden")
+    if skipped := await _skip_to_save("pages"):
+        return skipped
     _started("pages")
     token = agent.llm.background()  # waits for shoppers' searches
     try:

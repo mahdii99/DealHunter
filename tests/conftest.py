@@ -160,3 +160,10 @@ def _no_db_memory_between_tests():
     db._forget_memory()
     yield
     db._forget_memory()
+
+
+@pytest.fixture(autouse=True)
+def _normal_traffic(monkeypatch):
+    """Tests run as on a normal day, whatever the date (main.TRAFFIC_SAVING_UNTIL; its own tests set it)."""
+    from app import main
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", 0.0)
