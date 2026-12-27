@@ -964,12 +964,18 @@ def _about_shown(text: str) -> bool:
 
 
 OLD_MODEL_ASK = "مستعمل أو كسر زيرو"
+_X_MAX = re.compile(r"(?<![a-z0-9])x[\s-]?max(?![a-z0-9])", re.I)
 
 
 def _old_iphone_used(plan: dict) -> None:
     """The iPhones named by letters (X, XS, XR, SE) are no longer made: what's sold is used, so that is searched when
     the shopper doesn't say it (live 2026-12-27: "ايفون X Max" showed only new iPhones from 58,490, while a shop
     had the XS Max at 12,150). An accessory for one, or one asked for new, stays as it is."""
+    if lettered_model(english_words(str(plan.get("request") or "")).split()):  # "X Max": sold as "XS Max", nothing else
+        for key in ("request", "query"):
+            if isinstance(plan.get(key), str):
+                plan[key] = _X_MAX.sub("XS Max", plan[key])
+        plan["web_queries"] = [_X_MAX.sub("XS Max", q) if isinstance(q, str) else q for q in plan.get("web_queries") or []]
     request = str(plan.get("request") or "")
     if (not lettered_model(english_words(request).split()) or _WANTS_USED.search(_fold(request))
             or _ASKS_NEW.search(request) or _is_part(request)):
@@ -7493,7 +7499,7 @@ _LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع ب�
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
 _FOUND_CLAIM = re.compile(r"(?<!ما)(?<!م)لقي(?:نا|ت|تلك|نالك|تهولك)(?!ش)|رشحت|اخترت|اخترنا|ترشيح|أحسن عرض|احسن عرض|"
                           r"أفضل عرض|افضل عرض|هتلاقي|ننصحك ب|أنصحك ب|انصحك ب")
-_OUR_LINES = ("مالقيناش", "مفيش", "اتأكدنا", "اتشيّك", "ميزانيتك", "ضفتلك", "شلت", "دورت")  # our own fixed lines: never dropped here
+_OUR_LINES = ("مالقيناش", "مقدرناش نتأكد", "مفيش", "اتأكدنا", "اتشيّك", "ميزانيتك", "ضفتلك", "شلت", "دورت")  # our own fixed lines: never dropped here
 
 
 def claims_found(text: str) -> bool:
