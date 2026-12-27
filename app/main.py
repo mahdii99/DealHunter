@@ -19,6 +19,7 @@ import secrets
 import sys
 import threading
 import time
+import zlib
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -3671,6 +3672,25 @@ def admin_brand_action(domain: str, action: str, request: Request):
 _BRANDS_PAGE: dict = {}
 BRANDS_PAGE_SECONDS = 600  # the products change twice a day: one page per filter is kept this long
 BRANDS_PER_PAGE = 60
+BRANDS_PAGES_KEPT = 60
+
+
+def _keep_brands_page(key: tuple, html: str) -> None:
+    """A made page, kept packed (~60 KB). Kept as text it took 1.2 MB (one emoji makes Python hold every letter in 4
+    bytes), and up to 400 of them stayed, old ones too: crawlers walking the brands filled the server's 512 MB over
+    some hours until any search stopped it (out of memory, 2026-12-27 and before)."""
+    now = time.time()
+    packed = zlib.compress(html.encode(), 1)
+    pages = [k for k in list(_BRANDS_PAGE) if k != "facets"]
+    old = [k for k in pages if now - (_BRANDS_PAGE.get(k) or (0,))[0] > BRANDS_PAGE_SECONDS]
+    for k in old or pages[:len(pages) - BRANDS_PAGES_KEPT + 1 if len(pages) >= BRANDS_PAGES_KEPT else 0]:
+        _BRANDS_PAGE.pop(k, None)
+    _BRANDS_PAGE[key] = (now, packed)
+
+
+def _kept_brands_page(key: tuple) -> str | None:
+    hit = _BRANDS_PAGE.get(key)
+    return zlib.decompress(hit[1]).decode() if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS else None
 BRANDS_ORDERS = 24  # orders a first visit picks from at random (each one's pages stay cached; a next page keeps its seed)
 
 
@@ -3773,16 +3793,14 @@ async def brands_page(request: Request, q: str = "", kind: str = "", g: str = ""
     cache = "public, max-age=600" if seed or sort not in ("", "new") else "private, no-cache"
     seed = _brands_seed(seed, sort, look)
     key = (" ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season, seed)
-    hit = _BRANDS_PAGE.get(key)
-    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return Response(_with_sponsored(hit[1], await _spots("brands")), media_type="text/html; charset=utf-8",
+    if not look and (hit := _kept_brands_page(key)):
+        return Response(_with_sponsored(hit, await _spots("brands")), media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": cache})
     rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page)
-    if len(_BRANDS_PAGE) > 400:
-        _BRANDS_PAGE.clear()
-    _BRANDS_PAGE[key] = (time.time(), html)
+    if not look and not is_bot(request):  # (a crawler asks for each address once)
+        await asyncio.to_thread(_keep_brands_page, key, html)
     html = _with_sponsored(html, await _spots("brands"))
     if look:  # one shopper's photo: not a page for search engines, nor for shared caches
         return Response(html, media_type="text/html; charset=utf-8",
@@ -3799,15 +3817,13 @@ async def english_brands(request: Request, q: str = "", kind: str = "", g: str =
     cache = "public, max-age=600" if seed or sort not in ("", "new") else "private, no-cache"
     seed = _brands_seed(seed, sort, look)
     key = ("en", " ".join(q.split())[:60], kind, g, size, max, brand, sort, page, site, look, season, seed)
-    hit = _BRANDS_PAGE.get(key)
-    if hit and time.time() - hit[0] < BRANDS_PAGE_SECONDS and not look:
-        return _html(hit[1], cache)
+    if not look and (hit := _kept_brands_page(key)):
+        return _html(hit, cache)
     rows, facets, listed, f = await _brands_find(q, kind, g, size, max, brand, sort, page, look, season, seed)
     page = f.pop("page")
     html = await asyncio.to_thread(_brands_html, rows, facets, listed, site, f, page, "en")
-    if len(_BRANDS_PAGE) > 400:
-        _BRANDS_PAGE.clear()
-    _BRANDS_PAGE[key] = (time.time(), html)
+    if not look and not is_bot(request):  # (a crawler asks for each address once)
+        await asyncio.to_thread(_keep_brands_page, key, html)
     if look:
         return Response(html, media_type="text/html; charset=utf-8",
                         headers={"Cache-Control": "private, max-age=600", "X-Robots-Tag": "noindex"})

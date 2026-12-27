@@ -11,3 +11,6 @@ uvloop<0.24
 # look-alike photos in the local brands (app/lookalike.py): a small picture model run on the CPU
 onnxruntime>=1.20
 numpy>=2
+# httpcore looks for it on every connection step; when it's missing Python searches the disk for it each time (seen in
+# the live server's "event loop held" dumps, 2026-12-26)
+sniffio>=1.3

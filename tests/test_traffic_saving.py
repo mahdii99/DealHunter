@@ -94,3 +94,17 @@ def test_jobs_run_less_often_while_traffic_is_saved(monkeypatch):
     assert asyncio.run(main._skip_to_save("pages"))["skipped"]
     runs["pages"] = now - 4.5 * 3600
     assert asyncio.run(main._skip_to_save("pages")) is None
+
+
+def test_kept_brand_pages_stay_small_and_old_ones_go(monkeypatch):
+    monkeypatch.setattr(main, "_BRANDS_PAGE", {"facets": (time.time(), {}, [])})
+    html = "<p>منتج 🟢</p>" * 20_000
+    for i in range(main.BRANDS_PAGES_KEPT + 30):
+        main._keep_brands_page(("k", i), html)
+    assert len(main._BRANDS_PAGE) <= main.BRANDS_PAGES_KEPT + 1 and "facets" in main._BRANDS_PAGE
+    assert main._kept_brands_page(("k", main.BRANDS_PAGES_KEPT + 29)) == html
+    assert all(len(v[1]) < len(html) for k, v in main._BRANDS_PAGE.items() if k != "facets")
+    monkeypatch.setattr(main, "BRANDS_PAGE_SECONDS", -1)  # every page is old by now
+    assert main._kept_brands_page(("k", main.BRANDS_PAGES_KEPT + 29)) is None
+    main._keep_brands_page(("new",), html)
+    assert set(main._BRANDS_PAGE) == {"facets", ("new",)}
