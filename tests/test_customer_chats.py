@@ -520,3 +520,17 @@ def test_an_iphone_no_longer_made_is_searched_used():
     assert "مستعمل" in got["request"] and "مستعمل" in got["web_queries"][0]
     for same in ("ايفون XS Max مستعمل", "ايفون XR جديد", "جراب ايفون XR", "ايفون 16 برو", "موبايل ايفون"):
         assert after(same)["request"] == same
+
+
+def test_x_max_is_searched_under_its_real_name():
+    plan = {"request": "ايفون X Max", "web_queries": ["سعر ايفون X Max في مصر"]}
+    agent._old_iphone_used(plan)
+    assert plan["request"].startswith("ايفون XS Max") and not any("X Max" in q for q in plan["web_queries"])
+    other = {"request": "سماعة Beats X Max", "web_queries": []}
+    agent._old_iphone_used(other)
+    assert other["request"] == "سماعة Beats X Max"
+
+
+def test_the_unconfirmed_line_is_kept_whole():
+    line = agent.UNCONFIRMED_ONLY.format(n="3 عروض", what="")
+    assert agent._says_only(line, set(), True) == line
