@@ -242,11 +242,24 @@ def _share_tags(page: str) -> str:
     return page.replace("</head>", "\n".join(tags) + "\n</head>", 1)
 
 
+def _home_page(text: str) -> str:
+    """The chat page with the site's sections (theme.SECTIONS): header tabs, the phones' bottom bar (its "المزيد"
+    opens the page's own menu, which lists the other sections), the discover cards' icons. Labels follow the page's
+    language switch (data-t)."""
+    more = "".join(f'<a href="/{k}">{theme.tab_icon(k)}<span data-t="{key}">{t}</span></a>' for k, t, key in theme.MORE["ar"])
+    for k in ("deals", "brands", "p"):
+        text = text.replace(f"<!--I:{k}-->", theme.icon(k, 22))
+    return (text.replace("<!--TOPTABS-->", theme.top_tabs("", "ar", i18n=True))
+            .replace("<!--MORELINKS-->", more)
+            .replace("/*NAV_CSS*/", theme.NAV_CSS)
+            .replace("<!--BNAV-->", theme.bottom_nav("", "ar", i18n=True, more_act="menu") + theme.NAV_JS))
+
+
 def _own_address_page(name: str, request: Request) -> Response:
     """A static page whose full addresses (canonical, share tags, JSON-LD) name the address it is served on."""
     if name not in _PAGES:
         text = (ROOT / "static" / name).read_text(encoding="utf-8")
-        _PAGES[name] = text if name == "index.html" else theme.plain_page(text)  # the chat page has its own switch
+        _PAGES[name] = _home_page(text) if name == "index.html" else theme.plain_page(text)  # the chat page has its own switch
     page = _share_tags(_PAGES[name]).replace(SHARE_SITE, _site(request))
     return Response(page, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
@@ -4080,7 +4093,10 @@ BRANDS_LOOK = (
     'padding:1px 7px;border-radius:7px;border:1px solid var(--border2);color:var(--text)}.szs .more{color:var(--muted)}'
     '@media (max-width:640px){.bgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}'
     '.bf .sel{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}.bf .sel::-webkit-scrollbar{display:none}'
-    '.bf select,.bf .sel input{flex:0 0 auto;width:auto;max-width:170px;border-radius:999px}.bf .go{flex:0 0 auto;padding:0 16px;border-radius:999px}}'
+    '.bf select,.bf .sel input{flex:0 0 auto;width:auto;max-width:170px;border-radius:999px}.bf .go{flex:0 0 auto;padding:0 16px;border-radius:999px}'
+    # the "add a brand" form is not a filter row: its boxes take the whole width (they ran off the screen's edge)
+    '#addBrand .sel{flex-wrap:wrap;overflow:visible}#addBrand .sel input{flex:1 1 100%;max-width:none;border-radius:10px}'
+    '#addBrand .go{flex:1 1 100%;height:42px;border-radius:10px}}'
     '@media (prefers-reduced-motion:reduce){.bc .pic img,.ring{transition:none}}'
 )
 
@@ -6112,16 +6128,14 @@ def _coupons_html(rows: list[dict], site: str) -> str:
 
 def _shell(page: str, site: str, head: str = "") -> str:
     # the price index is a tab too: every page of the site links it, so search engines find and index it
-    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{theme.tab_icon(k)}{t}</a>'
-                   for k, t in (("deals", "العروض"), ("brands", "براندات مصرية"), ("p", "الأسعار"),
-                                ("prices", "مؤشر الأسعار"), ("guides", "أدلة الشراء"), ("stores", "المتاجر"),
-                                ("coupons", "أكواد الخصم")))
+    # the same sections as every page (theme.SECTIONS): header tabs on wide screens, the bottom bar on phones
+    extra = ""
     en = english.twin(page)
     if en:  # the page's English twin: Google shows each to searches in its language (hreflang), visitors switch here
         head = english.alternates(site, page, en) + head
-        tabs += f'<a href="/{en}" hreflang="en" lang="en">{theme.icon("lang", 17)}English</a>'
+        extra = f'<a href="/{en}" hreflang="en" lang="en">{theme.icon("lang", 17)}<span>English</span></a>'
     return (DEALS_PAGE.replace("{HEAD}", theme.themed(head)).replace("{SITE}", site).replace("{PAGE}", page)
-            .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", _aff_note()).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
+            .replace("{TABS}", theme.top_tabs(page, "ar", extra)).replace("{BNAV}", theme.bottom_nav(page, "ar", extra)).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", _aff_note()).replace("{CHART_STYLE}", pricechart.STYLE))  # the price chart's look, once
 
 
 DEALS_PAGE = """<!doctype html><html lang="ar" dir="rtl" translate="no"><head><meta charset="utf-8"><meta name="google" content="notranslate">
@@ -6146,11 +6160,8 @@ header{position:sticky;top:0;z-index:10;display:flex;align-items:center;flex-wra
 header>a{color:inherit;text-decoration:none;display:flex;align-items:center;gap:8px;font:700 20px/1 Rubik,"IBM Plex Sans Arabic",sans-serif;letter-spacing:-.01em}
 .themebtn{order:3;flex:none;display:grid;place-items:center;width:40px;height:40px;border-radius:12px;border:1px solid var(--border);background:var(--card);color:var(--text);cursor:pointer;transition:border-color .2s,background .2s}
 .themebtn:hover{border-color:var(--border2);background:var(--card2)}
-nav.tabs{order:2;display:flex;gap:6px;margin-inline-start:auto;overflow-x:auto;scrollbar-width:none}nav.tabs::-webkit-scrollbar{display:none}
-nav.tabs a{flex:none;display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 14px;border-radius:999px;text-decoration:none;color:var(--muted);font-weight:600;font-size:14px;transition:background .2s,color .2s}
-nav.tabs a:hover{background:var(--card2);color:var(--text)}
-nav.tabs a[aria-current]{background:var(--soft);color:var(--ink)}
-@media (max-width:760px){nav.tabs{order:4;flex:1 1 100%;margin:0 -16px;padding:0 16px;-webkit-mask-image:linear-gradient(to left,#000 90%,transparent);mask-image:linear-gradient(to left,#000 90%,transparent)}.themebtn{margin-inline-start:auto}}
+nav.tabs{order:2;margin-inline-start:auto}
+@media (max-width:760px){nav.tabs{display:none}.themebtn{margin-inline-start:auto}}
 h1{font:700 clamp(22px,4.2vw,30px)/1.3 Rubik,"IBM Plex Sans Arabic",sans-serif;letter-spacing:-.01em;margin:14px 0 6px}.lead,.when{color:var(--muted);margin:0 0 14px;max-width:72ch}.when{font-size:13px}
 .chips{display:flex;gap:6px;overflow-x:auto;padding:2px 0 8px;scrollbar-width:none}.chips button{flex:none;height:36px;padding:0 14px;border-radius:999px;border:1px solid var(--border);background:var(--card);color:var(--text);font:inherit;font-size:14px;cursor:pointer;transition:border-color .2s,background .2s}.chips button:hover{border-color:var(--border2)}
 .chips button[aria-pressed=true]{background:var(--soft);border-color:var(--accent);color:var(--ink);font-weight:600}
@@ -6231,7 +6242,7 @@ h2{font-size:18px;margin:18px 0 8px}.plist{list-style:none;margin:0;padding:0;di
 {BODY}
 <!--spb--><a class="cta" href="/">مش لاقي اللي عايزه؟ دوّر على أرخص سعر لأي حاجة ←</a>
 <footer class="sf"><a href="/about">عن Catchna</a><a href="/for-stores">عندك متجر؟</a><a href="/contact">تواصل معانا</a><a href="/privacy">الخصوصية</a><a href="/terms">شروط الاستخدام</a>{AFF}</footer>
-</main><script>
+</main>{BNAV}<script>
 document.querySelectorAll('[data-ts]').forEach(function(el){var d=new Date(el.dataset.ts*1000);
 el.textContent='الساعة '+d.toLocaleTimeString('ar-EG',{hour:'numeric',minute:'2-digit'})+' يوم '+d.toLocaleDateString('ar-EG',{weekday:'long'});});
 document.querySelectorAll('[data-day]').forEach(function(el){var d=new Date(el.dataset.day*1000-1);
@@ -6336,9 +6347,9 @@ document.addEventListener('click',function(e){var b=e.target.closest('.code');if
 (navigator.clipboard?navigator.clipboard.writeText(b.dataset.code):Promise.reject()).then(function(){s.textContent='اتنسخ ✓';},function(){s.textContent='انسخه بإيدك';});});
 </script></body></html>"""
 # one look for every page: colour tokens, the dark-mode switch (theme.py); old dark-only rules follow the switch too
-DEALS_PAGE = theme.themed(DEALS_PAGE.replace("{THEME_TOKENS}", theme.TOKENS).replace("{THEME_TOGGLE_CSS}", theme.TOGGLE_CSS + FRACTION_CSS)
+DEALS_PAGE = theme.themed(DEALS_PAGE.replace("{THEME_TOKENS}", theme.TOKENS).replace("{THEME_TOGGLE_CSS}", theme.TOGGLE_CSS + FRACTION_CSS + theme.NAV_CSS)
                           .replace("{THEME_TOGGLE}", theme.TOGGLE).replace("<meta charset=\"utf-8\">", "<meta charset=\"utf-8\">" + theme.HEAD_JS, 1)
-                          .replace("</body>", theme.TOGGLE_JS + "</body>", 1))
+                          .replace("</body>", theme.TOGGLE_JS + theme.NAV_JS + "</body>", 1))
 
 
 
@@ -6420,17 +6431,16 @@ def _money_en_h(n: float) -> str:
 def _shell_en(page: str, site: str, head: str = "", ar_page: str | None = None) -> str:
     """The site's page frame in English: left to right, English tabs (price pages in English, the rest Arabic-only for
     now), its Arabic twin named for search engines (hreflang) and one tap away."""
-    tabs = "".join(f'<a href="/{k}"{" aria-current=page" if page == k or page.startswith(k + "/") else ""}>{theme.tab_icon(k)}{t}</a>'
-                   for k, t in (("en/p", "Prices"), ("en/prices", "Price index"), ("en/deals", "Deals"),
-                                ("en/brands", "Egyptian brands"), ("en/stores", "Stores")))
+    extra = ""
     if ar_page is not None:
         head = english.alternates(site, ar_page, page) + head
-        tabs += f'<a href="/{ar_page}" hreflang="ar" lang="ar">{theme.icon("lang", 17)}عربي</a>'
+        extra = f'<a href="/{ar_page}" hreflang="ar" lang="ar">{theme.icon("lang", 17)}<span>عربي</span></a>'
     rules = affiliate.rules()
     aff = (f'<p class="aff">{english.AFF_NOTE}{english.AMAZON_NOTE if any("amazon." in d for d in rules) else ""}</p>'
            if rules else "")
     page_html = (DEALS_PAGE.replace("{HEAD}", theme.themed(head)).replace("{SITE}", site).replace("{PAGE}", page)
-                 .replace("{TABS}", tabs).replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", aff)
+                 .replace("{TABS}", theme.top_tabs(page, "en", extra)).replace("{BNAV}", theme.bottom_nav(page, "en", extra))
+                 .replace("{PIC_JS}", PIC_JS + CLICK_JS).replace("{AFF}", aff)
                  .replace("{CHART_STYLE}", pricechart.STYLE))
     return english.translate(page_html, english.FRAME)
 

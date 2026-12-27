@@ -9,16 +9,28 @@ from app import main
 STATIC = Path(__file__).resolve().parent.parent / "static"
 
 
-def test_home_links_price_index_in_header_menu_hero_and_footer():
-    html = (STATIC / "index.html").read_text(encoding="utf-8")
-    header = html[html.index('<nav class="tools desktop-only"'):html.index("</header>")]
+def test_home_links_every_section_in_header_menu_hero_and_footer():
+    # the sections are filled in when the page is served (theme.SECTIONS / theme.MORE): read the served page
+    html = TestClient(main.app).get("/").text
+    header = html[html.index("<header>"):html.index("</header>")]
     menu = html[html.index('<div class="overlay" id="menu"'):]
     hero = html[html.index('<section class="hero"'):html.index("</section>", html.index('<section class="hero"'))]
     footer = html[html.index("<footer>"):html.index("</footer>")]
-    for part in (header, menu, hero, footer):
+    bar = html[html.index('<nav class="bnav"'):]
+    for part in (header, menu, footer):
         assert 'href="/prices"' in part
+    for link in ('href="/deals"', 'href="/brands"', 'href="/p"'):  # mahdy 2026-12-27: visitors missed deals and brands
+        assert link in header and link in hero and link in bar
+    assert 'data-act="menu"' in bar  # "المزيد" opens the phone menu, which lists the other sections
     for link in ('href="/about"', 'href="/contact"', 'href="/privacy"', 'href="/terms"'):
         assert link in footer and link in menu  # the footer is hidden on phones: the menu carries them
+
+
+def test_every_server_page_has_the_bottom_bar_and_the_way_back_to_search():
+    shell = main._shell("brands", "https://x")
+    bar = shell[shell.index('<nav class="bnav"'):]
+    assert 'href="/brands" aria-current=page' in bar and 'href="/"' in bar and 'id="bmore"' in bar
+    assert 'href="/"' in shell[shell.index('<nav class="tabs"'):shell.index("</header>")]
 
 
 def test_server_pages_have_price_index_tab_and_site_links():
