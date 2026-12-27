@@ -509,3 +509,14 @@ def test_a_named_model_is_searched_not_talked_about(monkeypatch):
     plan = plan_of("ايفون XS Max مستعمل بحالة كويسة")
     assert plan["action"] == "search" and plan["web_queries"]
     assert plan_of("ايه رأيك في ايفون XS Max؟")["action"] == "answer"
+
+
+def test_an_iphone_no_longer_made_is_searched_used():
+    def after(request):
+        plan = {"request": request, "web_queries": [f"سعر {request}"]}
+        agent._old_iphone_used(plan)
+        return plan
+    got = after("ايفون XS Max")
+    assert "مستعمل" in got["request"] and "مستعمل" in got["web_queries"][0]
+    for same in ("ايفون XS Max مستعمل", "ايفون XR جديد", "جراب ايفون XR", "ايفون 16 برو", "موبايل ايفون"):
+        assert after(same)["request"] == same
