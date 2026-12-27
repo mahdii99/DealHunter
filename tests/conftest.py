@@ -129,6 +129,7 @@ def _no_real_store_searches(monkeypatch):
     monkeypatch.setattr(agent, "STORE_SEARCHES", {})
     monkeypatch.setattr(agent, "PREFERRED_STORES", {})
     monkeypatch.setattr(agent, "ELECTRONICS_SEARCHES", {})
+    monkeypatch.setattr(agent, "USED_SEARCHES", {})
 
 
 @pytest.fixture(autouse=True)
