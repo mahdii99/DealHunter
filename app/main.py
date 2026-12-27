@@ -72,6 +72,10 @@ LOOP_LAG_WARN = 1.0  # seconds the event loop may be late before it's logged
 LOOP_DUMP_AFTER = 2.2
 MEMORY_NOTE_MB = 420     # the free server has 512 MB: above this, what is running is written to the log ...
 MEMORY_NOTE_EVERY = 30   # ... at most this often (seconds), so an out-of-memory restart leaves its cause behind
+# above this, freed memory is given back to the system, at most once a minute: the live report of 2026-12-27 said the kept
+# things took ~15 MB of 227 MB and a trim returned 51-69 MB, so the climb was mostly freed memory nobody gave back
+MEMORY_TRIM_MB = 280
+MEMORY_TRIM_EVERY = 60
 _LOOP_BEAT = {"at": 0.0, "thread": None}
 
 
@@ -99,7 +103,7 @@ def _loop_watchdog() -> None:
     It replaced faulthandler.dump_traceback_later, which walks every thread's frames from a C thread while they run:
     it ran on every hold, and the server died with a segfault ("Exited with status 139") right after such holds
     (live 2026-12-12/13/19; CPython issue 44449 is such a crash)."""
-    dumped = noted = 0.0
+    dumped = noted = trimmed = 0.0
     while True:
         time.sleep(0.5)
         if _LOOP_BEAT["thread"] is None:
@@ -110,7 +114,12 @@ def _loop_watchdog() -> None:
                 dumped = beat
                 log.warning("event loop held %.1fs, now in: %s | other threads: %s", now - beat,
                             _where(sys._current_frames().get(_LOOP_BEAT["thread"]), 8), _busy_threads())
-            if (mb := rss_mb()) >= MEMORY_NOTE_MB and (not noted or now - noted >= MEMORY_NOTE_EVERY):
+            mb = rss_mb()
+            if mb >= MEMORY_TRIM_MB and (not trimmed or now - trimmed >= MEMORY_TRIM_EVERY):
+                trimmed = now
+                trim_memory()
+                mb = rss_mb()
+            if mb >= MEMORY_NOTE_MB and (not noted or now - noted >= MEMORY_NOTE_EVERY):
                 noted = now
                 jobs = dict(_JOB_STARTED)  # (a copy: the event loop may add to it meanwhile)
                 job = max(jobs, key=jobs.get, default=None)
@@ -3241,14 +3250,23 @@ async def check_watches(request: Request, limit: int = Query(30, ge=1, le=100), 
 
 
 _WATCH_BUSY = asyncio.Lock()
+WATCHES_AT_ONCE = 2       # followed pages opened and read at the same time
+WATCH_PAGE_SECONDS = 40   # ... each one at most this long
 
 
 async def _check_watches(limit: int, every: bool) -> dict:
     agent.llm.background()  # waits for shoppers' searches (this request's own context: nothing to undo)
     # every=1 (a run started by hand): all followed pages now, not only those not checked for a while
     urls = await asyncio.to_thread(accounts.urls_to_check, 0 if every else CHECK_HOURS * 3600 * 0.8, limit)
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(WATCHES_AT_ONCE)
+    # each page's time starts when its turn comes: with all of them started together, the ones waiting for a turn (and
+    # for the one small CPU) ran out of time unopened, 9 of a run's pages on 2026-12-27, and the site waited too
+    turn = asyncio.Semaphore(WATCHES_AT_ONCE)
     async with netguard.guarded_client() as client:
+        async def in_turn(url: str) -> list[tuple]:
+            async with turn:
+                return await one(url)
+
         async def read(url: str, html: str, title: str, wanted: str, last: set[float]):
             """The LLM reads the page's own product (and the option its followers want): (product, problem)."""
             try:
@@ -3272,7 +3290,7 @@ async def _check_watches(limit: int, every: bool) -> dict:
             if not url.startswith("https://") or not await _public_host(urlparse(url).hostname or ""):
                 return [(url, "", None, "address not allowed")]
             try:
-                products, html = await asyncio.wait_for(agent._fetch_page(client, sem, url), timeout=25)
+                products, html = await asyncio.wait_for(agent._fetch_page(client, sem, url), timeout=WATCH_PAGE_SECONDS)
             except Exception as e:  # a slow / blocked page: tried again next time
                 return [(url, "", None, f"{type(e).__name__}: {e}"[:200])]
             title, wants = await asyncio.to_thread(accounts.followed, url)
@@ -3296,7 +3314,7 @@ async def _check_watches(limit: int, every: bool) -> dict:
                 found = ", ".join(f"{q.price:g}" for q in products[:5])
                 out.append((url, wanted, p, None if p else f"page doesn't show the price read ({found})"))
             return out
-        done = [row for rows in await asyncio.gather(*(one(u) for u in urls)) for row in rows]
+        done = [row for rows in await asyncio.gather(*(in_turn(u) for u in urls)) for row in rows]
     seen = [{"url": url, "price": p.price, "title": p.title, "store": p.store, "in_stock": p.in_stock,
              "old_price": p.old_price, "wanted": wanted} for url, wanted, p, _ in done if p]
     for url in {url for url, _, p, _ in done if not p} - {r["url"] for r in seen}:

@@ -219,3 +219,20 @@ def test_near_the_memory_limit_the_log_says_what_runs(monkeypatch, caplog):
         asyncio.run(go())
     said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("memory 450 MB")]
     assert len(said) >= 1 and "last job pages" in said[0]
+
+
+def test_freed_memory_is_given_back_before_the_limit(monkeypatch):
+    trims = []
+    monkeypatch.setattr(main, "MEMORY_TRIM_EVERY", 0)  # (the watcher thread may have trimmed in an earlier test)
+    monkeypatch.setattr(main, "trim_memory", lambda: trims.append(1))
+
+    async def go():
+        watch = asyncio.create_task(main._watch_event_loop())
+        await asyncio.sleep(1.6)
+        watch.cancel()
+    monkeypatch.setattr(main, "rss_mb", lambda: main.MEMORY_TRIM_MB - 1)
+    asyncio.run(go())
+    assert not trims
+    monkeypatch.setattr(main, "rss_mb", lambda: main.MEMORY_TRIM_MB + 1)
+    asyncio.run(go())
+    assert trims

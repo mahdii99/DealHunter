@@ -21,5 +21,5 @@ jobs:
         run: |
           if [ -z "$SITE_URL" ] || [ -z "$CRON_SECRET" ]; then echo "SITE_URL / CRON_SECRET secrets not set, skipping"; exit 0; fi
           # the free server sleeps: the first request wakes it (up to a minute), so retry a few times
-          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 180 -X POST \
+          curl -fsS --retry 5 --retry-delay 20 --retry-all-errors --max-time 900 -X POST \
             -H "X-Cron-Secret: $CRON_SECRET" "$SITE_URL/api/cron/check-watches?every=$EVERY"
