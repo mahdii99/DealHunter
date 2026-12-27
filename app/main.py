@@ -72,6 +72,10 @@ LOOP_LAG_WARN = 1.0  # seconds the event loop may be late before it's logged
 LOOP_DUMP_AFTER = 2.2
 MEMORY_NOTE_MB = 420     # the free server has 512 MB: above this, what is running is written to the log ...
 MEMORY_NOTE_EVERY = 30   # ... at most this often (seconds), so an out-of-memory restart leaves its cause behind
+# above this, freed memory is given back to the system, at most once a minute: the live report of 2026-12-27 said the kept
+# things took ~15 MB of 227 MB and a trim returned 51-69 MB, so the climb was mostly freed memory nobody gave back
+MEMORY_TRIM_MB = 280
+MEMORY_TRIM_EVERY = 60
 _LOOP_BEAT = {"at": 0.0, "thread": None}
 
 
@@ -99,7 +103,7 @@ def _loop_watchdog() -> None:
     It replaced faulthandler.dump_traceback_later, which walks every thread's frames from a C thread while they run:
     it ran on every hold, and the server died with a segfault ("Exited with status 139") right after such holds
     (live 2026-12-12/13/19; CPython issue 44449 is such a crash)."""
-    dumped = noted = 0.0
+    dumped = noted = trimmed = 0.0
     while True:
         time.sleep(0.5)
         if _LOOP_BEAT["thread"] is None:
@@ -110,7 +114,12 @@ def _loop_watchdog() -> None:
                 dumped = beat
                 log.warning("event loop held %.1fs, now in: %s | other threads: %s", now - beat,
                             _where(sys._current_frames().get(_LOOP_BEAT["thread"]), 8), _busy_threads())
-            if (mb := rss_mb()) >= MEMORY_NOTE_MB and (not noted or now - noted >= MEMORY_NOTE_EVERY):
+            mb = rss_mb()
+            if mb >= MEMORY_TRIM_MB and (not trimmed or now - trimmed >= MEMORY_TRIM_EVERY):
+                trimmed = now
+                trim_memory()
+                mb = rss_mb()
+            if mb >= MEMORY_NOTE_MB and (not noted or now - noted >= MEMORY_NOTE_EVERY):
                 noted = now
                 jobs = dict(_JOB_STARTED)  # (a copy: the event loop may add to it meanwhile)
                 job = max(jobs, key=jobs.get, default=None)
