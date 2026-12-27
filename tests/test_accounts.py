@@ -1,4 +1,5 @@
 """Google sign-in, region and preferences, followed products, price-drop notifications."""
+import asyncio
 import os
 import time
 
@@ -447,3 +448,26 @@ def test_the_phone_app_signs_in_through_the_browser_with_a_secret_only_it_holds(
     assert app.get("/api/me").json()["user"]["email"] == "mona@gmail.com"
     # once only
     assert TestClient(main.app).post("/api/auth/app-token", json={"verifier": verifier}).status_code == 202
+
+
+def test_followed_pages_take_turns_and_none_runs_out_of_time_waiting(monkeypatch):
+    """Live 2026-12-27: every followed page was started at once and the ones waiting timed out unopened."""
+    c = _signed_in(monkeypatch)
+    for i in range(8):
+        c.post("/api/watches", json={"url": f"https://btech.com/ar/kettle-{i}", "title": "Kettle", "store": "B.TECH",
+                                     "price": 1000})
+    running, most = [0], [0]
+
+    async def slow_fetch(client, sem, u):
+        async with sem:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+            await asyncio.sleep(0.15)
+            running[0] -= 1
+        return [Product(store="B.TECH", title="Kettle", price=990, url=u + "/")], "<html>"
+    monkeypatch.setattr(agent, "_fetch_page", slow_fetch)
+    monkeypatch.setattr(main, "CHECK_HOURS", 0)
+    monkeypatch.setattr(main, "WATCH_PAGE_SECONDS", 0.4)
+    d = c.post("/api/cron/check-watches", headers={"X-Cron-Secret": "cron-secret"}).json()
+    assert d["checked"] == d["prices"] == 8 and d["failed"] == {}
+    assert most[0] <= main.WATCHES_AT_ONCE

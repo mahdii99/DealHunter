@@ -3241,14 +3241,23 @@ async def check_watches(request: Request, limit: int = Query(30, ge=1, le=100), 
 
 
 _WATCH_BUSY = asyncio.Lock()
+WATCHES_AT_ONCE = 2       # followed pages opened and read at the same time
+WATCH_PAGE_SECONDS = 40   # ... each one at most this long
 
 
 async def _check_watches(limit: int, every: bool) -> dict:
     agent.llm.background()  # waits for shoppers' searches (this request's own context: nothing to undo)
     # every=1 (a run started by hand): all followed pages now, not only those not checked for a while
     urls = await asyncio.to_thread(accounts.urls_to_check, 0 if every else CHECK_HOURS * 3600 * 0.8, limit)
-    sem = asyncio.Semaphore(4)
+    sem = asyncio.Semaphore(WATCHES_AT_ONCE)
+    # each page's time starts when its turn comes: with all of them started together, the ones waiting for a turn (and
+    # for the one small CPU) ran out of time unopened, 9 of a run's pages on 2026-12-27, and the site waited too
+    turn = asyncio.Semaphore(WATCHES_AT_ONCE)
     async with netguard.guarded_client() as client:
+        async def in_turn(url: str) -> list[tuple]:
+            async with turn:
+                return await one(url)
+
         async def read(url: str, html: str, title: str, wanted: str, last: set[float]):
             """The LLM reads the page's own product (and the option its followers want): (product, problem)."""
             try:
@@ -3272,7 +3281,7 @@ async def _check_watches(limit: int, every: bool) -> dict:
             if not url.startswith("https://") or not await _public_host(urlparse(url).hostname or ""):
                 return [(url, "", None, "address not allowed")]
             try:
-                products, html = await asyncio.wait_for(agent._fetch_page(client, sem, url), timeout=25)
+                products, html = await asyncio.wait_for(agent._fetch_page(client, sem, url), timeout=WATCH_PAGE_SECONDS)
             except Exception as e:  # a slow / blocked page: tried again next time
                 return [(url, "", None, f"{type(e).__name__}: {e}"[:200])]
             title, wants = await asyncio.to_thread(accounts.followed, url)
@@ -3296,7 +3305,7 @@ async def _check_watches(limit: int, every: bool) -> dict:
                 found = ", ".join(f"{q.price:g}" for q in products[:5])
                 out.append((url, wanted, p, None if p else f"page doesn't show the price read ({found})"))
             return out
-        done = [row for rows in await asyncio.gather(*(one(u) for u in urls)) for row in rows]
+        done = [row for rows in await asyncio.gather(*(in_turn(u) for u in urls)) for row in rows]
     seen = [{"url": url, "price": p.price, "title": p.title, "store": p.store, "in_stock": p.in_stock,
              "old_price": p.old_price, "wanted": wanted} for url, wanted, p, _ in done if p]
     for url in {url for url, _, p, _ in done if not p} - {r["url"] for r in seen}:
