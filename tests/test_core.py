@@ -274,6 +274,17 @@ def test_variants_collapse_and_cents_outlier():
     assert [(p.title, p.price) for p in out] == [("X", 40499)]
 
 
+def test_a_menus_dear_dishes_keep_their_prices():
+    """2026-12-28: a pizza menu (one link for every dish) showed its 595 EGP deal at 5.95, and a 615.3 one at 6.153."""
+    from app.models import Product
+    u = "https://menu.example/roma-pizza"
+    ps = [Product("m", "صوص رانش", 10, u), Product("m", "اتنين بيتزا والتالتة مجانا", 595, u),
+          Product("m", "Akeela Duetto", 615.3, u)]
+    out = agent._cheapest_variant(ps)
+    assert [p.price for p in ps] == [10, 595, 615.3]
+    assert [(p.title, p.price) for p in out] == [("صوص رانش", 10)]
+
+
 def test_llm_reads_page_without_structured_data(monkeypatch):
     html = '<html><body><div><a href="/dp/B01">HP ZBook Firefly 14 G10</a> EGP 52,999</div></body></html>'
 

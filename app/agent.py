@@ -2888,8 +2888,12 @@ def _cheapest_variant(products: list[Product]) -> list[Product]:
         prices = sorted(p.price for p in group)
         base = prices[0]
         for p in group:
-            if len(group) > 1 and p.price >= 50 * base and base * 1000 > p.price / 100 >= base / 2:
-                p.price /= 100  # stored in piasters while siblings are in pounds
+            # stored in piasters while siblings are in pounds. Only big whole numbers, as extract_products does: a
+            # restaurant's menu has every dish under one link, and next to a 10 EGP sauce the 595 pizza deal became
+            # 5.95 (a shopper's search, 2026-12-28)
+            if (len(group) > 1 and p.price >= 20000 and p.price == int(p.price) and p.price >= 50 * base
+                    and base * 1000 > p.price / 100 >= base / 2):
+                p.price /= 100
         group = [p for p in group if p.price >= 5]
         if group:
             # an in-stock variant before a cheaper one that's sold out
