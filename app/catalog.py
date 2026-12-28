@@ -502,6 +502,8 @@ async def scrape(stores: list[str] | None = None, categories: list[str] | None =
     finally:
         if own:
             await client.aclose()
+    if not categories and any(r["products"] for r in report.values()):
+        await asyncio.to_thread(db.set_setting, db.PRICES_READ + mk, {"at": time.time()})
     return report
 
 
