@@ -26,8 +26,10 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from html import unescape
 from urllib.parse import quote_plus, unquote, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
@@ -676,6 +678,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["places"] = places_mod.places_in(" ".join([*_strs(plan.get("places"), 4, 60), str(plan.get("request") or ""),
                                                     last]))
     places_mod.drop_places(plan, plan["places"])
+    plan["near_me"] = not plan["places"] and bool(_NEAR_ME.search(last))
     if plan["kinds"]:
         plan["need_based"] = True  # a set of kinds: the shopper's choice across them, never one item
     if plan.get("action") in ("search", "recommend"):
@@ -3095,6 +3098,38 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
     log.info("stores: %d products from %d search pages in %.1fs, errors=%s", len(out), len(urls),
              time.monotonic() - t, errors)
     return out, errors
+
+
+# "قريب مني", "في نطاقي", "ايه في نطاق بتاعي": the shopper means where they are, which we don't know
+_NEAR_ME = re.compile(r"قريب\w* (?:مني|منى|ليا|عليا|من (?:بيتي|البيت|مكاني|عندي))|جنبي|جمبي|حواليا|(?:في|ف) (?:نطاقي|منطقتي|"
+                      r"(?:ال)?(?:نطاق|منطقة|منطقه) (?:بتاعي|بتاعتي))|\bnear(?:by| me)\b", re.I)
+NEAR_ME_LINE = "معرفش مكانك، فالعروض دي مش متأكد إنها قريبة منك. اكتبلي منطقتك وأدورلك فيها."
+
+# weekday (datetime.weekday()) -> its names; "الأحد" only next to "يوم" or "عرض", since the word alone can be a name
+_DAYS = [("الاتنين", "monday", "الاتنين|الاثنين"), ("التلات", "tuesday", "التلات|الثلاثاء|التلاتاء"),
+         ("الأربع", "wednesday", "الاربع|الاربعاء"), ("الخميس", "thursday", "الخميس"),
+         ("الجمعة", "friday", "الجمعة|الجمعه"), ("السبت", "saturday", "السبت"), ("الأحد", "sunday", "الاحد|الحد")]
+
+
+def _offer_days(title: str) -> list[int]:
+    """The weekdays an offer is named after ("Sunday Offer", "عرض يوم الأحد"), as datetime.weekday() numbers."""
+    t = re.sub("[أإآ]", "ا", title.lower())
+    return [i for i, (_, en, ar) in enumerate(_DAYS)
+            if re.search(rf"(?<!black )(?<!cyber )\b{en}s?\b[\w' ]{{0,12}}\b(?:offer|deal|special)|"
+                         rf"\b(?:offer|deal|special)s?\b[\w' ]{{0,8}}(?<!black )(?<!cyber )\b{en}|"
+                         rf"\b(?:يوم|عرض|عروض) (?:{ar})\b", t)]
+
+
+def _flag_other_day(picks: list[Product]) -> None:
+    """An offer named after another weekday than today's says so on its card (a shopper on a Monday got "Sunday Offer"
+    first, 2026-12-28): the store's page doesn't say whether it sells it today."""
+    today = datetime.now(ZoneInfo("Africa/Cairo")).weekday()
+    for p in picks:
+        days = _offer_days(p.title)
+        if days and today not in days:
+            note = f"العرض ده باسم يوم {_DAYS[days[0]][0]}، اتأكد من المتجر إنه شغال النهارده"
+            if note not in (p.note or ""):
+                p.note = note + (f". {p.note}" if p.note else "")
 
 
 async def _branches_first(picks: list[Product], wanted: list[str]) -> tuple[list[Product], str]:
@@ -5694,6 +5729,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if wanted_places := [x for x in plan.get("places") or [] if isinstance(x, str)]:
         picks, place_line = await _branches_first(picks, wanted_places)
         summary = f"{summary} {place_line}".strip() if place_line and place_line not in (summary or "") else summary
+    elif plan.get("near_me") and picks:
+        summary = f"{summary or ''} {NEAR_ME_LINE}".strip()
+    _flag_other_day(picks)
     if (line := _budget_line(picks)) and line not in (summary or ""):
         summary = (summary or "") + line
     stretch = []
