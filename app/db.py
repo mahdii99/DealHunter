@@ -1271,12 +1271,19 @@ def count_searches(since: float) -> int:
                    "AND (cached IS NULL OR cached = 0)", (since,))[0][0]
 
 
+PRICES_READ = "prices_read:"  # + market: when a price list run last read a store (catalog.scrape)
+PAGES_BUILT = "pages_built:"  # + market: when every product page was last checked (pages.build)
+
+
 def last_job_runs(market: str) -> dict[str, float | None]:
     """When each scheduled job last left its mark (the owner's /admin page: GitHub runs many scheduled jobs hours late
     or not at all, live 2026-11-30..12-02). Read from what the jobs saved, so it survives a server restart."""
     one = lambda sql, args=(market,): next(iter(_db.run(sql, args)), (None,))[0]  # noqa: E731
-    return {"prices": one("SELECT MAX(seen_at) FROM catalog WHERE market = ? AND category <> 'found'"),
-            "pages": one("SELECT MAX(checked_at) FROM product_pages WHERE market = ?"),
+    # (a search that finds a listed product again marks its row as seen too: only without a mark is that looked at)
+    return {"prices": (get_setting(PRICES_READ + market) or {}).get("at") or one("SELECT MAX(seen_at) FROM catalog WHERE market = ? AND category <> 'found'"),
+            # not the newest check of a page: a visit checks its own page again, so with visitors all day the job never
+            # looked due, and 115 of 150 products had no fresh offer (live 2026-12-27/28)
+            "pages": (get_setting(PAGES_BUILT + market) or {}).get("at"),
             "watches": one("SELECT MAX(checked_at) FROM watches WHERE market = ?")}
 
 

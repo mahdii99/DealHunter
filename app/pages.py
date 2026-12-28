@@ -366,6 +366,7 @@ async def build(limit: int = MAX_PAGES) -> dict:
         await asyncio.to_thread(db.save_product_page, g["slug"], mk, g["name"], g["category"], g.get("brand") or "",
                                 [r["url"] for r in g["rows"]], offers, now)
         made += bool(offers)
+    await asyncio.to_thread(db.set_setting, db.PAGES_BUILT + mk, {"at": now})
     log.info("product pages: %d of %d products with checked offers (%d offers, %d sold out)",
              made, len(todo), len(shown), gone)
     cheap: dict[str, list] = {}

@@ -116,3 +116,19 @@ def test_the_memory_report_names_the_biggest_caches(monkeypatch):
     got = utils.biggest_kept(50)
     assert 9 < got["main._BRANDS_PAGE"] < 11
     main._memory_report()
+
+
+def test_visits_and_searches_never_make_a_job_look_done(store, monkeypatch):
+    """Live 2026-12-27/28: a visit checks its own page again, so the pages job was never due and most product pages
+    lost their offers."""
+    monkeypatch.setattr(main, "_JOB_STARTED", {})
+    mk = main.market.current().code
+    old = time.time() - 9 * 3600
+    db.set_setting(db.PAGES_BUILT + mk, {"at": old})
+    db.set_setting(db.PRICES_READ + mk, {"at": old})
+    db.save_product_page("p", mk, "P", "phones", "", ["https://s.com/1"], [{"url": "https://s.com/1", "price": 1}],
+                         time.time())
+    db.save_catalog(_rows(), mk, "phones")
+    runs = db.last_job_runs(mk)
+    assert runs["pages"] == old and runs["prices"] == old
+    assert "pages" in main.clock_due(runs)

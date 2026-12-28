@@ -2165,6 +2165,8 @@ async def _read_main_price(url: str, html: str, title: str, spread: int = 0, wan
     if not wanted and "<" not in html[:2000] and (got := _by_text(url, html, title)):
         _count_read(False)  # the reader service's live copy of the page names it, one price and its buy button
         return got
+    if "<" in html[:2000]:  # its two slow reads in a worker thread first (both kept): they held the server 2 s
+        await asyncio.to_thread(lambda: buybox.read(html, url) and _shown_numbers(html))
     if (not wanted or _size_option_shown(wanted, title, html)) and (got := _by_buybox(url, html, title)):
         _count_read(False)
         return got if not wanted else _replace(got, **{"option": wanted, "option_ok": got.in_stock})
