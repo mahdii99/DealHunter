@@ -3072,8 +3072,8 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
         products, html = res
         used = _is_used_search(url)
         if used:  # (their page data names one ad out of many; a price far under the others' is a joke or a part)
-            products = _without_cheap_parts(await asyncio.to_thread(
-                cards_mod.listing_cards, html, trust.store_name(url), url, True) or products)[:MAX_PER_PAGE]
+            products = _without_joke_prices(_without_cheap_parts(await asyncio.to_thread(
+                cards_mod.listing_cards, html, trust.store_name(url), url, True) or products))[:MAX_PER_PAGE]
         if not products:
             products = (await asyncio.to_thread(_search_page_cards, html, url))[:MAX_PER_PAGE]
         if not products:  # a store with its own layout: its product cards (app/cards.py), no LLM call
@@ -4450,6 +4450,15 @@ def _without_cheap_parts(offers: list[Product]) -> list[Product]:
         return offers
     mid = sorted(_paid(p) for p in offers)[len(offers) // 2]
     return [p for p in offers if _paid(p) >= mid / 4]
+
+
+def _without_joke_prices(ads_found: list[Product]) -> list[Product]:
+    """Sellers' ads at over four times the middle price of the others aren't for sale at it (live 2026-12-27: an S22
+    Ultra at 111,111 among ones at 19,000-23,000): the seller wants a call or a swap."""
+    if len(ads_found) < 3:
+        return ads_found
+    mid = sorted(_paid(p) for p in ads_found)[(len(ads_found) - 1) // 2]
+    return [p for p in ads_found if _paid(p) <= mid * 4]
 
 
 def _mark_unsure_size(p: Product) -> Product:
@@ -7528,6 +7537,7 @@ _NOTHING_FITS = re.compile(r"مفيش\s+(?:اي\s+|أي\s+)?(?:عروض|عرض|�
                            r"no\s+(?:matching\s+)?(?:offers?|results?|matches)|nothing\s+(?:fits|matches)", re.I)
 
 
+_COPY_WORDS = re.compile(r"تقليد|مقلد|كوبي|(?:مش|غير)\s+(?:ال)?[أا]صلي|\b(?:copy|copies|fakes?|replicas?|counterfeit)\b", re.I)
 _TRUSTED_SHOPS = re.compile(r"(?:متاجر|متجر|محلات|أماكن|اماكن|مواقع|بائعين)\s+(?:\S+\s+)?(?:موثوق|مضمون|معروف|مشهور)|"
                             r"trusted\s+(?:stores?|shops?|sellers?)", re.I)
 RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
@@ -7536,7 +7546,7 @@ RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
 def _short_name(title: str) -> str:
     """A card's name short enough for a sentence: up to its first separator, at most 8 words."""
     name = re.split(r"\s+[-–|،,(]\s*|\s*[|(]", title or "")[0].strip()
-    name = re.sub(r"(?:\s+(?:with|and|for|مع|و))+$", "", " ".join(name.split()[:8]), flags=re.I)  # "... X8 Pro 5G with (gift)"
+    name = re.sub(r"(?:\s+(?:with|and|for|from|by|of|مع|من|في|على|و))+$", "", " ".join(name.split()[:8]), flags=re.I)  # "... X8 Pro 5G with (gift)"
     return name or (title or "")[:60]
 
 
@@ -7553,6 +7563,10 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
         sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
+    if picks and not any(p.suspect or _COPY_WORDS.search(p.note or "") for p in picks):
+        # a warning about copies the judge left out, over cards with none (live 2026-12-28: "avoid offers labeled
+        # 'copy/fake'" over 11 offers of known stores)
+        sentences = [x for x in sentences if not _COPY_WORDS.search(x)]
     if any(p.seller_ad for p in picks):  # a private seller's ad is no "trusted store"
         sentences = [x for x in sentences if not _TRUSTED_SHOPS.search(x)]
     exact = [p for p in picks if not p.alternative]

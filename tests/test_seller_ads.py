@@ -118,3 +118,22 @@ def test_a_shops_money_is_read_on_the_offers_page_when_its_home_names_none(monke
     monkeypatch.setattr(agent.fetchers, "robots_allows", allowed)
     agent._SHOP_CURRENCY.clear()
     assert asyncio.run(agent._foreign_shop(Client(), "https://used.example/products/a")) is None
+
+
+def test_an_ad_at_a_joke_price_is_left_out():
+    offers = [Product(store="a", title="S22 Ultra", price=x, url=f"https://a.example/{x}") for x in (19000, 22000, 23000, 111111)]
+    assert [p.price for p in agent._without_joke_prices(offers)] == [19000, 22000, 23000]
+    assert len(agent._without_joke_prices(offers[2:])) == 2  # (two say nothing about each other)
+
+
+def test_no_warning_of_copies_over_offers_with_none():
+    p = Product(store="Amazon.eg", title="Infinix NOTE 60 Pro", price=24800, url="https://www.amazon.eg/dp/B0A", verified=True)
+    said = "الأسعار متقاربة. تجنب العروض المكتوب عليها كوبي."
+    assert "كوبي" not in agent._honest_summary(said, [p]) and "متقاربة" in agent._honest_summary(said, [p])
+    p.suspect = True
+    assert "كوبي" in agent._honest_summary(said, [p])
+
+
+def test_a_short_name_never_ends_on_a_preposition():
+    assert agent._short_name("Philips ماكينة حلاقة ون بليد للوجه والجسم من فيليبس، موديل QP2824/10") == \
+        "Philips ماكينة حلاقة ون بليد للوجه والجسم"
