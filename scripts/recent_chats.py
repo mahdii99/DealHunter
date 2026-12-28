@@ -105,7 +105,21 @@ def collect(days: float) -> dict:
                             "ORDER BY at", (since,))]
     feedback = [_scrub(dict(zip(("at", "kind", "message", "lang", "client"), (_when(r[0]),) + r[1:-1] + (visitor(r[-1]),))))
                 for r in run("SELECT at, kind, message, lang, client FROM feedback WHERE at > ? ORDER BY at", (since,))]
-    return {"since": _when(since), "days": days,
+    # the answers saved for the same requests (kept for the next shopper who asks the same): what a visitor with no
+    # account was shown, which the events only count (mahdy 2026-12-28: were a pizza search's 3 results right?)
+    asked = {(r.get("searched") or "").strip().lower() for rows in visitors.values() for r in rows if r["type"] == "turn"}
+    answers = []
+    for key, saved_at, payload in run("SELECT key, saved_at, payload FROM searches WHERE saved_at > ? AND payload LIKE ? "
+                                      "ORDER BY saved_at", (since, '%"results"%')):
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            continue
+        request = str(data.get("request") or data.get("query") or "").strip().lower() if isinstance(data, dict) else ""
+        if isinstance(data, dict) and (request in asked or any(a and a in key.lower() for a in asked)):
+            answers.append(_scrub({"at": _when(saved_at), "key": key, "answer": {k: data.get(k) for k in (
+                "request", "understood", "summary", "count", "results", "follow_ups", "unchecked")}}))
+    return {"since": _when(since), "days": days, "answers": answers,
             "visitors": [{"client": visitor(c), "hidden": c in hidden, "real": c in real, "rows": rows}
                          for c, rows in visitors.items() if any(r["type"] in ("turn", "error", "visit") for r in rows)],
             "errors": errors, "problems": problems, "chats": chats, "reports": reports, "feedback": feedback}
