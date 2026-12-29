@@ -4235,8 +4235,10 @@ def _unsure(p: Product) -> str:
     marked as a doubtful model, and the first card's size wasn't confirmed)."""
     if p.seller_ad:  # (used, and its card says so: never "check it's new")
         return "إن الإعلان لسه ساري"
-    if _doubtful(p):
+    if p.suspect:
         return "إنه أصلي وجديد"
+    if _doubtful(p):
+        return "حالته (جديد ولا مستعمل)"
     if p.unconfirmed:
         return "الموديل"
     if _size_unsure(p):
@@ -4305,6 +4307,9 @@ def _judge_flags(p: Product, v: dict) -> None:
     if v.get("other") and not p.variant:
         p.variant, p.best_deal = OTHER_KIND_LABEL, False
     own = (v.get("note") or p.note or "").replace(OLD_MODEL_NOTE, "")
+    if p.condition is None and (said := _title_condition(p.title)):  # (never "maybe" when the title itself says it:
+        # live 2026-12-29, "Apple Used iPhone 15" had the badge "check it's new" for "ايفون 15 مستعمل")
+        p.condition, p.best_deal = said, False
     if v.get("old") and p.condition is None and not _SAYS_NEW_NOTE.search(own):
         # an old device model sold today: most likely used or refurbished (never when the judge's own note calls it
         # new: live 2026-12-19, "لابتوب جديد ببروسيسور سيليرون" at B.TECH marked old, after the used Latitudes)
@@ -4447,6 +4452,14 @@ _WANTS_USED = re.compile(r"مستعمل|(?<![\u0600-\u06ff])مجدد|ريفرب�
 _SAYS_NEW = re.compile(r"\bbrand[\s-]?new\b|\bnew\b|(?<![\u0600-\u06ff])جديد|متبرشم|\bsealed\b", re.I)
 
 
+def _title_condition(title: str) -> str | None:
+    """The condition a product's own name gives ("Renewed", "Refurbished", "مستعمل", "open box"), None when none."""
+    if not (said := _WANTS_USED.search(_fold(title or ""))):
+        return None
+    return ("open box" if re.search(r"open|اوبن", said.group(), re.I) else
+            "refurbished" if re.search(r"refurb|renewed|مجدد|ريفربش", said.group(), re.I) else "used")
+
+
 def _label_doubtful(picks: list[Product], request: str) -> list[Product]:
     """Offers that may not be genuine or new, on every path (judged or not): a shop whose pages speak of copies is
     marked like a judge's "may be a copy"; a used / refurbished / open-box offer the shopper didn't ask for is an
@@ -4458,12 +4471,10 @@ def _label_doubtful(picks: list[Product], request: str) -> list[Product]:
         if not p.suspect and trust.looks_copy(p.trust_signals):
             p.suspect, p.best_deal = True, False
             _add_note(p, COPY_NOTE)
+        if p.condition in (None, *DOUBT_CONDITIONS):  # its title says so: the card's badge says it too
+            p.condition = _title_condition(p.title) or p.condition
         if used_ok:
             continue
-        if p.condition is None and (said := _WANTS_USED.search(_fold(p.title))):
-            # its title says so ("Renewed", "Refurbished", "مستعمل"): the card's badge says it too
-            p.condition = ("open box" if re.search(r"open|اوبن", said.group(), re.I) else
-                           "refurbished" if re.search(r"refurb|renewed|مجدد|ريفربش", said.group(), re.I) else "used")
         if p.condition in ("used", "refurbished", "open box"):
             p.alternative, p.best_deal = True, False
         elif p.condition is None and trust.sells_used(p.trust_signals) \
