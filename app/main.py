@@ -1854,9 +1854,10 @@ _NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
 
 @app.middleware("http")
 async def _crawlers_later(request: Request, call_next):
-    """While traffic is saved: a crawler walking the filter pages is told to come back later (503 + Retry-After, which
-    search engines read as "try again", not as a removed page). The pages themselves and every person are served."""
-    if (saving_traffic() and request.url.query and request.url.path in SAVING_CRAWL_PATHS and is_bot(request)
+    """While traffic is saved: a crawler is told to come back later (503 + Retry-After, which search engines read as
+    "try again", not as a removed page: what they'd get from Render anyway once the traffic ran out). People, the
+    phone app, our own jobs and link previews are served."""
+    if (saving_traffic() and is_bot(request) and not request.url.path.startswith(SAVING_ALWAYS)
             and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", ""))):
         return Response("", status_code=503, headers={"Retry-After": "86400", "Cache-Control": "no-store"})
     return await call_next(request)
@@ -2142,13 +2143,22 @@ _CLOCK = {"on": False, "rounds": 0, "last_job": None, "last_at": None, "last_err
 # own numbers said 4.87 GB, so until 1 January (UTC) the jobs run less often and crawlers are asked to come back later
 # on the filter pages (hundreds of ~60 KB pages a day). Ends by itself; TRAFFIC_SAVING_UNTIL (a timestamp) moves it.
 TRAFFIC_SAVING_UNTIL = float(os.getenv("TRAFFIC_SAVING_UNTIL") or 1798761600)
-SAVING_DUE_HOURS = {"prices": 27, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7}
-SAVING_CRAWL_PATHS = ("/brands", "/en/brands", "/compare", "/deals", "/en/deals")
+SAVING_DUE_HOURS = {"prices": 24 * 7, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7}
+# never put off: the health check, our own jobs and the phone app (their agents look like tools), robots.txt, pictures
+SAVING_ALWAYS = ("/health", "/api/", "/robots.txt", "/img", "/go", "/app/", "/bot", "/google", "/logo", "/favicon",
+                 "/.well-known")
 LINK_PREVIEW_AGENT = re.compile(r"(?i)facebookexternalhit|whatsapp|twitterbot|telegrambot|linkedinbot|slackbot|discordbot")
 
 
 def saving_traffic(now: float | None = None) -> bool:
     return (now or time.time()) < TRAFFIC_SAVING_UNTIL
+
+
+def _saving_windows() -> None:
+    """The price list isn't read while traffic is saved, so its last reading is used for longer. Every offer is still
+    opened on its store page before it's shown: these rows only say where to look."""
+    saving = saving_traffic(time.time() - 6 * 3600)  # (and until the first normal run has read the list again)
+    catalog.FRESH_HOURS, pages.LIST_HOURS = (120, 120) if saving else (36, 40)
 
 
 def _due_hours(job: str) -> float:
@@ -2157,13 +2167,11 @@ def _due_hours(job: str) -> float:
 
 async def _skip_to_save(job: str) -> dict | None:
     """While traffic is saved, GitHub's run of a job is skipped when the job last ran a short while ago (its
-    schedule there is for normal days). The price list is read by the morning run only."""
+    schedule there is for normal days). The price list isn't read at all: a run sends ~18 MB, and on 2026-12-29 about
+    100 MB were left for three days (_saving_windows)."""
     if not saving_traffic():
         return None
-    if job == "prices":
-        if time.gmtime().tm_hour < 15:
-            return None
-    else:
+    if job != "prices":
         runs = await _db(db.last_job_runs, market.current().code, default={}) or {}
         if time.time() - (runs.get(job) or 0) > (_due_hours(job) - 1) * 3600:
             return None
@@ -2352,6 +2360,7 @@ async def _clock() -> None:
                     CLOCK_RUNNING_HOURS)
     async with httpx.AsyncClient() as client:
         while True:
+            _saving_windows()
             await _keep_awake(client)
             try:
                 await _clock_round()

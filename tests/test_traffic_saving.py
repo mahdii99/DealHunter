@@ -77,7 +77,9 @@ def test_crawlers_wait_on_filter_pages_only_while_traffic_is_saved(monkeypatch):
     assert r.status_code == 503 and r.headers["retry-after"]
     assert client.get("/compare?s=a", headers={"user-agent": CHROME}).status_code != 503
     assert client.get("/compare?s=a", headers={"user-agent": "WhatsApp/2.23"}).status_code != 503  # a shared link's picture
-    assert client.get("/compare", headers=crawl).status_code == 200
+    assert client.get("/about", headers=crawl).status_code == 503
+    assert client.get("/health", headers={"user-agent": "UptimeRobot/2.0"}).status_code == 200
+    assert client.post("/api/cron/pages", headers={"user-agent": "curl/8"}).status_code == 403  # (our jobs get through)
     assert "Disallow: /brands?" in client.get("/robots.txt").text
 
 
@@ -92,6 +94,15 @@ def test_jobs_run_less_often_while_traffic_is_saved(monkeypatch):
     assert main.clock_due(runs, now) == []
     monkeypatch.setattr(main.db, "last_job_runs", lambda mk: runs)
     assert asyncio.run(main._skip_to_save("pages"))["skipped"]
+    assert asyncio.run(main._skip_to_save("prices"))["skipped"]
+    monkeypatch.setattr(main.catalog, "FRESH_HOURS", 36)
+    monkeypatch.setattr(main.pages, "LIST_HOURS", 40)
+    main._saving_windows()
+    assert main.catalog.FRESH_HOURS == main.pages.LIST_HOURS == 120
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", now - 7 * 3600)
+    main._saving_windows()
+    assert (main.catalog.FRESH_HOURS, main.pages.LIST_HOURS) == (36, 40)
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", now + 60)
     runs["pages"] = now - 4.5 * 3600
     assert asyncio.run(main._skip_to_save("pages")) is None
 

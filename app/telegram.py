@@ -9,6 +9,7 @@ says when its price was checked; prices change, so the post says to check the st
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -73,7 +74,7 @@ async def maybe_post(rows: list[dict], site: str) -> bool:
     if not enabled():
         return False
     now = time.time()
-    last = (db.get_setting(KEY) or {}).get("at") or 0
+    last = (await asyncio.to_thread(db.get_setting, KEY) or {}).get("at") or 0
     if now - last < every_hours() * 3600 or len(picks(rows, now)) < 3:
         return False
     token, channel = os.environ["TELEGRAM_BOT_TOKEN"], os.environ["TELEGRAM_CHANNEL"]
@@ -88,5 +89,5 @@ async def maybe_post(rows: list[dict], site: str) -> bool:
     except httpx.HTTPError as err:
         log.warning("telegram: %s", type(err).__name__)
         return False
-    db.set_setting(KEY, {"at": now})
+    await asyncio.to_thread(db.set_setting, KEY, {"at": now})
     return True

@@ -510,12 +510,12 @@ async def scrape(stores: list[str] | None = None, categories: list[str] | None =
 FOUND_DAYS = 7  # an offer a search found (and checked) stays a candidate this long: it is checked again before shown
 
 
-def offers(words: list[str], max_age_hours: float = FRESH_HOURS) -> list[Product]:
+def offers(words: list[str], max_age_hours: float | None = None) -> list[Product]:
     """Catalog products whose title (or the words the LLM gave them) has any of these words, seen in the last hours:
     candidates for a search (still checked on their own page before they're shown). Besides the big stores' category
     pages, the index holds every offer a search found on the web and checked on its page (smaller shops too)."""
     now = time.time()
-    rows = db.catalog_like(words, market.current().code, now - max_age_hours * 3600, found_since=now - FOUND_DAYS * 86400)
+    rows = db.catalog_like(words, market.current().code, now - (max_age_hours or FRESH_HOURS) * 3600, found_since=now - FOUND_DAYS * 86400)
     out = []
     for r in rows:
         p = Product(store=r["store"], title=r["title"], price=r["price"], url=r["url"], image=r["image"] or None,
