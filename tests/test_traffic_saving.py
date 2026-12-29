@@ -77,7 +77,7 @@ def test_crawlers_wait_on_filter_pages_only_while_traffic_is_saved(monkeypatch):
     assert r.status_code == 503 and r.headers["retry-after"]
     assert client.get("/compare?s=a", headers={"user-agent": CHROME}).status_code != 503
     assert client.get("/compare?s=a", headers={"user-agent": "WhatsApp/2.23"}).status_code != 503  # a shared link's picture
-    assert client.get("/about", headers=crawl).status_code == 503
+    assert client.get("/about", headers={"user-agent": "AhrefsBot/7.0"}).status_code == 503
     assert client.get("/health", headers={"user-agent": "UptimeRobot/2.0"}).status_code == 200
     assert client.post("/api/cron/pages", headers={"user-agent": "curl/8"}).status_code == 403  # (our jobs get through)
     assert "Disallow: /brands?" in client.get("/robots.txt").text
@@ -143,3 +143,25 @@ def test_visits_and_searches_never_make_a_job_look_done(store, monkeypatch):
     runs = db.last_job_runs(mk)
     assert runs["pages"] == old and runs["prices"] == old
     assert "pages" in main.clock_due(runs)
+
+
+def test_search_engines_get_some_pages_while_traffic_is_saved(monkeypatch):
+    """Google may drop an address that answers 503 for days: it gets light pages up to a number an hour."""
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", time.time() + 60)
+    monkeypatch.setattr(main, "_ENGINE_SERVED", {"hour": 0, "pages": 0, "heavy": {}})
+    monkeypatch.setattr(main, "SAVING_ENGINE_PAGES", 3)
+    client = TestClient(main.app)
+
+    def ask(path, agent=GOOGLE):
+        return client.get(path, headers={"user-agent": agent}).status_code
+    assert ask("/deals") != 503 or main._ENGINE_SERVED["heavy"].get("/deals")  # (no list in this test's database)
+    assert "/deals" in main._ENGINE_SERVED["heavy"]
+    before = main._ENGINE_SERVED["pages"]
+    ask("/deals")  # a heavy page: once a day
+    assert main._ENGINE_SERVED["pages"] == before == 1
+    assert ask("/about?x=1") == 503
+    assert [ask("/about") for _ in range(3)] == [200, 200, 503]
+    monkeypatch.setitem(main._ENGINE_SERVED, "hour", 1)  # the next hour
+    assert ask("/about") == 200 and ask("/about", "AhrefsBot/7.0") == 503
+    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", time.time() - 1)  # 1 January: all of it ends by itself
+    assert ask("/about", "AhrefsBot/7.0") == 200

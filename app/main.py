@@ -1855,10 +1855,9 @@ _NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
 @app.middleware("http")
 async def _crawlers_later(request: Request, call_next):
     """While traffic is saved: a crawler is told to come back later (503 + Retry-After, which search engines read as
-    "try again", not as a removed page: what they'd get from Render anyway once the traffic ran out). People, the
-    phone app, our own jobs and link previews are served."""
+    "try again", not as a removed page). Search engines still get some pages (_search_engine_turn). People, the phone app, our own jobs and link previews are served."""
     if (saving_traffic() and is_bot(request) and not request.url.path.startswith(SAVING_ALWAYS)
-            and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", ""))):
+            and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", "")) and not _search_engine_turn(request)):
         return Response("", status_code=503, headers={"Retry-After": "86400", "Cache-Control": "no-store"})
     return await call_next(request)
 
@@ -2148,6 +2147,36 @@ SAVING_DUE_HOURS = {"prices": 24 * 7, "deals": 14, "pages": 5, "watches": 10, "s
 SAVING_ALWAYS = ("/health", "/api/", "/robots.txt", "/img", "/go", "/app/", "/bot", "/google", "/logo", "/favicon",
                  "/.well-known")
 LINK_PREVIEW_AGENT = re.compile(r"(?i)facebookexternalhit|whatsapp|twitterbot|telegrambot|linkedinbot|slackbot|discordbot")
+
+
+# Google drops an address that answers 503 "for multiple days" and asks for 1-2 days at most, and the saving lasts longer:
+# the search engines people find us on get the light pages (~20-55 KB), up to a number an hour, the heavy ones once a day
+SEARCH_ENGINE_AGENT = re.compile(r"(?i)googlebot|google-inspectiontool|bingbot")
+SAVING_ENGINE_PAGES = 20     # an hour, all of them together (~0.4 MB)
+SAVING_HEAVY_PAGES = ("/deals", "/en/deals", "/brands", "/en/brands")
+_ENGINE_SERVED: dict = {"hour": 0, "pages": 0, "heavy": {}}
+
+
+def _search_engine_turn(request: Request) -> bool:
+    """While traffic is saved: whether this search engine's visit gets the page now (else 503, later)."""
+    if not SEARCH_ENGINE_AGENT.search(request.headers.get("user-agent", "")):
+        return False
+    path = request.url.path
+    if path == "/sitemap.xml":
+        return True
+    if request.url.query:
+        return False  # (the filter pages, and links with a search in them)
+    now, got = time.time(), _ENGINE_SERVED
+    if path in SAVING_HEAVY_PAGES and now - got["heavy"].get(path, 0) < 24 * 3600:
+        return False
+    if got["hour"] != now // 3600:
+        got.update(hour=now // 3600, pages=0)
+    if got["pages"] >= SAVING_ENGINE_PAGES:
+        return False
+    got["pages"] += 1
+    if path in SAVING_HEAVY_PAGES:
+        got["heavy"][path] = now
+    return True
 
 
 def saving_traffic(now: float | None = None) -> bool:
