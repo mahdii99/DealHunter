@@ -27,6 +27,8 @@ jobs:
         run: python -m scripts.train_price_model --db --only-if-safe
       - name: Commit the new weights
         run: |
+          # each commit to main is a deploy, and December 2026 had no outgoing traffic left for it
+          if [ "$(date -u +%Y%m%d)" -lt 20270101 ]; then echo "not before 1 January"; exit 0; fi
           if git diff --quiet app/price_model.json; then echo "weights unchanged"; exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898099+github-actions[bot]@users.noreply.github.com"
