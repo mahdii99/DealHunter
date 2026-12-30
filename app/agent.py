@@ -51,7 +51,7 @@ from .query import (lettered_model, without_age, longer_than, longest_side, with
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
                     wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, kind_from_twin, subtype_of, WEAR_KINDS, amounts_in,
-                    FORM_LABELS, other_form, ruled_out_kind)
+                    FORM_LABELS, other_form, ruled_out_kind, CABLE_LABEL, only_a_cable)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify, woo
@@ -800,6 +800,24 @@ def keep_model_code(plan: dict, newest: str, current: str) -> None:
                  "queries": [words], "requirements": [], "preferences": [], "product": {"brand": brands[0],
                                                                                     "model": " ".join(codes)},
                  "understood": shopper_text(f"تمام، بدوّرلك على {words}", [])})
+
+
+def keep_kind(plan: dict, said: str) -> None:
+    """The kind of product the shopper named, when the planner took another for it: "غسالة اطباق" (a dishwasher)
+    asked about as "الغسالة" got 1 dishwasher while the stores we read sell dozens (live 2026-12-29). Only when
+    the shopper's words and all the planner's name known kinds, none in common."""
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    if plan.get("action") not in ("search", "recommend", "ask") or set_kinds(plan):
+        return
+    eng = english_words(without_budget(said or ""))
+    mine = kinds_in(eng)
+    texts = [str(product.get("kind") or ""), *_strs(plan.get("queries"), 8, 200)]
+    theirs = set().union(*(kinds_in(x) for x in texts))
+    if len(mine) != 1 or not theirs or mine & theirs or wants_accessory(eng):
+        return
+    log.info("agent: the shopper named a %s, the planner searched %s: searched as named", *mine, sorted(theirs))
+    plan.update({"queries": [eng], "web_queries": [said.strip()[:120], f"{eng} price Egypt"], "requirements": [],
+                 "preferences": [], "product": {**product, "kind": next(iter(mine))}})
 
 
 def keep_followup_condition(plan: dict, newest: str, current: str) -> None:
@@ -4292,7 +4310,7 @@ OTHER_KIND_LABEL = "نوع تاني"  # the judge kept another kind than the one
 # a sample, decant ("تقسيمة") or mini size of a product sold full size, the shopper asking for no small size (live
 # 2026-12-14: three decants of one Lattafa perfume were the first cards for "برفانات لطافة أصلية")
 SMALL_SIZE_LABEL = "عبوة صغيرة / تقسيمة"
-NARROWER_LABELS = {label for _, label in SUBTYPES} | FORM_LABELS | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
+NARROWER_LABELS = {label for _, label in SUBTYPES} | FORM_LABELS | {CABLE_LABEL} | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
 OLD_MODEL_NOTE = "موديل قديم بقاله سنين مش بيتصنع جديد، فغالبًا مستعمل أو متجدد: اتأكد من حالته قبل الشراء"
 COPY_NOTE = "ممكن ميكونش أصلي، اتأكد من المتجر قبل الشراء"
 
@@ -4368,9 +4386,10 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     Only codes with a letter: a number alone may be a size ("مقاس 46", "16 قدم"), which the judge reads better."""
     for p in picks:  # a narrower kind they didn't name (hand cream for "كريم مرطب"): labelled, after the plain ones
         if not p.variant and (label := narrower_kind(p.title, request or "") or other_form(p.title, request or "")
+                              or only_a_cable(p.title, request or "")
                               or kind_from_twin(p.title, SEEN_TITLES.get() or [], request or "")):
             p.variant = label
-            p.best_deal = p.best_deal and label not in FORM_LABELS
+            p.best_deal = p.best_deal and label not in FORM_LABELS and label != CABLE_LABEL
     eng = english_words(_without_budget(request or ""))
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
@@ -8482,9 +8501,22 @@ TOO_DEAR = 1.8  # over 1.8x the middle price of the other stores for the same it
 
 
 def _same_item(p: Product, q: Product) -> bool:
-    """Two offers that can be priced against each other: not a perfume's EDT against its EDP."""
+    """Two offers that can be priced against each other: not a perfume's EDT against its EDP, nor two models of one
+    line by their codes (live 2026-12-29: Oraimo's SpaceBox OBS-382 at 987 "may be a copy" and its SpaceBox Active
+    OBS-680 at 2,500 "overpriced", each against the other's prices)."""
     a, b = concentration(p.title), concentration(q.title)
-    return not (a and b and a != b)
+    if a and b and a != b:
+        return False
+    a, b = _maker_codes(p.title), _maker_codes(q.title)
+    return not any(line in b and not a[line] & b[line] for line in a)
+
+
+def _maker_codes(title: str) -> dict[str, set[str]]:
+    """The maker's model codes a title gives, by their letters ("OBS‑382", "OBS_382", "OBS-382-BK": {"obs": {"382"}})."""
+    out: dict[str, set[str]] = {}
+    for line, n in re.findall(r"(?<![a-z0-9])([a-z]{2,5})[-_\u2010-\u2015]?(\d{3,5})(?!\d)", title.lower()):
+        out.setdefault(line, set()).add(n)
+    return out
 
 
 def _one_product(plan: dict | None, codes: list[str] | None = None) -> bool:
