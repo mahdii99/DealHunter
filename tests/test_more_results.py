@@ -75,7 +75,7 @@ def test_an_offer_named_only_by_its_option_gets_the_page_name():
     agent._name_weak_titles(offers, html)
     assert offers[0].title == "Dior Sauvage Eau de Parfum - 100 مل"
     assert offers[1].title == "Dior Sauvage EDP 60 ml"
-    assert agent._weak_title("256GB / 8GB") and not agent._weak_title("256GB / Black")
+    assert agent._weak_title("256GB / 8GB") and agent._weak_title("256GB / Black")  # (options only: 2026-12-31)
 
 
 def test_a_bigger_sibling_is_not_the_requested_model():

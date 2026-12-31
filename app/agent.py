@@ -707,7 +707,10 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     action = plan.get("action")
     # ("ايفون XS Max مستعمل": a model named with no question is wanted, even one no longer made new: live 2026-12-27
     # the shopper got a talk about its age and had to ask again)
-    names_it = not (current or shown) and named_model(english_words(last))
+    # (and a product named by its kind: "سيروم لاروش ايفاكلار" got only a talk, the shopper then wrote "طب فين الاسعار
+    # والاماكان", live 2026-12-31)
+    eng_last = english_words(last)
+    names_it = not (current or shown) and (named_model(eng_last) or bool(kinds_in(eng_last)) and not _WANTS_TALK.search(last))
     if action == "answer" and not _asks(last) and not _about_shown(last) \
             and (names_it or current and _adds_words(plan["request"], current, last)):
         # no question, and the planner's request says more than the one on screen: the shopper told more about
@@ -1013,6 +1016,9 @@ def _old_iphone_used(plan: dict) -> None:
     asks = [request, f"iPhone {_lettered_name(model)} used for sale Egypt"]
     queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip() and q not in asks]
     plan["web_queries"] = (asks + queries)[:MAX_WEB_QUERIES]
+
+
+_WANTS_TALK = re.compile(r"نصيح|نصايح|نصائح|معلومات|اشرح|شرح|الفرق|فرق بين|استفسار|سؤال|مشكل|بيعمل صوت|عطل|تصليح|صيان")
 
 
 def _asks(text: str) -> bool:
@@ -2798,7 +2804,18 @@ def _weak_title(title: str) -> bool:
     """A name that is only a size or option ("100 مل", "256GB / Black" has a word, "50 ml" hasn't): a product
     page's data names its options this way, and a shopper can't tell from it what the offer is."""
     words = re.findall(r"[^\W\d_]+", (title or "").lower())
-    return not [w for w in words if w not in _SIZE_ONLY_WORDS]
+    return not [w for w in words if w not in _SIZE_ONLY_WORDS] or _options_only(title)
+
+
+_SIZE_LABEL = re.compile(r"(?:[2-6]?x{0,4}[sml]|[2-6]xl|one size|free size|\d{1,3}(?:[.,]\d)?(?: ?(?:gb|tb|ml|cm|kg|g|جيجا|مل|سم))?|"
+                         r"small|medium|large|x-large)", re.I)
+
+
+def _options_only(title: str) -> bool:
+    """A Shopify variant's own name, its options joined by " / " with a size among them ("White / M", "S / أبيض /
+    رقبة دائرية"): five of 14 undershirts were shown so (live 2026-12-30)."""
+    parts = [x.strip() for x in (title or "").split(" / ")]
+    return len(parts) > 1 and all(len(x.split()) <= 4 for x in parts) and any(_SIZE_LABEL.fullmatch(x) for x in parts)
 
 
 def _name_weak_titles(products: list[Product], html: str) -> None:
@@ -7794,13 +7811,14 @@ def _spec_claims_match(text: str, titles: list[str], about: bool = False) -> str
     return " ".join(x for x in (fix(x) for x in re.split(r"(?<=[.!؟?\n،])\s+", text)) if x.strip()).strip()
 
 
-_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب|بتدور|قول)ي(?![\u0600-\u06ff])")
+_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب|بتدور|قول|تقدر|تحب|تختار|تشوف|تجرب|تتأكد)ي(?![\u0600-\u06ff])")
+_SHE_ASKED = re.compile(r"(?<![\u0600-\u06ff])((?:اللي |ال)?(?:طلبت|اخترت|كتبت|حددت))ي(ه|ها)?(?![\u0600-\u06ff])")
 
 
 def _no_gender(text: str) -> str:
     """"تأكدي من الأبعاد" said to a shopper nobody can see (live 2026-12-25, the prompt forbids it and a small model
     still wrote it): the form the rest of the site uses."""
-    return _TO_HER.sub(r"\1", text or "")
+    return _SHE_ASKED.sub(lambda m: m.group(1) + (m.group(2) or ""), _TO_HER.sub(r"\1", text or ""))
 
 
 def match_cards(d: dict) -> dict:

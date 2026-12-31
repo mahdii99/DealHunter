@@ -234,9 +234,16 @@ def _first(d: dict, keys):
     return None
 
 
+# a shop's delivery rates in its page data look like products ("توصيل القاهرة والجيزة خلال 1–2 يوم", 75): live
+# 2026-12-31 a face wash was shown under that name. (A mobile top-up "شحن رصيد" says no time.)
+_SHIPPING_RATE = re.compile(r"^\W*(?:(?:ال)?توصيل|(?:ال)?شحن|(?:free |standard |express )?(?:shipping|delivery))(?![\u0600-\u06ffa-z])"
+                            r".*?(?:خلال|يوم|[أا]يام|ساع[ةه]|\bdays?\b|\bhours?\b)", re.I | re.S)
+
+
 def _as_product(d: dict, store: str, base_url: str, url_pattern: str | None, image_base: str | None):
     name = _first(d, NAME_KEYS)
-    if not name or len(name) < 4 or "$" in name[:1] or name.strip().lower() == "default title":
+    if not name or len(name) < 4 or "$" in name[:1] or name.strip().lower() == "default title" \
+            or _SHIPPING_RATE.search(name):
         return None, []
     price = None
     for k in PRICE_KEYS:
@@ -355,6 +362,11 @@ def extract_products(html: str, store: str, base_url: str, url_pattern: str | No
         # (only for big numbers: a real 4,399 price must never turn into 43.99)
         if p.price >= 20000 and p.price not in visible and (
                 p.price / 100 in visible or p.price / 100 in prices[key] or p.price / 100 in decimals):
+            cents = True
+        else:  # a cheap product's (16500 = 165.00): only when the page both shows the pounds and has them as "165.00"
+            cents = (10000 <= p.price < 20000 and p.price == int(p.price) and p.price not in visible
+                     and p.price / 100 in visible and p.price / 100 in decimals)
+        if cents:
             p.price /= 100
             p.old_price = p.old_price / 100 if p.old_price else None
             p.coupon_price = p.coupon_price / 100 if p.coupon_price else None
@@ -570,11 +582,14 @@ def own_description(html: str) -> str:
     return re.sub(r"<[^>]+>", " ", " ".join(head + data[:2]))
 
 
+_NOT_A_NAME = re.compile(r"\s*(?:size (?:guide|chart)|(?:shopping|your) (?:cart|bag)|دليل المقاسات|جدول المقاسات|سلة (?:التسوق|المشتريات))\s*$", re.I)
+
+
 def page_title(html: str) -> str:
     """The product page's name for its product: its <h1>, else its og:title ('' when neither names one)."""
     h1 = first_block(html, "h1")
     title = " ".join(unescape(strip_tags(h1.group(1))).split()) if h1 else ""
-    if len(title.split()) < 2:
+    if len(title.split()) < 2 or _NOT_A_NAME.match(title):
         og = re.search(r'<meta[^<>]+property=["\']og:title["\'][^<>]+content=["\']([^"\']+)', html, re.I)
         title = " ".join(unescape(og.group(1)).split()) if og else ""
     return title if 2 <= len(title.split()) and len(title) <= 300 else ""
