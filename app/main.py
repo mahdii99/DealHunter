@@ -1451,6 +1451,9 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         # answered from the model's memory, nothing checked in a store: search it
         log.info("chat: the answer says it found products but shows none: searching instead")
         plan["action"] = "search"
+    if plan:  # (an answer that became a search just above: live 2027-01-01, "مطاعم" was still searched as pizza)
+        agent.keep_kind(plan, newest)
+        agent.keep_restaurants(plan, newest)
     if plan and plan["action"] == "answer":  # a question about the shown results: answer it, no new search
         log.info("=" * 70 + "\n")
         return {"action": "answer", "answer": plan["answer"], "table": plan.get("table"),

@@ -39,7 +39,9 @@ NOT_STORES = ("youtube.com", "facebook.com", "instagram.com", "tiktok.com", "wik
               "wa.me", "whatsapp.com", "t.me", "telegram.me", "m.me", "messenger.com",
               # price-comparison sites: they list other stores' prices, you can't buy there
               "pricena.com", "yaoota.com", "pricearena.com", "pricecheck.com", "priceoye.com", "compare.eg", "price-engine.com",
-              "arkhasfeen.com", "pricelens.store")
+              "arkhasfeen.com", "pricelens.store",
+              # restaurants' deals and codes gathered from other sites ("اشترِ من وفرها"): nothing is sold there
+              "foodidu.com")
 
 
 def domain(url: str) -> str:
