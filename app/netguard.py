@@ -92,9 +92,43 @@ async def _check_peer(response: httpx.Response) -> None:
         raise BlockedAddress("address not allowed", request=response.request)
 
 
+MAX_BODY_BYTES = 12_000_000  # as sent (compressed): the biggest store pages are ~3 MB before that; the server has 512 MB
+
+
+class TooBig(httpx.RequestError):
+    """An answer that isn't a page we can read: a huge file."""
+
+
+class _Capped(httpx.AsyncByteStream):
+    def __init__(self, response: httpx.Response):
+        self.inner, self.request = response.stream, response.request
+
+    async def __aiter__(self):
+        got = 0
+        async for chunk in self.inner:
+            got += len(chunk)
+            if got > MAX_BODY_BYTES:
+                raise TooBig("answer too big", request=self.request)
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
+
+
+async def _cap_body(response: httpx.Response) -> None:
+    """A store's link can lead to a huge file: it's never downloaded whole into memory."""
+    size = response.headers.get("content-length", "")
+    if size.isdigit() and int(size) > MAX_BODY_BYTES and response.request.method != "HEAD":
+        await response.aclose()
+        log.warning("netguard: %s sent %d MB, not read", response.request.url.host, int(size) // 1_000_000)
+        raise TooBig("answer too big", request=response.request)
+    if isinstance(response.stream, httpx.AsyncByteStream):
+        response.stream = _Capped(response)
+
+
 def guarded_client(**kwargs) -> httpx.AsyncClient:
     """An httpx.AsyncClient that only reaches public addresses, on every hop."""
     hooks = kwargs.pop("event_hooks", {}) or {}
     kwargs["event_hooks"] = {"request": [_check_request, *hooks.get("request", [])],
-                             "response": [_check_peer, *hooks.get("response", [])]}
+                             "response": [_check_peer, _cap_body, *hooks.get("response", [])]}
     return httpx.AsyncClient(**kwargs)

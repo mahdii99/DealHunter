@@ -487,7 +487,7 @@ def _chat_block(messages: list[dict], current: str, shown: list[dict] | None = N
             + "Conversation (oldest first, the last line is the newest message):\n" + "\n".join(lines) + "\n")
 
 
-_REPLY_SO_FAR = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)')
+_REPLY_SO_FAR = re.compile(r'"reply"\s*:\s*"((?:[^"\\]++|\\.)*+)')
 
 
 def reply_so_far(text: str) -> str:
@@ -2807,7 +2807,15 @@ def _trim_page(html: str) -> str:
     return _PAGE_NOISE.sub(cut, html)
 
 
+# a link to a file (a restaurant's menu is often a PDF or a picture): no page to read, and its bytes read as text take
+# ten times their size in memory (a 39 MB PDF: 290 MB)
+_FILE_TYPES = re.compile(r"\s*(?:image|video|audio|font)/|\s*application/(?:pdf|zip|octet-stream|vnd\.|msword|x-)", re.I)
+
+
 def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
+    kind = r.headers.get("content-type", "")
+    if _FILE_TYPES.match(kind) and "html" not in kind and "json" not in kind:
+        raise netguard.TooBig(f"a file, not a page ({kind[:40]})", request=r.request)
     html = r.text[:MAX_PAGE_CHARS]  # a huge page costs memory and time and holds no more products
     if _is_robot_check(html):
         raise RobotCheck()
