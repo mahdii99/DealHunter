@@ -841,7 +841,8 @@ def keep_restaurants(plan: dict, newest: str) -> None:
         return
     where = " ".join(plan.get("places") or [])
     log.info("agent: restaurants in general asked: several dishes' offers searched")
-    plan.update({"action": "search", "request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
+    # ("checked": the search's own check of a plan against the web rewrote these queries into coupon sites again)
+    plan.update({"action": "search", "checked": True, "request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
                  "preferences": [], "suggested_products": [], "recommendations": [],
                  "product": {"kind": "restaurant meal offer"}, "queries": ["pizza burger chicken meal offers"],
                  # a few dishes by name: "restaurant deals" alone finds coupon sites and lists of apps, no offer (live

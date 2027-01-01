@@ -66,4 +66,4 @@ def test_restaurants_are_searched_by_several_dishes():
 def test_restaurants_deals_are_never_told_from_memory(action):
     plan = {**_plan("عروض مطاعم"), "action": action, "answer": "دومينوز عندهم عروض قوية"}
     agent.keep_restaurants(plan, "ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه")
-    assert plan["action"] == "search"
+    assert plan["action"] == "search" and plan["checked"]  # (run() doesn't rewrite its queries: _check_plan)
