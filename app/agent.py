@@ -824,25 +824,29 @@ def keep_kind(plan: dict, said: str) -> None:
 
 
 _RESTAURANTS = re.compile(r"(?<![\u0600-\u06ff])(?:ال|ك|لل)?مطاعم(?![\u0600-\u06ff])|\brestaurants\b", re.I)
+_EAT_OUT = re.compile(r"عرض|عروض|خصم|خصومات|[أا]كل|اكل|قريب|جنبي|نطاق|منطق|رخيص|[أا]رخص|حلو|\b(?:deals?|offers?|eat|near)\b", re.I)
+_FOR_RESTAURANTS = re.compile(r"كراسي|كرسي|ترابيز|طاول|معدات|[أا]دوات|تجهيز|[أا]طباق|فرن|ثلاج|تلاج|بوتاجاز|يونيفورم|زي |\b(?:chairs?|tables?|equipment|supplies)\b", re.I)
 _A_DISH = re.compile(r"بيتزا|برجر|برغر|شاورم|سوشي|كشري|فراخ|دجاج|مشوي|كباب|كفت|سمك|[أا]سماك|فول|طعمي|حلويات|كريب|بروست|"
                      r"pizza|burger|sushi|chicken|grill|seafood|crepe|dessert", re.I)
 
 
 def keep_restaurants(plan: dict, newest: str) -> None:
-    """Restaurants in general ("ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه" after a pizza search) are searched as such:
-    the planner kept the earlier pizza and every offer was one (live 2026-12-28). Not when the message names a dish."""
+    """Restaurants in general ("ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه" after a pizza search) are searched by
+    several dishes: the planner kept the earlier pizza and every offer was one (live 2026-12-28). Not when the message
+    names a dish, nor for what a restaurant buys ("كراسي مطاعم")."""
     if plan.get("action") not in ("search", "recommend") or not _RESTAURANTS.search(newest or "") \
-            or _A_DISH.search(newest):
-        return
-    if not _A_DISH.search(" ".join(_strs([plan.get("request"), *(plan.get("web_queries") or []), *(plan.get("queries") or [])], 20))):
+            or _A_DISH.search(newest) or not _EAT_OUT.search(newest) or _FOR_RESTAURANTS.search(newest):
         return
     where = " ".join(plan.get("places") or [])
-    log.info("agent: restaurants in general asked, the planner kept one dish: searched as asked")
+    log.info("agent: restaurants in general asked: several dishes' offers searched")
     plan.update({"request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
                  "preferences": [], "suggested_products": [], "recommendations": [],
-                 "product": {"kind": "restaurant meal offer"}, "queries": ["restaurant meal offers"],
-                 "web_queries": [f"عروض مطاعم {where or 'مصر'} النهارده", f"عروض وجبات مطاعم بالأسعار {where or 'القاهرة'}",
-                                 f"restaurant meal deals {where or 'Cairo'} price EGP"],
+                 "product": {"kind": "restaurant meal offer"}, "queries": ["pizza burger chicken meal offers"],
+                 # a few dishes by name: "restaurant deals" alone finds coupon sites and lists of apps, no offer (live
+                 # 2027-01-01: 0 results)
+                 "web_queries": [f"عروض بيتزا {where} أسعار المنيو".replace("  ", " "),
+                                 f"عروض برجر {where} أسعار المنيو".replace("  ", " "),
+                                 f"عروض وجبات فراخ عائلية {where or 'مصر'} بالأسعار"],
                  "understood": "بدوّرلك على عروض المطاعم عمومًا، مش أكلة واحدة."})
 
 
@@ -3161,6 +3165,7 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
 # "قريب مني", "في نطاقي", "ايه في نطاق بتاعي": the shopper means where they are, which we don't know
 _NEAR_ME = re.compile(r"قريب\w* (?:مني|منى|ليا|عليا|من (?:بيتي|البيت|مكاني|عندي))|جنبي|جمبي|حواليا|(?:في|ف) (?:نطاقي|منطقتي|"
                       r"(?:ال)?(?:نطاق|منطقة|منطقه) (?:بتاعي|بتاعتي))|\bnear(?:by| me)\b", re.I)
+NEAR_ME_NONE = "ومعرفش مكانك: اكتبلي منطقتك وأدورلك فيها."
 NEAR_ME_LINE = "معرفش مكانك، فالعروض دي مش متأكد إنها قريبة منك. اكتبلي منطقتك وأدورلك فيها."
 
 # weekday (datetime.weekday()) -> its names; "الأحد" only next to "يوم" or "عرض", since the word alone can be a name
@@ -5839,6 +5844,8 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if not picks:  # lines about cards that went since (narrower-kind alternatives, live 2026-12-19: "دي أقرب بدائل ليه،
         # أرخصها 2,310" over an empty answer) never stay
         summary = _without_card_lines(summary)
+        if plan.get("near_me"):
+            summary = f"{summary or ''} {NEAR_ME_NONE}".strip()
     # noon doesn't answer our crawler, so its prices can't be checked: the products of its public sitemaps that fit
     # are shown apart, as links without a price (app/noon_index.py)
     # "أحسن موبايل": the top models side by side, not only a list (asked while noon's links are looked up)
@@ -7737,7 +7744,7 @@ _LEAD = re.compile(r"^(?:(?:مفيش تطابق مؤكد|لسه بنراجع ب�
 # a sentence saying it found or picked something: with no card under it, a promise the answer doesn't keep
 _FOUND_CLAIM = re.compile(r"(?<!ما)(?<!م)لقي(?:نا|ت|تلك|نالك|تهولك)(?!ش)|رشحت|اخترت|اخترنا|ترشيح|أحسن عرض|احسن عرض|"
                           r"أفضل عرض|افضل عرض|هتلاقي|ننصحك ب|أنصحك ب|انصحك ب")
-_OUR_LINES = ("مالقيناش", "مقدرناش نتأكد", "مفيش", "اتأكدنا", "اتشيّك", "ميزانيتك", "ضفتلك", "شلت", "دورت")  # our own fixed lines: never dropped here
+_OUR_LINES = ("معرفش مكانك", "مالقيناش", "مقدرناش نتأكد", "مفيش", "اتأكدنا", "اتشيّك", "ميزانيتك", "ضفتلك", "شلت", "دورت")  # our own fixed lines: never dropped here
 
 
 def claims_found(text: str) -> bool:
