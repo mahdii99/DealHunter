@@ -164,6 +164,6 @@ def _no_db_memory_between_tests():
 
 @pytest.fixture(autouse=True)
 def _normal_traffic(monkeypatch):
-    """Tests run as on a normal day, whatever the date (main.TRAFFIC_SAVING_UNTIL; its own tests set it)."""
+    """Tests run as on a normal day, whatever was sent this month (main._TRAFFIC; its own tests set it)."""
     from app import main
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", 0.0)
+    monkeypatch.setattr(main, "_TRAFFIC", {"level": 0, "mb": 0.0, "month": "", "seen": 0.0, "hard_until": 0.0})

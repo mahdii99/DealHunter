@@ -175,10 +175,13 @@ async def _lifespan(app):
     watch = asyncio.create_task(_watch_event_loop())
     clock = asyncio.create_task(_clock()) if clock_wanted() else None
     shelf_watch = asyncio.create_task(_shelf_watch()) if clock_wanted() else None
+    traffic_watch = asyncio.create_task(_traffic_watch()) if clock_wanted() else None
     yield
     watch.cancel()
     if shelf_watch:
         shelf_watch.cancel()
+    if traffic_watch:
+        traffic_watch.cancel()
     if clock:
         clock.cancel()
     await asyncio.to_thread(agent.llm.flush_usage)  # today's LLM counts, so a restart doesn't forget them
@@ -318,13 +321,14 @@ def _site(request: Request) -> str:
 
 
 # (saving_traffic) the filter pages: the same products in every order, brand and size
-SAVING_ROBOTS = "Disallow: /brands?\nDisallow: /en/brands?\nDisallow: /compare?\nDisallow: /deals?\nDisallow: /en/deals?\n"
+SAVING_ROBOTS = "Disallow: /brands?\nDisallow: /en/brands?\nDisallow: /deals?\nDisallow: /en/deals?\n"
 
 
 @app.get("/robots.txt")
 def robots(request: Request):
-    """Search engines may list the pages, not the API (search results are made per visitor)."""
-    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /img\nDisallow: /go\nDisallow: /admin\n{SAVING_ROBOTS if saving_traffic() else ''}Sitemap: {_site(request)}/sitemap.xml\n",
+    """Search engines may list the pages, not the API (search results are made per visitor) nor /compare, which is
+    noindex anyway and was the address crawlers asked for most (1 January 2027)."""
+    return Response(f"User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /img\nDisallow: /go\nDisallow: /admin\nDisallow: /compare?\n{SAVING_ROBOTS if saving_traffic() else ''}Sitemap: {_site(request)}/sitemap.xml\n",
                     media_type="text/plain")
 
 
@@ -1856,10 +1860,13 @@ _NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
 
 @app.middleware("http")
 async def _crawlers_later(request: Request, call_next):
-    """While traffic is saved: a crawler is told to come back later (503 + Retry-After, which search engines read as
-    "try again", not as a removed page). Search engines still get some pages (_search_engine_turn). People, the phone app, our own jobs and link previews are served."""
-    if (saving_traffic() and is_bot(request) and not request.url.path.startswith(SAVING_ALWAYS)
-            and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", "")) and not _search_engine_turn(request)):
+    """While traffic is saved: a crawler on the filter pages is told to come back later (503 + Retry-After, which search
+    engines read as "try again", not as a removed page). When the month is nearly used up (level 2), on every page: search
+    engines still get some (_search_engine_turn). People, the phone app, our own jobs and link previews are served."""
+    level, path = saving_traffic(), request.url.path
+    if (level and is_bot(request) and not path.startswith(SAVING_ALWAYS)
+            and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", ""))
+            and ((request.url.query and path in SAVING_CRAWL_PATHS) if level == 1 else not _search_engine_turn(request))):
         return Response("", status_code=503, headers={"Retry-After": "86400", "Cache-Control": "no-store"})
     return await call_next(request)
 
@@ -2140,11 +2147,20 @@ _JOB_STARTED: dict[str, float] = {}
 _CLOCK = {"on": False, "rounds": 0, "last_job": None, "last_at": None, "last_error": None, "awake_ping": None}
 
 
-# The free plan's 5 GB of outgoing traffic a month: at 100% Render stops the site until the 1st. On 2026-12-27 Render's
-# own numbers said 4.87 GB, so until 1 January (UTC) the jobs run less often and crawlers are asked to come back later
-# on the filter pages (hundreds of ~60 KB pages a day). Ends by itself; TRAFFIC_SAVING_UNTIL (a timestamp) moves it.
-TRAFFIC_SAVING_UNTIL = float(os.getenv("TRAFFIC_SAVING_UNTIL") or 1798761600)
-SAVING_DUE_HOURS = {"prices": 24 * 7, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7}
+# The free plan's 5 GB of outgoing traffic a month: at 100% Render stops the site until the 1st (it did, 2026-12-31
+# 12:41 UTC). The server counts what it sent this month (_traffic_watch) and saves by itself: level 1 when the month runs
+# ahead of an even pace (jobs less often, crawlers later on the filter pages: ~60 KB each, hundreds a day), level 2 when
+# what is left no longer covers the days left (no price list, crawlers later everywhere). Both end by themselves.
+TRAFFIC_MONTH_MB = 5120
+TRAFFIC_SPARE_MB = 220       # never planned for: what a restart loses of the count, and a busy last day
+TRAFFIC_HEAD_START_MB = 300  # a busy first day is no reason to save
+TRAFFIC_HARD_DAY_MB = 75     # what a day still takes at level 1-2 (measured 28-30 December: 68-90)
+TRAFFIC_EVERY = 5 * 60
+TRAFFIC_KEY = "traffic_sent:"  # + the month (UTC): a row in settings
+_TRAFFIC: dict = {"level": 0, "mb": 0.0, "month": "", "seen": 0.0, "hard_until": 0.0}
+SAVING_DUE_HOURS = {1: {"prices": 27, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7},
+                    2: {"prices": 24 * 7, "deals": 14, "pages": 5, "watches": 10, "storesearch": 24 * 7}}
+SAVING_CRAWL_PATHS = ("/brands", "/en/brands", "/compare", "/deals", "/en/deals")
 # never put off: the health check, our own jobs and the phone app (their agents look like tools), robots.txt, pictures
 SAVING_ALWAYS = ("/health", "/api/", "/robots.txt", "/img", "/go", "/app/", "/bot", "/google", "/logo", "/favicon",
                  "/.well-known")
@@ -2181,28 +2197,81 @@ def _search_engine_turn(request: Request) -> bool:
     return True
 
 
-def saving_traffic(now: float | None = None) -> bool:
-    return (now or time.time()) < TRAFFIC_SAVING_UNTIL
+def saving_traffic() -> int:
+    """0 = a normal day, 1 = saving, 2 = the month's traffic is nearly used up."""
+    return _TRAFFIC["level"]
+
+
+def traffic_level(mb: float, now: float, level: int = 0) -> int:
+    """How much to save after `mb` sent this month; `level` is the one in use (it ends a little below where it began,
+    so it doesn't go on and off)."""
+    t = time.gmtime(now)
+    days = calendar.monthrange(t.tm_year, t.tm_mon)[1]
+    gone = t.tm_mday - 1 + (t.tm_hour + t.tm_min / 60) / 24
+    if TRAFFIC_MONTH_MB - mb < TRAFFIC_HARD_DAY_MB * (days - gone) + (40 if level == 2 else 0):
+        return 2
+    pace = TRAFFIC_HEAD_START_MB + (TRAFFIC_MONTH_MB - TRAFFIC_SPARE_MB - TRAFFIC_HEAD_START_MB) * gone / days
+    return int(mb > pace - (60 if level else 0))
+
+
+def billed_mb() -> float:
+    """About what Render counts of this server's sent MB since it started. The container's own number is higher: the
+    health checks (~2 MB an hour) and the acknowledgements of what it downloads (~3%) aren't billed. Against Render's
+    graph: 109 for 116 MB (29-31 December), 33 for 27 (1 January)."""
+    net = net_mb()
+    up = (time.monotonic() - _STARTED) / 3600
+    return max(0.0, net.get("net_out_mb", 0) - 0.03 * net.get("net_in_mb", 0) - 2 * up)
+
+
+def _count_traffic(now: float | None = None) -> None:
+    """Adds what was sent since the last look to this month's total, saves it, and sets the level."""
+    now = now or time.time()
+    month, sent, got = time.strftime("%Y-%m", time.gmtime(now)), billed_mb(), _TRAFFIC
+    if got["month"] != month:  # a start of the server, or of a month
+        saved = (db.get_setting(TRAFFIC_KEY + month) or {}).get("mb", 0.0)  # (raises when the database is away: next time)
+        got.update(month=month, mb=saved)
+    got["mb"] += max(0.0, sent - got["seen"])
+    got["seen"] = max(sent, got["seen"])
+    level = traffic_level(got["mb"], now, got["level"])
+    if level != got["level"]:
+        log.warning("traffic: %.0f MB sent this month, saving level %d (was %d)", got["mb"], level, got["level"])
+    if level == 2:
+        got["hard_until"] = now
+    got["level"] = level
+    db.set_setting(TRAFFIC_KEY + month, {"mb": round(got["mb"], 1), "level": level})
+
+
+async def _traffic_watch() -> None:
+    while True:
+        try:
+            await asyncio.to_thread(_count_traffic)
+        except Exception as e:
+            log.warning("traffic: not counted this time: %s", type(e).__name__)
+        await asyncio.sleep(TRAFFIC_EVERY)
 
 
 def _saving_windows() -> None:
-    """The price list isn't read while traffic is saved, so its last reading is used for longer. Every offer is still
-    opened on its store page before it's shown: these rows only say where to look."""
-    saving = saving_traffic(time.time() - 6 * 3600)  # (and until the first normal run has read the list again)
+    """The price list isn't read at level 2, so its last reading is used for longer. Every offer is still opened on
+    its store page before it's shown: these rows only say where to look."""
+    # (and until the first normal run has read the list again)
+    saving = saving_traffic() == 2 or time.time() - _TRAFFIC["hard_until"] < 6 * 3600
     catalog.FRESH_HOURS, pages.LIST_HOURS = (120, 120) if saving else (36, 40)
 
 
 def _due_hours(job: str) -> float:
-    return (SAVING_DUE_HOURS if saving_traffic() else CLOCK_DUE_HOURS)[job]
+    return SAVING_DUE_HOURS.get(saving_traffic(), CLOCK_DUE_HOURS)[job]
 
 
 async def _skip_to_save(job: str) -> dict | None:
-    """While traffic is saved, GitHub's run of a job is skipped when the job last ran a short while ago (its
-    schedule there is for normal days). The price list isn't read at all: a run sends ~18 MB, and on 2026-12-29 about
-    100 MB were left for three days (_saving_windows)."""
-    if not saving_traffic():
+    """While traffic is saved, GitHub's run of a job is skipped when the job last ran a short while ago (its schedule
+    there is for normal days). The price list (~18 MB a run) is read by the morning run only, at level 2 not at all."""
+    level = saving_traffic()
+    if not level:
         return None
-    if job != "prices":
+    if job == "prices":
+        if level == 1 and time.gmtime().tm_hour < 15:
+            return None
+    else:
         runs = await _db(db.last_job_runs, market.current().code, default={}) or {}
         if time.time() - (runs.get(job) or 0) > (_due_hours(job) - 1) * 3600:
             return None
@@ -2378,8 +2447,8 @@ def _memory_report() -> None:
     was kept by something here (the caches named) or freed and not given back (what the trim returned)."""
     before = rss_mb()
     trim_memory()
-    log.info("memory report: %.0f MB, %.0f after a trim, up %d min, kept: %s", before, rss_mb(),
-             (time.monotonic() - _STARTED) / 60, biggest_kept())
+    log.info("memory report: %.0f MB, %.0f after a trim, up %d min, kept: %s; traffic this month %.0f MB, level %d", before,
+             rss_mb(), (time.monotonic() - _STARTED) / 60, biggest_kept(), _TRAFFIC["mb"], _TRAFFIC["level"])
 
 
 async def _clock() -> None:

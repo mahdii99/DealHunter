@@ -26,8 +26,6 @@ jobs:
         run: python -m scripts.train_judge_model --db
       - name: Commit the new weights
         run: |
-          # each commit to main is a deploy, and December 2026 had no outgoing traffic left for it
-          if [ "$(date -u +%Y%m%d)" -lt 20270101 ]; then echo "not before 1 January"; exit 0; fi
           if [ ! -f app/judge_model.json ]; then echo "not enough lessons yet"; exit 0; fi
           git add app/judge_model.json
           if git diff --cached --quiet; then echo "weights unchanged"; exit 0; fi
