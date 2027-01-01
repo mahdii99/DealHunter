@@ -1,5 +1,6 @@
-"""The free plan's outgoing traffic: what the price list sends, and the days it is saved (main.TRAFFIC_SAVING_UNTIL)."""
+"""The free plan's outgoing traffic: what the price list sends, and the days it is saved (main._TRAFFIC)."""
 import asyncio
+import calendar
 import time
 
 import pytest
@@ -72,11 +73,13 @@ def test_crawlers_wait_on_filter_pages_only_while_traffic_is_saved(monkeypatch):
     client = TestClient(main.app)
     crawl = {"user-agent": GOOGLE}
     assert "Disallow: /brands?" not in client.get("/robots.txt").text
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", time.time() + 60)
+    monkeypatch.setitem(main._TRAFFIC, "level", 1)
     r = client.get("/compare?s=a", headers=crawl)
     assert r.status_code == 503 and r.headers["retry-after"]
     assert client.get("/compare?s=a", headers={"user-agent": CHROME}).status_code != 503
     assert client.get("/compare?s=a", headers={"user-agent": "WhatsApp/2.23"}).status_code != 503  # a shared link's picture
+    assert client.get("/about", headers={"user-agent": "AhrefsBot/7.0"}).status_code == 200
+    monkeypatch.setitem(main._TRAFFIC, "level", 2)
     assert client.get("/about", headers={"user-agent": "AhrefsBot/7.0"}).status_code == 503
     assert client.get("/health", headers={"user-agent": "UptimeRobot/2.0"}).status_code == 200
     assert client.post("/api/cron/pages", headers={"user-agent": "curl/8"}).status_code == 403  # (our jobs get through)
@@ -90,7 +93,11 @@ def test_jobs_run_less_often_while_traffic_is_saved(monkeypatch):
     monkeypatch.setattr(main.catalog, "REFUSED", {})
     assert main.clock_due(runs, now) == ["prices", "deals", "pages", "watches"]
     assert asyncio.run(main._skip_to_save("pages")) is None
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", now + 60)
+    monkeypatch.setitem(main._TRAFFIC, "level", 1)
+    assert main.clock_due(runs, now) == []
+    main._saving_windows()
+    assert (main.catalog.FRESH_HOURS, main.pages.LIST_HOURS) == (36, 40)
+    monkeypatch.setitem(main._TRAFFIC, "level", 2)
     assert main.clock_due(runs, now) == []
     monkeypatch.setattr(main.db, "last_job_runs", lambda mk: runs)
     assert asyncio.run(main._skip_to_save("pages"))["skipped"]
@@ -99,10 +106,11 @@ def test_jobs_run_less_often_while_traffic_is_saved(monkeypatch):
     monkeypatch.setattr(main.pages, "LIST_HOURS", 40)
     main._saving_windows()
     assert main.catalog.FRESH_HOURS == main.pages.LIST_HOURS == 120
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", now - 7 * 3600)
+    monkeypatch.setitem(main._TRAFFIC, "level", 0)
+    monkeypatch.setitem(main._TRAFFIC, "hard_until", now - 7 * 3600)
     main._saving_windows()
     assert (main.catalog.FRESH_HOURS, main.pages.LIST_HOURS) == (36, 40)
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", now + 60)
+    monkeypatch.setitem(main._TRAFFIC, "level", 1)
     runs["pages"] = now - 4.5 * 3600
     assert asyncio.run(main._skip_to_save("pages")) is None
 
@@ -147,7 +155,7 @@ def test_visits_and_searches_never_make_a_job_look_done(store, monkeypatch):
 
 def test_search_engines_get_some_pages_while_traffic_is_saved(monkeypatch):
     """Google may drop an address that answers 503 for days: it gets light pages up to a number an hour."""
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", time.time() + 60)
+    monkeypatch.setitem(main._TRAFFIC, "level", 2)
     monkeypatch.setattr(main, "_ENGINE_SERVED", {"hour": 0, "pages": 0, "heavy": {}})
     monkeypatch.setattr(main, "SAVING_ENGINE_PAGES", 3)
     client = TestClient(main.app)
@@ -163,5 +171,47 @@ def test_search_engines_get_some_pages_while_traffic_is_saved(monkeypatch):
     assert [ask("/about") for _ in range(3)] == [200, 200, 503]
     monkeypatch.setitem(main._ENGINE_SERVED, "hour", 1)  # the next hour
     assert ask("/about") == 200 and ask("/about", "AhrefsBot/7.0") == 503
-    monkeypatch.setattr(main, "TRAFFIC_SAVING_UNTIL", time.time() - 1)  # 1 January: all of it ends by itself
+    monkeypatch.setitem(main._TRAFFIC, "level", 0)  # a new month: all of it ends by itself
     assert ask("/about", "AhrefsBot/7.0") == 200
+
+
+def _at(day, hour=0, month=1):
+    return calendar.timegm((2027, month, day, hour, 0, 0))
+
+
+def test_the_saving_level_follows_the_months_pace():
+    assert main.traffic_level(0, _at(1)) == main.traffic_level(290, _at(1, 2)) == 0
+    assert main.traffic_level(2200, _at(16)) == 0      # an even month
+    assert main.traffic_level(2900, _at(16)) == 1      # ahead of it
+    assert main.traffic_level(4100, _at(16)) == 2      # 16 days left, 1 GB
+    assert main.traffic_level(5000, _at(30)) == 2      # (December's last days)
+    edge = next(mb for mb in range(2000, 3000) if main.traffic_level(mb, _at(16)))
+    assert main.traffic_level(edge - 30, _at(16), 1) == 1 and main.traffic_level(edge - 90, _at(16), 1) == 0
+
+
+def test_a_month_like_december_lasts_with_the_saving():
+    """December's pace (200 MB a day, a day of 693) ends under the limit; a saving day takes at most 90 MB."""
+    mb = level = 0
+    for h in range(31 * 24):
+        mb += (200 if level == 0 else 90 if level == 1 else 75) / 24 + (500 / 24 if 20 * 24 <= h < 21 * 24 else 0)
+        level = main.traffic_level(mb, _at(1) + h * 3600, level)
+    assert 4500 < mb < main.TRAFFIC_MONTH_MB
+
+
+def test_what_was_sent_is_counted_over_restarts_and_months(store, monkeypatch):
+    sent = [10.0]
+    monkeypatch.setattr(main, "billed_mb", lambda: sent[0])
+    main._count_traffic(_at(5))
+    sent[0] = 30.0
+    main._count_traffic(_at(5, 1))
+    assert main._TRAFFIC["mb"] == 30
+    main._TRAFFIC.update(level=0, mb=0.0, month="", seen=0.0)  # the server started again
+    sent[0] = 4.0
+    main._count_traffic(_at(5, 2))
+    assert main._TRAFFIC["mb"] == db.get_setting(main.TRAFFIC_KEY + "2027-01")["mb"] == 34
+    sent[0] = 4000.0
+    main._count_traffic(_at(6))
+    assert main.saving_traffic() == 2
+    sent[0] = 4001.0
+    main._count_traffic(_at(1, 0, 2))  # February
+    assert main._TRAFFIC["mb"] == 1 and main.saving_traffic() == 0
