@@ -20,10 +20,10 @@ def _plan(request):
 def test_restaurants_in_general_arent_kept_to_pizza():
     plan = _plan("بيتزا عروض رخيصة من مطاعم مختلفة")
     agent.keep_restaurants(plan, "ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه")
-    assert plan["request"] == "عروض مطاعم" and not any("بيتزا" in q for q in plan["web_queries"])
+    assert plan["request"] == "عروض مطاعم" and any("برجر" in q for q in plan["web_queries"])
 
 
-@pytest.mark.parametrize("said", ["مطاعم بيتزا قريبة مني", "بيتزا رخيصة", "كراسي مطعم"])
+@pytest.mark.parametrize("said", ["مطاعم بيتزا قريبة مني", "بيتزا رخيصة", "كراسي مطعم", "عروض كراسي مطاعم"])
 def test_a_named_dish_stays(said):
     plan = _plan("بيتزا رخيصة")
     agent.keep_restaurants(plan, said)
@@ -54,3 +54,9 @@ def test_an_answer_turned_search_isnt_kept_to_pizza(monkeypatch):
     except Exception:
         pass
     assert seen.get("request") == "عروض مطاعم" and not seen["suggested_products"]
+
+
+def test_restaurants_are_searched_by_several_dishes():
+    plan = {**_plan("عروض مطاعم وخصومات"), "queries": ["restaurant coupons"], "places": ["المعادي"]}
+    agent.keep_restaurants(plan, "مطاعم عاملة عروض في المعادي")
+    assert len(plan["web_queries"]) == 3 and all("المعادي" in q for q in plan["web_queries"])
