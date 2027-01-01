@@ -285,6 +285,19 @@ def test_a_menus_dear_dishes_keep_their_prices():
     assert [(p.title, p.price) for p in out] == [("صوص رانش", 10)]
 
 
+def test_a_menu_gives_a_meal_never_its_ketchup():
+    from app.models import Product
+    u = "https://menu.example/x"
+    names = [("اكسترا كاتشب", 5), ("مياه معدنية", 8), ("صوص ثومية", 30), ("عصير مانجو", 95), ("كولا دايت", 20), ("كول سلو", 25),
+             ("بيتزا مارجريتا وسط", 160), ("وجبة عائلية", 450), ("عرض 2 بيتزا", 299)]
+    out = agent._cheapest_variant([Product("m", t, p, u) for t, p in names])
+    assert [(p.title, p.price) for p in out] == [("عرض 2 بيتزا", 299)]
+    sizes = [Product("m", f"برفان {n} مل", 100 + n, "https://p.example/1") for n in range(10)]
+    assert agent._cheapest_variant(sizes)[0].price == 100
+    assert all(agent.menu_extra(t) for t in ("صوص سموكي رانش", "مياه معدنيه صغيرة", "Garlic Dip", "كومبو", "خليها كومبو - صغير", "BBQ Sauce"))
+    assert not any(agent.menu_extra(t) for t in ("فراخ بالصوص الحار وجبة", "Chicken Burger Meal", "بيتزا مشكل جبن", "مانش مارجريتا"))
+
+
 def test_llm_reads_page_without_structured_data(monkeypatch):
     html = '<html><body><div><a href="/dp/B01">HP ZBook Firefly 14 G10</a> EGP 52,999</div></body></html>'
 

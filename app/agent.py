@@ -842,8 +842,10 @@ def keep_restaurants(plan: dict, newest: str) -> None:
     where = " ".join(plan.get("places") or [])
     log.info("agent: restaurants in general asked: several dishes' offers searched")
     # ("checked": the search's own check of a plan against the web rewrote these queries into coupon sites again)
-    plan.update({"action": "search", "checked": True, "request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
-                 "preferences": [], "suggested_products": [], "recommendations": [],
+    plan.update({"action": "search", "checked": True, "meals_only": True,
+                 "request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True,
+                 "requirements": ["a meal, a main dish or a meal deal, never only a sauce, a drink, water or an add-on"],
+                 "preferences": ["a real deal or a combo"], "suggested_products": [], "recommendations": [],
                  "product": {"kind": "restaurant meal offer"}, "queries": ["pizza burger chicken meal offers"],
                  # a few dishes by name: "restaurant deals" alone finds coupon sites and lists of apps, no offer (live
                  # 2027-01-01: 0 results)
@@ -2946,6 +2948,34 @@ def _listed_products(html: str, url: str, words: str) -> list[Product]:
     return picked
 
 
+MENU_DISHES = 8  # so many different names under one link: a restaurant's menu, not one product's variants
+# what a menu sells beside its meals (at the start of its name, folded)
+_MENU_EXTRA = re.compile(r"\W*(?:(?:كومبو|combo)\W*$|(?:خليها|اعملها|حولها|make it)\b|(?:ال)?(?:صوص|صلص|ميا|ماء|كاتشب|كاتشاب|مايونيز|ثومي|تومي|طحين|مخلل|عيش|خبز|اكسترا|اضاف|زياد|كوكا|كولا|"
+                         r"ڤي كولا|في كولا|فيكولا|بيبسي|سبرايت|سفن|فانتا|ميرندا|ريد بول|عصير|مشروب|شاي|قهوه|نسكافيه|كان |كول ?سلو|سلط|"
+                         r"بطاطس|ارز|جبنه|شطه)|(?:extra|add|sauces?|ketchup|mayo|garlic|water|mineral|small water|pepsi|coca|coke|"
+                         r"v[- ]?cola|sprite|7 ?up|fanta|juice|soft drink|drinks?|tea|coffee|bread|pickles?|cole ?slaw|fries|"
+                         r"french fries|salad|dip|ranch|bbq)\b)|.*(?:\b(?:sauce|dip|juice|water)|صوص|كاتشب|عصير)\W*$", re.I)
+_MENU_DEAL = re.compile(r"عرض|وجب|بوكس|مجان|عائل|\b(?:offer|deal|meal|box|family)\b", re.I)
+_MENU_MEAL = re.compile(r"بيتزا|برجر|ساندو?[يت]?[وت]?ش|فراخ|دجاج|شاورم|مشوي|\b(?:"
+                        r"pizza|burger|sandwich|chicken|shawerma|shawarma)\b", re.I)
+
+
+def menu_extra(title: str) -> bool:
+    """A sauce, a drink or an add-on of a restaurant's menu, not something to eat as a meal."""
+    return bool(_MENU_EXTRA.match(_fold(title or "")))
+
+
+def _menu_meals(group: list[Product]) -> list[Product]:
+    """A menu's meals, when one link has a whole menu: its cheapest line was a 5 EGP ketchup or a bottle of water, the
+    only thing of that restaurant a shopper saw (live 2027-01-01). Any other group is left as it is."""
+    if len({_fold(p.title) for p in group}) < MENU_DISHES \
+            or not any(_MENU_MEAL.search(_fold(p.title)) or _MENU_DEAL.search(_fold(p.title)) for p in group):
+        return group
+    meals = [p for p in group if not menu_extra(p.title)]
+    return ([p for p in meals if _MENU_DEAL.search(_fold(p.title))]  # its deals and set meals before a single dish
+            or [p for p in meals if _MENU_MEAL.search(_fold(p.title))] or meals or group)
+
+
 def _cheapest_variant(products: list[Product]) -> list[Product]:
     """One entry per product link (variants share it): fix x100 outliers, keep the cheapest, drop junk prices."""
     by_url: dict[str, list[Product]] = {}
@@ -2962,7 +2992,7 @@ def _cheapest_variant(products: list[Product]) -> list[Product]:
             if (len(group) > 1 and p.price >= 20000 and p.price == int(p.price) and p.price >= 50 * base
                     and base * 1000 > p.price / 100 >= base / 2):
                 p.price /= 100
-        group = [p for p in group if p.price >= 5]
+        group = _menu_meals([p for p in group if p.price >= 5])
         if group:
             # an in-stock variant before a cheaper one that's sold out
             out.append(min(group, key=lambda p: (p.in_stock is False, p.coupon_price or p.price)))
@@ -4971,7 +5001,8 @@ async def _judge(products: list[Product], plan: dict, raw: str, minp, maxp, code
     if (seen := SEEN_TITLES.get()) is not None:
         seen.extend(p.title for p in products if p.title)
     pool = [p for p in products if (maxp is None or _paid(p) <= maxp) and (minp is None or p.price >= minp)
-            and not trust.not_a_store(p.url)]  # (a card's "order on WhatsApp" link isn't a product page to check)
+            and not trust.not_a_store(p.url)
+            and not (plan.get("meals_only") and menu_extra(p.title))]  # (a card's "order on WhatsApp" link isn't a product page to check)
     sold_out = [p for p in pool if p.in_stock is False]
     if sold_out:
         log.info("agent: dropped %d sold-out items: %s", len(sold_out), [p.store for p in sold_out][:10])
