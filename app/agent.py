@@ -839,7 +839,8 @@ def keep_restaurants(plan: dict, newest: str) -> None:
     where = " ".join(plan.get("places") or [])
     log.info("agent: restaurants in general asked, the planner kept one dish: searched as asked")
     plan.update({"request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
-                 "preferences": [], "product": {"kind": "restaurant meal offer"}, "queries": ["restaurant meal offers"],
+                 "preferences": [], "suggested_products": [], "recommendations": [],
+                 "product": {"kind": "restaurant meal offer"}, "queries": ["restaurant meal offers"],
                  "web_queries": [f"عروض مطاعم {where or 'مصر'} النهارده", f"عروض وجبات مطاعم بالأسعار {where or 'القاهرة'}",
                                  f"restaurant meal deals {where or 'Cairo'} price EGP"],
                  "understood": "بدوّرلك على عروض المطاعم عمومًا، مش أكلة واحدة."})

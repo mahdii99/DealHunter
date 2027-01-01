@@ -1,4 +1,6 @@
 """The pizza search of 2026-12-28: a coupon site's page shown as an offer, and restaurants in general kept to pizza."""
+import asyncio
+
 import pytest
 
 from app import agent, trust
@@ -26,3 +28,29 @@ def test_a_named_dish_stays(said):
     plan = _plan("بيتزا رخيصة")
     agent.keep_restaurants(plan, said)
     assert plan["request"] == "بيتزا رخيصة"
+
+
+def test_an_answer_turned_search_isnt_kept_to_pizza(monkeypatch):
+    """Live 2027-01-01: the planner answered with prices, the turn became a search after the check, still for pizza."""
+    from app import main
+    seen = {}
+
+    async def plan_turn(*a, **k):
+        return {**_plan("بيتزا عروض"), "action": "answer", "answer": "بيتزا روما بـ 190 جنيه", "reply": "", "suggestions": [],
+                "suggested_products": ["Dominos pizza"], "max_price": None, "min_price": None, "table": None}
+
+    async def run(raw, *a, **k):
+        seen.update(k.get("plan") or {}, raw=raw)
+        raise RuntimeError("enough")
+    monkeypatch.setattr(agent, "plan_turn", plan_turn)
+    monkeypatch.setattr(agent.llm, "available", lambda: True)
+    monkeypatch.setattr(agent, "run", run)
+    said = "ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه"
+    turn = main.ChatTurn(messages=[{"role": "user", "text": "بيتزا"}, {"role": "assistant", "text": "لقيت"},
+                                   {"role": "user", "text": said}], request="بيتزا",
+                         shown=[{"title": "Pizza", "price": 185, "store": "roma"}])
+    try:
+        asyncio.run(main._chat_turn(turn, None))
+    except Exception:
+        pass
+    assert seen.get("request") == "عروض مطاعم" and not seen["suggested_products"]
