@@ -4308,6 +4308,7 @@ def _brands_html(rows: list[dict], facets: dict, listed: list[dict], site: str, 
              'text-overflow:ellipsis}'
              '#totop{position:fixed;bottom:18px;inset-inline-end:18px;z-index:20;width:46px;height:46px;border-radius:50%;'
              'border:0;background:var(--accent);color:var(--on);font-size:22px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25)}'
+             '@media (max-width:760px){#totop{bottom:calc(80px + env(safe-area-inset-bottom,0px))}}'  # above the bottom bar
              + BRANDS_LOOK + '</style>')
     if not ar:
         return _fill(_shell_en("en/brands", site, style, "brands"),

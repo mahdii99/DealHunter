@@ -1,5 +1,6 @@
 """The price index is linked from every page (header, phone menu, home page, other pages' tabs) so search engines
 find it, and the about / contact pages that affiliate networks look for exist and are in the sitemap."""
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -31,6 +32,13 @@ def test_every_server_page_has_the_bottom_bar_and_the_way_back_to_search():
     bar = shell[shell.index('<nav class="bnav"'):]
     assert 'href="/brands" aria-current=page' in bar and 'href="/"' in bar and 'id="bmore"' in bar
     assert 'href="/"' in shell[shell.index('<nav class="tabs"'):shell.index("</header>")]
+
+
+def test_dialogs_open_over_the_phones_bottom_bar():
+    # live 2027-01-01: the bar covered "save" and "later" in the interests dialog, so a tap opened the brands page
+    html = TestClient(main.app).get("/").text
+    layer = lambda sel: int(re.search(re.escape(sel) + r"\s*\{[^}]*?z-index:(\d+)", html).group(1))
+    assert layer(".overlay") > layer(".bnav") and layer(".toast") > layer(".overlay")
 
 
 def test_server_pages_have_price_index_tab_and_site_links():
