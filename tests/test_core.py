@@ -3502,3 +3502,16 @@ def test_a_picture_too_big_to_open_is_shrunk_by_the_resizer(monkeypatch):
     main._thumbs.clear()
     body, ctype = asyncio.run(main._thumb("https://cdn.shop.com/huge.png"))
     assert ctype == "image/webp" and len(asked) == 2 and asked[1].startswith(main.brands.RESIZER)
+
+
+def test_a_long_next_js_page_is_read_in_little_memory():
+    """Live 2027-01-01 04:23 UTC: five 3 MB restaurant menus in one search ran the server out of memory."""
+    import json
+    import resource
+
+    from app.extract import _json_texts
+    data = json.dumps('{"name": "بيتزا \\"كبيرة\\"", "price": 100}' + " " * 3_000_000)
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    got = next(iter(_json_texts(f"<script>self.__next_f.push([1,{data}])</script>")))
+    assert "بيتزا" in got
+    assert resource.getrusage(resource.RUSAGE_SELF).ru_maxrss - before < 60_000  # KB

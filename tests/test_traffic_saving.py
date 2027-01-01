@@ -215,3 +215,13 @@ def test_what_was_sent_is_counted_over_restarts_and_months(store, monkeypatch):
     sent[0] = 4001.0
     main._count_traffic(_at(1, 0, 2))  # February
     assert main._TRAFFIC["mb"] == 1 and main.saving_traffic() == 0
+
+
+def test_pages_are_counted_as_the_edge_packs_them(monkeypatch):
+    monkeypatch.setattr(main, "_PLAIN_SENT", [0])
+    monkeypatch.setattr(main, "net_mb", lambda: {"net_out_mb": 100.0, "net_in_mb": 0.0})
+    monkeypatch.setattr(main, "_STARTED", time.monotonic())
+    size = len(TestClient(main.app).get("/about").content)
+    assert abs(main._PLAIN_SENT[0] - size) < 5_000 and size > 1_000
+    main._PLAIN_SENT[0] = 50_000_000
+    assert 59 < main.billed_mb() < 61

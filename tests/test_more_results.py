@@ -49,7 +49,7 @@ def test_a_big_stores_search_page_is_asked_even_when_its_pages_were_slow(monkeyp
             '<span class="a-price"><span class="a-price-whole">21,999</span></span></div>')
 
     class R:
-        status_code, text, url = 200, f"<html>{card}</html>", "https://www.amazon.eg/s?k=realme"
+        status_code, text, url, headers = 200, f"<html>{card}</html>", "https://www.amazon.eg/s?k=realme", {}
 
         def raise_for_status(self):
             pass

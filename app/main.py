@@ -1861,6 +1861,36 @@ fetch('/api/event',{method:'POST',body:j,headers:{'Content-Type':'application/js
 _NO_TRACK_PATHS = ("/api/", "/admin", "/go", "/img", "/app/", "/bot", "/health")
 
 
+_PLAIN_SENT = [0]  # bytes of pages sent unpacked since the start (_PlainCount)
+
+
+class _PlainCount:
+    """Counts the text sent without compression: Render's edge packs it to about a fifth on its way out and bills that
+    (a 333 KB /brands page leaves as 65 KB), while this container's own count has all of it (billed_mb)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"] == "/health":
+            return await self.app(scope, receive, send)
+        plain = False
+
+        async def counted(message):
+            nonlocal plain
+            if message["type"] == "http.response.start":
+                h = {k.lower(): v for k, v in message.get("headers") or []}
+                plain = b"content-encoding" not in h and bool(
+                    re.match(rb"text/(?!event-stream)|application/(?:json|javascript|xml)", h.get(b"content-type", b"")))
+            elif plain:
+                _PLAIN_SENT[0] += len(message.get("body") or b"")
+            await send(message)
+        await self.app(scope, receive, counted)
+
+
+app.add_middleware(_PlainCount)
+
+
 @app.middleware("http")
 async def _crawlers_later(request: Request, call_next):
     """While traffic is saved: a crawler on the filter pages is told to come back later (503 + Retry-After, which search
@@ -2219,11 +2249,11 @@ def traffic_level(mb: float, now: float, level: int = 0) -> int:
 
 def billed_mb() -> float:
     """About what Render counts of this server's sent MB since it started. The container's own number is higher: the
-    health checks (~2 MB an hour) and the acknowledgements of what it downloads (~3%) aren't billed. Against Render's
-    graph: 109 for 116 MB (29-31 December), 33 for 27 (1 January)."""
+    health checks (~2 MB an hour), the acknowledgements of what it downloads (~3%) and the pages before the edge packs
+    them (_PlainCount) aren't billed."""
     net = net_mb()
     up = (time.monotonic() - _STARTED) / 3600
-    return max(0.0, net.get("net_out_mb", 0) - 0.03 * net.get("net_in_mb", 0) - 2 * up)
+    return max(0.0, net.get("net_out_mb", 0) - 0.03 * net.get("net_in_mb", 0) - 2 * up - 0.8 * _PLAIN_SENT[0] / 1e6)
 
 
 def _count_traffic(now: float | None = None) -> None:

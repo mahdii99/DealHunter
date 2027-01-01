@@ -177,10 +177,15 @@ _STOCK_KEY = re.compile(r"[\"']?\b(?:availability|stock_status|stockStatus|inven
                         r"available|isAvailable|isBuyable|dimensionValueState)\b[\"']?\s*:")
 
 
+# (possessive "*+": without it the matcher keeps a way back for every character, 110 MB for one 3 MB menu page; five of
+# them in one search ran the server out of memory, 2027-01-01 04:23 UTC)
+_FLIGHT = re.compile(r'self\.__next_f\.push\(\[\d+,\s*("(?:[^"\\]++|\\.)*+")\]\)', re.S)
+
+
 def _json_texts(html: str, priced: bool = True, stocked: bool = False):
     """Yield text chunks that may contain JSON with a product: script bodies, plus decoded Next.js flight data."""
     flight = []
-    for m in re.finditer(r"self\.__next_f\.push\(\[\d+,\s*(\"(?:[^\"\\]|\\.)*\")\]\)", html, re.S):
+    for m in _FLIGHT.finditer(html):
         try:
             flight.append(json.loads(m.group(1)))
         except ValueError:
