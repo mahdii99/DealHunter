@@ -26,8 +26,10 @@ import random
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from html import unescape
 from urllib.parse import quote_plus, unquote, urlparse
+from zoneinfo import ZoneInfo
 
 import httpx
 from selectolax.lexbor import LexborHTMLParser as HTMLParser
@@ -49,7 +51,7 @@ from .query import (lettered_model, without_age, longer_than, longest_side, with
                     names_a_size, other_variant, parse_query, phrased, same_item, same_kind, shows_size, title_words,
                     wanted_sizes,
                     wants_accessory, why_not, without_budget, FEATURES, SUBTYPES, narrower_kind, kind_from_twin, subtype_of, WEAR_KINDS, amounts_in,
-                    FORM_LABELS, other_form, ruled_out_kind)
+                    FORM_LABELS, other_form, ruled_out_kind, CABLE_LABEL, only_a_cable)
 from .ranking import rank
 from .stores import ALL_STORES
 from .stores import shopify, woo
@@ -676,6 +678,7 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     plan["places"] = places_mod.places_in(" ".join([*_strs(plan.get("places"), 4, 60), str(plan.get("request") or ""),
                                                     last]))
     places_mod.drop_places(plan, plan["places"])
+    plan["near_me"] = not plan["places"] and bool(_NEAR_ME.search(last))
     if plan["kinds"]:
         plan["need_based"] = True  # a set of kinds: the shopper's choice across them, never one item
     if plan.get("action") in ("search", "recommend"):
@@ -704,7 +707,10 @@ async def plan_turn(messages: list[dict], current: str = "", shown: list[dict] |
     action = plan.get("action")
     # ("ايفون XS Max مستعمل": a model named with no question is wanted, even one no longer made new: live 2026-12-27
     # the shopper got a talk about its age and had to ask again)
-    names_it = not (current or shown) and named_model(english_words(last))
+    # (and a product named by its kind: "سيروم لاروش ايفاكلار" got only a talk, the shopper then wrote "طب فين الاسعار
+    # والاماكان", live 2026-12-31)
+    eng_last = english_words(last)
+    names_it = not (current or shown) and (named_model(eng_last) or bool(kinds_in(eng_last)) and not _WANTS_TALK.search(last))
     if action == "answer" and not _asks(last) and not _about_shown(last) \
             and (names_it or current and _adds_words(plan["request"], current, last)):
         # no question, and the planner's request says more than the one on screen: the shopper told more about
@@ -797,6 +803,46 @@ def keep_model_code(plan: dict, newest: str, current: str) -> None:
                  "queries": [words], "requirements": [], "preferences": [], "product": {"brand": brands[0],
                                                                                     "model": " ".join(codes)},
                  "understood": shopper_text(f"تمام، بدوّرلك على {words}", [])})
+
+
+def keep_kind(plan: dict, said: str) -> None:
+    """The kind of product the shopper named, when the planner took another for it: "غسالة اطباق" (a dishwasher)
+    asked about as "الغسالة" got 1 dishwasher while the stores we read sell dozens (live 2026-12-29). Only when
+    the shopper's words and all the planner's name known kinds, none in common."""
+    product = plan.get("product") if isinstance(plan.get("product"), dict) else {}
+    if plan.get("action") not in ("search", "recommend", "ask") or set_kinds(plan):
+        return
+    eng = english_words(without_budget(said or ""))
+    mine = kinds_in(eng)
+    texts = [str(product.get("kind") or ""), *_strs(plan.get("queries"), 8, 200)]
+    theirs = set().union(*(kinds_in(x) for x in texts))
+    if len(mine) != 1 or not theirs or mine & theirs or wants_accessory(eng):
+        return
+    log.info("agent: the shopper named a %s, the planner searched %s: searched as named", *mine, sorted(theirs))
+    plan.update({"queries": [eng], "web_queries": [said.strip()[:120], f"{eng} price Egypt"], "requirements": [],
+                 "preferences": [], "product": {**product, "kind": next(iter(mine))}})
+
+
+_RESTAURANTS = re.compile(r"(?<![\u0600-\u06ff])(?:ال|ك|لل)?مطاعم(?![\u0600-\u06ff])|\brestaurants\b", re.I)
+_A_DISH = re.compile(r"بيتزا|برجر|برغر|شاورم|سوشي|كشري|فراخ|دجاج|مشوي|كباب|كفت|سمك|[أا]سماك|فول|طعمي|حلويات|كريب|بروست|"
+                     r"pizza|burger|sushi|chicken|grill|seafood|crepe|dessert", re.I)
+
+
+def keep_restaurants(plan: dict, newest: str) -> None:
+    """Restaurants in general ("ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه" after a pizza search) are searched as such:
+    the planner kept the earlier pizza and every offer was one (live 2026-12-28). Not when the message names a dish."""
+    if plan.get("action") not in ("search", "recommend") or not _RESTAURANTS.search(newest or "") \
+            or _A_DISH.search(newest):
+        return
+    if not _A_DISH.search(" ".join(_strs([plan.get("request"), *(plan.get("web_queries") or []), *(plan.get("queries") or [])], 20))):
+        return
+    where = " ".join(plan.get("places") or [])
+    log.info("agent: restaurants in general asked, the planner kept one dish: searched as asked")
+    plan.update({"request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
+                 "preferences": [], "product": {"kind": "restaurant meal offer"}, "queries": ["restaurant meal offers"],
+                 "web_queries": [f"عروض مطاعم {where or 'مصر'} النهارده", f"عروض وجبات مطاعم بالأسعار {where or 'القاهرة'}",
+                                 f"restaurant meal deals {where or 'Cairo'} price EGP"],
+                 "understood": "بدوّرلك على عروض المطاعم عمومًا، مش أكلة واحدة."})
 
 
 def keep_followup_condition(plan: dict, newest: str, current: str) -> None:
@@ -992,6 +1038,9 @@ def _old_iphone_used(plan: dict) -> None:
     asks = [request, f"iPhone {_lettered_name(model)} used for sale Egypt"]
     queries = [q for q in plan.get("web_queries") or [] if isinstance(q, str) and q.strip() and q not in asks]
     plan["web_queries"] = (asks + queries)[:MAX_WEB_QUERIES]
+
+
+_WANTS_TALK = re.compile(r"نصيح|نصايح|نصائح|معلومات|اشرح|شرح|الفرق|فرق بين|استفسار|سؤال|مشكل|بيعمل صوت|عطل|تصليح|صيان")
 
 
 def _asks(text: str) -> bool:
@@ -2777,7 +2826,18 @@ def _weak_title(title: str) -> bool:
     """A name that is only a size or option ("100 مل", "256GB / Black" has a word, "50 ml" hasn't): a product
     page's data names its options this way, and a shopper can't tell from it what the offer is."""
     words = re.findall(r"[^\W\d_]+", (title or "").lower())
-    return not [w for w in words if w not in _SIZE_ONLY_WORDS]
+    return not [w for w in words if w not in _SIZE_ONLY_WORDS] or _options_only(title)
+
+
+_SIZE_LABEL = re.compile(r"(?:[2-6]?x{0,4}[sml]|[2-6]xl|one size|free size|\d{1,3}(?:[.,]\d)?(?: ?(?:gb|tb|ml|cm|kg|g|جيجا|مل|سم))?|"
+                         r"small|medium|large|x-large)", re.I)
+
+
+def _options_only(title: str) -> bool:
+    """A Shopify variant's own name, its options joined by " / " with a size among them ("White / M", "S / أبيض /
+    رقبة دائرية"): five of 14 undershirts were shown so (live 2026-12-30)."""
+    parts = [x.strip() for x in (title or "").split(" / ")]
+    return len(parts) > 1 and all(len(x.split()) <= 4 for x in parts) and any(_SIZE_LABEL.fullmatch(x) for x in parts)
 
 
 def _name_weak_titles(products: list[Product], html: str) -> None:
@@ -3072,8 +3132,8 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
         products, html = res
         used = _is_used_search(url)
         if used:  # (their page data names one ad out of many; a price far under the others' is a joke or a part)
-            products = _without_cheap_parts(await asyncio.to_thread(
-                cards_mod.listing_cards, html, trust.store_name(url), url, True) or products)[:MAX_PER_PAGE]
+            products = _without_joke_prices(_without_cheap_parts(await asyncio.to_thread(
+                cards_mod.listing_cards, html, trust.store_name(url), url, True) or products))[:MAX_PER_PAGE]
         if not products:
             products = (await asyncio.to_thread(_search_page_cards, html, url))[:MAX_PER_PAGE]
         if not products:  # a store with its own layout: its product cards (app/cards.py), no LLM call
@@ -3095,6 +3155,38 @@ async def _store_search(queries: list[str], minp=None, maxp=None, extra: list[st
     log.info("stores: %d products from %d search pages in %.1fs, errors=%s", len(out), len(urls),
              time.monotonic() - t, errors)
     return out, errors
+
+
+# "قريب مني", "في نطاقي", "ايه في نطاق بتاعي": the shopper means where they are, which we don't know
+_NEAR_ME = re.compile(r"قريب\w* (?:مني|منى|ليا|عليا|من (?:بيتي|البيت|مكاني|عندي))|جنبي|جمبي|حواليا|(?:في|ف) (?:نطاقي|منطقتي|"
+                      r"(?:ال)?(?:نطاق|منطقة|منطقه) (?:بتاعي|بتاعتي))|\bnear(?:by| me)\b", re.I)
+NEAR_ME_LINE = "معرفش مكانك، فالعروض دي مش متأكد إنها قريبة منك. اكتبلي منطقتك وأدورلك فيها."
+
+# weekday (datetime.weekday()) -> its names; "الأحد" only next to "يوم" or "عرض", since the word alone can be a name
+_DAYS = [("الاتنين", "monday", "الاتنين|الاثنين"), ("التلات", "tuesday", "التلات|الثلاثاء|التلاتاء"),
+         ("الأربع", "wednesday", "الاربع|الاربعاء"), ("الخميس", "thursday", "الخميس"),
+         ("الجمعة", "friday", "الجمعة|الجمعه"), ("السبت", "saturday", "السبت"), ("الأحد", "sunday", "الاحد|الحد")]
+
+
+def _offer_days(title: str) -> list[int]:
+    """The weekdays an offer is named after ("Sunday Offer", "عرض يوم الأحد"), as datetime.weekday() numbers."""
+    t = re.sub("[أإآ]", "ا", title.lower())
+    return [i for i, (_, en, ar) in enumerate(_DAYS)
+            if re.search(rf"(?<!black )(?<!cyber )\b{en}s?\b[\w' ]{{0,12}}\b(?:offer|deal|special)|"
+                         rf"\b(?:offer|deal|special)s?\b[\w' ]{{0,8}}(?<!black )(?<!cyber )\b{en}|"
+                         rf"\b(?:يوم|عرض|عروض) (?:{ar})\b", t)]
+
+
+def _flag_other_day(picks: list[Product]) -> None:
+    """An offer named after another weekday than today's says so on its card (a shopper on a Monday got "Sunday Offer"
+    first, 2026-12-28): the store's page doesn't say whether it sells it today."""
+    today = datetime.now(ZoneInfo("Africa/Cairo")).weekday()
+    for p in picks:
+        days = _offer_days(p.title)
+        if days and today not in days:
+            note = f"العرض ده باسم يوم {_DAYS[days[0]][0]}، اتأكد من المتجر إنه شغال النهارده"
+            if note not in (p.note or ""):
+                p.note = note + (f". {p.note}" if p.note else "")
 
 
 async def _branches_first(picks: list[Product], wanted: list[str]) -> tuple[list[Product], str]:
@@ -4200,8 +4292,10 @@ def _unsure(p: Product) -> str:
     marked as a doubtful model, and the first card's size wasn't confirmed)."""
     if p.seller_ad:  # (used, and its card says so: never "check it's new")
         return "إن الإعلان لسه ساري"
-    if _doubtful(p):
+    if p.suspect:
         return "إنه أصلي وجديد"
+    if _doubtful(p):
+        return "حالته (جديد ولا مستعمل)"
     if p.unconfirmed:
         return "الموديل"
     if _size_unsure(p):
@@ -4255,7 +4349,7 @@ OTHER_KIND_LABEL = "نوع تاني"  # the judge kept another kind than the one
 # a sample, decant ("تقسيمة") or mini size of a product sold full size, the shopper asking for no small size (live
 # 2026-12-14: three decants of one Lattafa perfume were the first cards for "برفانات لطافة أصلية")
 SMALL_SIZE_LABEL = "عبوة صغيرة / تقسيمة"
-NARROWER_LABELS = {label for _, label in SUBTYPES} | FORM_LABELS | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
+NARROWER_LABELS = {label for _, label in SUBTYPES} | FORM_LABELS | {CABLE_LABEL} | {OTHER_KIND_LABEL, SMALL_SIZE_LABEL}
 OLD_MODEL_NOTE = "موديل قديم بقاله سنين مش بيتصنع جديد، فغالبًا مستعمل أو متجدد: اتأكد من حالته قبل الشراء"
 COPY_NOTE = "ممكن ميكونش أصلي، اتأكد من المتجر قبل الشراء"
 
@@ -4270,6 +4364,9 @@ def _judge_flags(p: Product, v: dict) -> None:
     if v.get("other") and not p.variant:
         p.variant, p.best_deal = OTHER_KIND_LABEL, False
     own = (v.get("note") or p.note or "").replace(OLD_MODEL_NOTE, "")
+    if p.condition is None and (said := _title_condition(p.title)):  # (never "maybe" when the title itself says it:
+        # live 2026-12-29, "Apple Used iPhone 15" had the badge "check it's new" for "ايفون 15 مستعمل")
+        p.condition, p.best_deal = said, False
     if v.get("old") and p.condition is None and not _SAYS_NEW_NOTE.search(own):
         # an old device model sold today: most likely used or refurbished (never when the judge's own note calls it
         # new: live 2026-12-19, "لابتوب جديد ببروسيسور سيليرون" at B.TECH marked old, after the used Latitudes)
@@ -4328,9 +4425,10 @@ def _label_other_models(picks: list[Product], request: str) -> list[Product]:
     Only codes with a letter: a number alone may be a size ("مقاس 46", "16 قدم"), which the judge reads better."""
     for p in picks:  # a narrower kind they didn't name (hand cream for "كريم مرطب"): labelled, after the plain ones
         if not p.variant and (label := narrower_kind(p.title, request or "") or other_form(p.title, request or "")
+                              or only_a_cable(p.title, request or "")
                               or kind_from_twin(p.title, SEEN_TITLES.get() or [], request or "")):
             p.variant = label
-            p.best_deal = p.best_deal and label not in FORM_LABELS
+            p.best_deal = p.best_deal and label not in FORM_LABELS and label != CABLE_LABEL
     eng = english_words(_without_budget(request or ""))
     for p in picks if eng else []:
         if other_variant(p.title, eng, codes_only=True):
@@ -4412,6 +4510,14 @@ _WANTS_USED = re.compile(r"مستعمل|(?<![\u0600-\u06ff])مجدد|ريفرب�
 _SAYS_NEW = re.compile(r"\bbrand[\s-]?new\b|\bnew\b|(?<![\u0600-\u06ff])جديد|متبرشم|\bsealed\b", re.I)
 
 
+def _title_condition(title: str) -> str | None:
+    """The condition a product's own name gives ("Renewed", "Refurbished", "مستعمل", "open box"), None when none."""
+    if not (said := _WANTS_USED.search(_fold(title or ""))):
+        return None
+    return ("open box" if re.search(r"open|اوبن", said.group(), re.I) else
+            "refurbished" if re.search(r"refurb|renewed|مجدد|ريفربش", said.group(), re.I) else "used")
+
+
 def _label_doubtful(picks: list[Product], request: str) -> list[Product]:
     """Offers that may not be genuine or new, on every path (judged or not): a shop whose pages speak of copies is
     marked like a judge's "may be a copy"; a used / refurbished / open-box offer the shopper didn't ask for is an
@@ -4423,12 +4529,10 @@ def _label_doubtful(picks: list[Product], request: str) -> list[Product]:
         if not p.suspect and trust.looks_copy(p.trust_signals):
             p.suspect, p.best_deal = True, False
             _add_note(p, COPY_NOTE)
+        if p.condition in (None, *DOUBT_CONDITIONS):  # its title says so: the card's badge says it too
+            p.condition = _title_condition(p.title) or p.condition
         if used_ok:
             continue
-        if p.condition is None and (said := _WANTS_USED.search(_fold(p.title))):
-            # its title says so ("Renewed", "Refurbished", "مستعمل"): the card's badge says it too
-            p.condition = ("open box" if re.search(r"open|اوبن", said.group(), re.I) else
-                           "refurbished" if re.search(r"refurb|renewed|مجدد|ريفربش", said.group(), re.I) else "used")
         if p.condition in ("used", "refurbished", "open box"):
             p.alternative, p.best_deal = True, False
         elif p.condition is None and trust.sells_used(p.trust_signals) \
@@ -4450,6 +4554,15 @@ def _without_cheap_parts(offers: list[Product]) -> list[Product]:
         return offers
     mid = sorted(_paid(p) for p in offers)[len(offers) // 2]
     return [p for p in offers if _paid(p) >= mid / 4]
+
+
+def _without_joke_prices(ads_found: list[Product]) -> list[Product]:
+    """Sellers' ads at over four times the middle price of the others aren't for sale at it (live 2026-12-27: an S22
+    Ultra at 111,111 among ones at 19,000-23,000): the seller wants a call or a swap."""
+    if len(ads_found) < 3:
+        return ads_found
+    mid = sorted(_paid(p) for p in ads_found)[(len(ads_found) - 1) // 2]
+    return [p for p in ads_found if _paid(p) <= mid * 4]
 
 
 def _mark_unsure_size(p: Product) -> Product:
@@ -5685,6 +5798,9 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     if wanted_places := [x for x in plan.get("places") or [] if isinstance(x, str)]:
         picks, place_line = await _branches_first(picks, wanted_places)
         summary = f"{summary} {place_line}".strip() if place_line and place_line not in (summary or "") else summary
+    elif plan.get("near_me") and picks:
+        summary = f"{summary or ''} {NEAR_ME_LINE}".strip()
+    _flag_other_day(picks)
     if (line := _budget_line(picks)) and line not in (summary or ""):
         summary = (summary or "") + line
     stretch = []
@@ -7528,6 +7644,7 @@ _NOTHING_FITS = re.compile(r"مفيش\s+(?:اي\s+|أي\s+)?(?:عروض|عرض|�
                            r"no\s+(?:matching\s+)?(?:offers?|results?|matches)|nothing\s+(?:fits|matches)", re.I)
 
 
+_COPY_WORDS = re.compile(r"تقليد|مقلد|كوبي|(?:مش|غير)\s+(?:ال)?[أا]صلي|\b(?:copy|copies|fakes?|replicas?|counterfeit)\b", re.I)
 _TRUSTED_SHOPS = re.compile(r"(?:متاجر|متجر|محلات|أماكن|اماكن|مواقع|بائعين)\s+(?:\S+\s+)?(?:موثوق|مضمون|معروف|مشهور)|"
                             r"trusted\s+(?:stores?|shops?|sellers?)", re.I)
 RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
@@ -7536,7 +7653,7 @@ RANKED_LEAD = "رتبتهم من الأنسب ليك للأقل، وأولهم"
 def _short_name(title: str) -> str:
     """A card's name short enough for a sentence: up to its first separator, at most 8 words."""
     name = re.split(r"\s+[-–|،,(]\s*|\s*[|(]", title or "")[0].strip()
-    name = re.sub(r"(?:\s+(?:with|and|for|مع|و))+$", "", " ".join(name.split()[:8]), flags=re.I)  # "... X8 Pro 5G with (gift)"
+    name = re.sub(r"(?:\s+(?:with|and|for|from|by|of|مع|من|في|على|و))+$", "", " ".join(name.split()[:8]), flags=re.I)  # "... X8 Pro 5G with (gift)"
     return name or (title or "")[:60]
 
 
@@ -7553,6 +7670,10 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
     if picks:  # a brand the list doesn't have: "JBL و Joyroom" promised over four Ankers (live 2026-12-02)
         have = set().union(*(_brands_in(p.title) for p in picks))
         sentences = [x for x in sentences if _brands_in(x) <= have and not _names_unshown(x, picks)]
+    if picks and not any(p.suspect or _COPY_WORDS.search(p.note or "") for p in picks):
+        # a warning about copies the judge left out, over cards with none (live 2026-12-28: "avoid offers labeled
+        # 'copy/fake'" over 11 offers of known stores)
+        sentences = [x for x in sentences if not _COPY_WORDS.search(x)]
     if any(p.seller_ad for p in picks):  # a private seller's ad is no "trusted store"
         sentences = [x for x in sentences if not _TRUSTED_SHOPS.search(x)]
     exact = [p for p in picks if not p.alternative]
@@ -7712,13 +7833,14 @@ def _spec_claims_match(text: str, titles: list[str], about: bool = False) -> str
     return " ".join(x for x in (fix(x) for x in re.split(r"(?<=[.!؟?\n،])\s+", text)) if x.strip()).strip()
 
 
-_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب|بتدور|قول)ي(?![\u0600-\u06ff])")
+_TO_HER = re.compile(r"(?<![\u0600-\u06ff])(تأكد|اتأكد|راجع|شوف|اختار|جرب|بتدور|قول|تقدر|تحب|تختار|تشوف|تجرب|تتأكد)ي(?![\u0600-\u06ff])")
+_SHE_ASKED = re.compile(r"(?<![\u0600-\u06ff])((?:اللي |ال)?(?:طلبت|اخترت|كتبت|حددت))ي(ه|ها)?(?![\u0600-\u06ff])")
 
 
 def _no_gender(text: str) -> str:
     """"تأكدي من الأبعاد" said to a shopper nobody can see (live 2026-12-25, the prompt forbids it and a small model
     still wrote it): the form the rest of the site uses."""
-    return _TO_HER.sub(r"\1", text or "")
+    return _SHE_ASKED.sub(lambda m: m.group(1) + (m.group(2) or ""), _TO_HER.sub(r"\1", text or ""))
 
 
 def match_cards(d: dict) -> dict:
@@ -8419,9 +8541,22 @@ TOO_DEAR = 1.8  # over 1.8x the middle price of the other stores for the same it
 
 
 def _same_item(p: Product, q: Product) -> bool:
-    """Two offers that can be priced against each other: not a perfume's EDT against its EDP."""
+    """Two offers that can be priced against each other: not a perfume's EDT against its EDP, nor two models of one
+    line by their codes (live 2026-12-29: Oraimo's SpaceBox OBS-382 at 987 "may be a copy" and its SpaceBox Active
+    OBS-680 at 2,500 "overpriced", each against the other's prices)."""
     a, b = concentration(p.title), concentration(q.title)
-    return not (a and b and a != b)
+    if a and b and a != b:
+        return False
+    a, b = _maker_codes(p.title), _maker_codes(q.title)
+    return not any(line in b and not a[line] & b[line] for line in a)
+
+
+def _maker_codes(title: str) -> dict[str, set[str]]:
+    """The maker's model codes a title gives, by their letters ("OBS‑382", "OBS_382", "OBS-382-BK": {"obs": {"382"}})."""
+    out: dict[str, set[str]] = {}
+    for line, n in re.findall(r"(?<![a-z0-9])([a-z]{2,5})[-_\u2010-\u2015]?(\d{3,5})(?!\d)", title.lower()):
+        out.setdefault(line, set()).add(n)
+    return out
 
 
 def _one_product(plan: dict | None, codes: list[str] | None = None) -> bool:

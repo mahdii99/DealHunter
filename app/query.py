@@ -1182,6 +1182,24 @@ def narrower_kind(title: str, request: str) -> str | None:
     return None
 
 
+CABLE_LABEL = "كابل بس من غير راس شاحن"
+_CABLE = re.compile(r"\b(?:cables?|cords?)\b|(?<![\u0600-\u06ff])(?:ال)?(?:كابل|كابلات|وصله|وصلات)(?![\u0600-\u06ff])")
+_CHARGER = re.compile(r"\b(?:chargers?|adapt[eo]rs?|power\s*bank)\b|(?<![\u0600-\u06ff])(?:ال)?(?:شاحن|شواحن|راس|ادابتر|باور)(?![\u0600-\u06ff])")
+
+
+def only_a_cable(title: str, request: str) -> str | None:
+    """CABLE_LABEL for a charging cable when the request is a charger ("شاحن") and says no cable: live 2026-12-29, three
+    cables were among the first four of 30 for it. A charger sold with a cable names the charger first ("Wall
+    Charger with Micro-USB Cable") or after a "with"/"+"."""
+    t, r = _folded(title), _folded(request)
+    if not _CHARGER.search(r) or _CABLE.search(r) or not (cable := _CABLE.search(t)):
+        return None
+    for m in _CHARGER.finditer(t):
+        if m.start() < cable.start() or re.search(r"(?:\bwith|\+|&|\band|(?<![\u0600-\u06ff])مع)\s+(?:\S+\s+){0,4}$", t[cable.end():m.start()]):
+            return None
+    return CABLE_LABEL
+
+
 # The form a product comes in. A shopper who names one ("كريم مرطب") reads another form of the same kind (a lotion)
 # as the wrong item: it stays, labelled with its form, after the ones in the form asked (live 2026-12-15: three
 # CeraVe lotions came before the cream for "كريم مرطب سيرافي"). Patterns on _folded text; the label goes on its card.
