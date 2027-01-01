@@ -117,7 +117,10 @@ _ARTICLE_PATH = re.compile(r"/(?:news|blogs?|articles?|posts?|story|stories|maga
                            # what a model sells for on average, not an offer (live 2026-12-27: "8,300, checked" was
                            # the low end of a used-phone price guide)
                            r"price-(?:guides?|index|history|trends?|estimates?)|دليل-(?:ال)?[أا]سعار|"
-                           r"مقالات|اخبار|أخبار)(?:/|$)|/(?:19|20)\d\d/[01]?\d/", re.I)
+                           r"مقالات|اخبار|أخبار)(?:/|$)|"
+                           # a coupon site's page of a shop, its deals with no code (live 2026-12-28: three pizzas for
+                           # 375 on "/Pizza-King-PromoCode/" shown as "كود خصم بيتزا كينج"): the shop's page is the offer
+                           r"/[^/]*(?:promo-?codes?|coupons?|discount-?codes?|voucher-?codes?|كود-خصم|[أا]كواد-خصم|كوبون)(?:/|$)|/(?:19|20)\d\d/[01]?\d/", re.I)
 
 
 def is_article_url(url: str) -> bool:

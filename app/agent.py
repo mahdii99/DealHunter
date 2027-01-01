@@ -823,6 +823,28 @@ def keep_kind(plan: dict, said: str) -> None:
                  "preferences": [], "product": {**product, "kind": next(iter(mine))}})
 
 
+_RESTAURANTS = re.compile(r"(?<![\u0600-\u06ff])(?:ال|ك|لل)?مطاعم(?![\u0600-\u06ff])|\brestaurants\b", re.I)
+_A_DISH = re.compile(r"بيتزا|برجر|برغر|شاورم|سوشي|كشري|فراخ|دجاج|مشوي|كباب|كفت|سمك|[أا]سماك|فول|طعمي|حلويات|كريب|بروست|"
+                     r"pizza|burger|sushi|chicken|grill|seafood|crepe|dessert", re.I)
+
+
+def keep_restaurants(plan: dict, newest: str) -> None:
+    """Restaurants in general ("ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه" after a pizza search) are searched as such:
+    the planner kept the earlier pizza and every offer was one (live 2026-12-28). Not when the message names a dish."""
+    if plan.get("action") not in ("search", "recommend") or not _RESTAURANTS.search(newest or "") \
+            or _A_DISH.search(newest):
+        return
+    if not _A_DISH.search(" ".join(_strs([plan.get("request"), *(plan.get("web_queries") or []), *(plan.get("queries") or [])], 20))):
+        return
+    where = " ".join(plan.get("places") or [])
+    log.info("agent: restaurants in general asked, the planner kept one dish: searched as asked")
+    plan.update({"request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
+                 "preferences": [], "product": {"kind": "restaurant meal offer"}, "queries": ["restaurant meal offers"],
+                 "web_queries": [f"عروض مطاعم {where or 'مصر'} النهارده", f"عروض وجبات مطاعم بالأسعار {where or 'القاهرة'}",
+                                 f"restaurant meal deals {where or 'Cairo'} price EGP"],
+                 "understood": "بدوّرلك على عروض المطاعم عمومًا، مش أكلة واحدة."})
+
+
 def keep_followup_condition(plan: dict, newest: str, current: str) -> None:
     """A condition the shopper just added ("تكون بتقيس الضغط" after "ساعة ذكية") is searched, when the planner
     copied the old request word for word and its search fields say nothing of it: the saved answer for "ساعة ذكية"

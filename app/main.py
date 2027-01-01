@@ -1416,6 +1416,7 @@ async def _chat_turn_in_market(turn: ChatTurn, client: str | None, limit: int) -
         agent.keep_followup_words(plan, newest, turn.request)
         agent.keep_model_code(plan, newest, turn.request)
         agent.keep_kind(plan, newest)
+        agent.keep_restaurants(plan, newest)
     # what this turn is about, for what the shopper writes while it runs: until now the request of the turn before
     # (live 2026-12-14: "عايز تلاجه", then "18 قدم" while it ran was read against the Lattafa perfumes on screen and
     # brought the perfumes back)
