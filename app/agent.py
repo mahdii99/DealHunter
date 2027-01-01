@@ -834,12 +834,14 @@ def keep_restaurants(plan: dict, newest: str) -> None:
     """Restaurants in general ("ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه" after a pizza search) are searched by
     several dishes: the planner kept the earlier pizza and every offer was one (live 2026-12-28). Not when the message
     names a dish, nor for what a restaurant buys ("كراسي مطاعم")."""
-    if plan.get("action") not in ("search", "recommend") or not _RESTAURANTS.search(newest or "") \
+    # (whatever the planner chose: it also answered "Domino's and others have strong offers" from memory, nothing
+    # checked, live 2027-01-01)
+    if _about_shown(newest or "") or not _RESTAURANTS.search(newest or "") \
             or _A_DISH.search(newest) or not _EAT_OUT.search(newest) or _FOR_RESTAURANTS.search(newest):
         return
     where = " ".join(plan.get("places") or [])
     log.info("agent: restaurants in general asked: several dishes' offers searched")
-    plan.update({"request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
+    plan.update({"action": "search", "request": f"عروض مطاعم {where}".strip(), "new_request": True, "need_based": True, "requirements": [],
                  "preferences": [], "suggested_products": [], "recommendations": [],
                  "product": {"kind": "restaurant meal offer"}, "queries": ["pizza burger chicken meal offers"],
                  # a few dishes by name: "restaurant deals" alone finds coupon sites and lists of apps, no offer (live

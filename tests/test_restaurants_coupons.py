@@ -60,3 +60,10 @@ def test_restaurants_are_searched_by_several_dishes():
     plan = {**_plan("عروض مطاعم وخصومات"), "queries": ["restaurant coupons"], "places": ["المعادي"]}
     agent.keep_restaurants(plan, "مطاعم عاملة عروض في المعادي")
     assert len(plan["web_queries"]) == 3 and all("المعادي" in q for q in plan["web_queries"])
+
+
+@pytest.mark.parametrize("action", ["answer", "ask", "recommend", "search"])
+def test_restaurants_deals_are_never_told_from_memory(action):
+    plan = {**_plan("عروض مطاعم"), "action": action, "answer": "دومينوز عندهم عروض قوية"}
+    agent.keep_restaurants(plan, "ايه في نطاق بتاعي كمطاعم عمالين عروض حلوه")
+    assert plan["action"] == "search"
