@@ -563,3 +563,22 @@ def test_a_used_flagship_never_gets_the_brands_cheapest_phones_instead(monkeypat
     monkeypatch.setattr(agent, "checked_only", checked)
     got = asyncio.run(agent._other_models_instead("سامسونج S22 الترا مستعمل", "سامسونج S22 الترا مستعمل", None, None, found=ps))
     assert [p.price for p in got] == [24500, 69900]
+
+
+def test_a_menus_meal_names_its_restaurant_and_says_to_check_the_price():
+    import json as _json
+
+    import httpx
+
+    from app import agent
+    dishes = [{"@type": "MenuItem", "name": f"وجبة فراخ {n}", "offers": {"price": 200 + n, "priceCurrency": "EGP"}} for n in range(9)]
+    def page(*names):
+        data = {"@graph": [{"@type": "Restaurant", "name": n} for n in names] + dishes}
+        return httpx.Response(200, headers={"content-type": "text/html"}, request=httpx.Request("GET", "https://menuwy.com/eg/x"),
+                              text=f'<script type="application/ld+json">{_json.dumps(data)}</script>')
+    got, _ = agent._parse_page("https://menuwy.com/eg/x", page("أبو طالب"))
+    assert got and got[0].title == "وجبة فراخ 0 · مطعم أبو طالب"
+    agent._note_menu_prices(got)
+    assert agent.MENU_PRICE_NOTE in got[0].note
+    got, _ = agent._parse_page("https://menuwy.com/eg/x", page("بازوكا", "وهمي"))  # a list of restaurants: whose is unknown
+    assert got[0].title == "وجبة فراخ 0"
