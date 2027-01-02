@@ -2827,6 +2827,7 @@ def _parse_page(url: str, r: httpx.Response) -> tuple[list[Product], str]:
         pass
     products = _cheapest_variant(extract_products(html, trust.store_name(url), str(r.url)))[:MAX_PER_PAGE]
     _name_weak_titles(products, html)
+    _name_restaurant(products, html)
     for p in products:
         p.store = trust.store_name(p.url or url)
         p.trusted = trust.is_known(p.url or url)
@@ -2869,6 +2870,26 @@ def _name_weak_titles(products: list[Product], html: str) -> None:
     for p in products:
         if _weak_title(p.title):
             p.title = name if p.title.strip().lower() in name.lower() else f"{name} - {p.title.strip()}"[:200]
+
+
+AT_RESTAURANT = " · مطعم "
+MENU_PRICE_NOTE = "السعر من منيو منشور على الموقع، اتأكد منه مع المطعم قبل ما تطلب"
+
+
+def _name_restaurant(products: list[Product], html: str) -> None:
+    """A meal read from a menu says whose it is: the menu sites' cards were "لمة العيلة 209" by "menuwy", and no shopper
+    could tell which restaurant to call (live 2027-01-01)."""
+    name = extract_mod.restaurant_name(html) if products else None
+    for p in products if name else []:
+        if _fold(name) not in _fold(p.title):
+            p.title = f"{p.title[:200 - len(name) - len(AT_RESTAURANT)]}{AT_RESTAURANT}{name.removeprefix('مطعم ')}"
+
+
+def _note_menu_prices(picks: list[Product]) -> None:
+    """A menu on a site can be older than the restaurant's own (menuwy 259, the restaurant 269 for one meal)."""
+    for p in picks:
+        if AT_RESTAURANT in p.title:
+            _add_note(p, MENU_PRICE_NOTE)
 
 
 def _refused(r: httpx.Response) -> bool:
@@ -5849,6 +5870,7 @@ async def run(raw: str, plan: dict | None = None, budget_text: str | None = None
     elif plan.get("near_me") and picks:
         summary = f"{summary or ''} {NEAR_ME_LINE}".strip()
     _flag_other_day(picks)
+    _note_menu_prices(picks)
     if (line := _budget_line(picks)) and line not in (summary or ""):
         summary = (summary or "") + line
     stretch = []

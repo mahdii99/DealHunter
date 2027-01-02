@@ -198,6 +198,35 @@ def _json_texts(html: str, priced: bool = True, stocked: bool = False):
             yield body
 
 
+_RESTAURANT = {"Restaurant", "FastFoodRestaurant", "FoodEstablishment", "CafeOrCoffeeShop", "Bakery"}
+
+
+def restaurant_name(html: str) -> str | None:
+    """The one restaurant a page says it is about (schema.org data); None for a list of restaurants or any other page."""
+    names = set()
+
+    def walk(node, depth=0):
+        if depth > 6:
+            return
+        if isinstance(node, dict):
+            kinds = node.get("@type")
+            if _RESTAURANT & set(kinds if isinstance(kinds, list) else [kinds] if isinstance(kinds, str) else []) \
+                    and isinstance(node.get("name"), str) and node["name"].strip():
+                names.add(" ".join(node["name"].split())[:60])
+                return
+            for v in node.values():
+                walk(v, depth + 1)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, depth + 1)
+
+    for body in script_bodies(html):
+        if '"@type"' in body and ("Restaurant" in body or "FoodEstablishment" in body or "Cafe" in body or "Bakery" in body):
+            for obj in _objects(body):
+                walk(obj)
+    return names.pop() if len(names) == 1 else None
+
+
 def _objects(text: str):
     """Decode every top-level JSON object/array found anywhere in text."""
     i, n = 0, len(text)
