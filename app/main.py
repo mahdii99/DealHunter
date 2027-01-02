@@ -1937,6 +1937,7 @@ class _LightAnswers:
         await self.app({**scope, "method": "GET"} if head_only else scope, receive, part)
 
 
+# One address walking the filter pages (every brand, kind and size: ~65 KB each, thousands of them) is asked to slow
 # down whatever it calls itself; nobody opens this many by hand. Search engines are left to their own pace.
 FILTER_PAGES_AN_HOUR = 150
 _FILTER_PAGES: dict = {"hour": 0}
