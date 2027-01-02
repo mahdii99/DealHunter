@@ -150,7 +150,7 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
                 d["hist"] = [[round(p["seen_at"]), p["price"]] for p in hist[d["url"]]]
     for d in picked:
         d.setdefault("hist", [])
-    more = _shelf_drops({domain(r["url"]) for r in rows}, now)
+    more = _shelf_deals({domain(r["url"]) for r in rows})
     if seen_all is not None:
         seen_all.update(d["url"] for d in more)
     return sorted(picked + more, key=best)
@@ -160,33 +160,58 @@ _PC_PART = re.compile(r"\b(?:rtx|gtx|radeon|ssd|nvme|hdd|ddr[345]|motherboard|mo
                       r"keyboard|mouse|power\s+supply)\b", re.I)
 
 
-SHELF_DROPS = 120           # of the smaller stores' drops per run: each is a page to open and a card the page sends
+SHELF_DROPS = 120           # of the smaller stores' real drops per run, and ...
+SHELF_CLAIMS = 120          # ... of their own discounts: each is a page to open and a card the page sends
+SHELF_EACH = 30             # of each of the two, for one store
 
 
 def _shelf_category(title: str) -> str | None:
     """The deals page section of a shop's product by its title alone; None when the title doesn't say what it is."""
     kinds = query.kinds_in(title)
     if len(kinds) == 1:
-        return _SHELF_KINDS.get(next(iter(kinds)))
+        category = _SHELF_KINDS.get(next(iter(kinds)))
+        # a shop's whole list has phone coolers, conference phones and PC bundles with a screen: only a title that
+        # surely is a phone, a laptop or a TV goes among them
+        if category in ("phones", "tablets", "laptops", "tvs") and not catalog.guess_attrs(title, category):
+            return None
+        return category
     return "computing" if not kinds and _PC_PART.search(title) else None
 
 
-def _shelf_drops(read_here: set[str], now: float) -> list[dict]:
-    """The smaller stores' real drops (app/shelf.py), by the GitHub job's own readings of them. Never their crossed-out
-    prices: only a drop we are sure of (sure). A store the price list reads itself (`read_here`) is judged there."""
-    out = []
+def _shelf_deals(read_here: set[str]) -> list[dict]:
+    """The smaller stores' deals (app/shelf.py), judged by the GitHub job (shelf_deals): every store in turn, the real
+    drops and the stores' own discounts each up to their number. A store the price list reads itself (`read_here`) is
+    judged there."""
     try:
-        found = shelf.drops()
+        found = [d for d in shelf.deals() if domain(d["url"]) not in read_here]
     except Exception:  # (the file being replaced: this list goes on without it)
-        log.exception("deals: the shelf's drops weren't read")
+        log.exception("deals: the shelf's deals weren't read")
         return []
-    for d in found:
-        category = _shelf_category(d["title"])
-        if domain(d["url"]) in read_here or not category or query.is_accessory(d["title"]) or pages.said_used(d["title"]):
+    return (fair_share([d for d in found if d["kind"] == "drop"])[:SHELF_DROPS]
+            + fair_share([d for d in found if d["kind"] != "drop"])[:SHELF_CLAIMS])
+
+
+def shelf_deals(rows: list[dict], readings: dict[str, list], now: float) -> list[dict]:
+    """For the job (scripts/build_shelf.py), which has the time and the memory: the deals among the shelf's products
+    (store, title, price, old_price, url) under the same rules as the price list's own (_candidate): a drop by our
+    readings, or the store's own discount (mahdy 2027-01-02: under the "store's own discounts" tab), which is left out
+    once our readings say the page never asked that "before" price."""
+    rows = [{**r, "category": c} for r in rows if (c := _shelf_category(r["title"]))
+            and not query.is_accessory(r["title"]) and not pages.said_used(r["title"])]
+    prices: dict[str, list[float]] = {}
+    for r in rows:
+        prices.setdefault(r["category"], []).append(r["price"])
+    mid = {c: sorted(v)[len(v) // 2] for c, v in prices.items()}
+    made_up = made_up_before([{**r, "was": r.get("old_price")} for r in rows])
+    by_store: dict[tuple, list[dict]] = {}
+    for r in rows:
+        if r["category"] in _CATEGORY_KIND and r["price"] < mid[r["category"]] * ACCESSORY_SHARE:  # (a TV's remote)
             continue
-        if held := sure(d, now):
-            out.append({**d, "category": category, "kind": "drop", "was": held["was"], "pct": held["pct"], "sure": True})
-    return fair_share(out)[:SHELF_DROPS]
+        hist = readings.get(r["url"]) or []
+        d = _candidate({**r, "made_up": r["url"] in made_up}, [{"seen_at": t, "price": p, "in_stock": None} for t, p in hist], now)
+        if d:
+            by_store.setdefault((r["store"], d["kind"]), []).append({**d, "hist": hist})
+    return [d for group in by_store.values() for d in shopper_order(group)[:SHELF_EACH]]
 
 
 def _candidate(r: dict, points: list[dict], now: float) -> dict | None:

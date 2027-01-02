@@ -318,7 +318,7 @@ def test_the_job_keeps_daily_readings_and_only_real_drops_reach_the_deals(tmp_pa
         c = sqlite3.connect(shelf.PATH)
         for word, price in prices.items():
             c.execute("UPDATE items SET price=?, old_price=? WHERE title LIKE ?", (price, 90000, f"%{word}%"))
-        c.execute("DELETE FROM drops")
+        c.execute("DELETE FROM deals")
         c.execute("INSERT OR REPLACE INTO info VALUES('read:wazen.eg', ?)", (str(now - days_ago * 86400),))
         c.commit()
         c.close()
@@ -327,7 +327,22 @@ def test_the_job_keeps_daily_readings_and_only_real_drops_reach_the_deals(tmp_pa
     assert run(10, {"LG": 34000, "Sharp": 20000, "clock": 500}) == (3, 0)
     for d in (8, 5, 2):  # a shop's crossed-out 90,000 is never a drop
         assert run(d, {})[1] == 0
-    assert run(2, {"LG": 30000})[1] == 1 and run(0, {"clock": 300})[1] == 2  # (the same reading again isn't a new one)
-    got = deals._shelf_drops(set(), now)  # the clock is no kind the page has a section for
-    assert [(d["category"], d["price"], d["was"], d["pct"]) for d in got] == [("fridges", 30000, 34000, 12)]
-    assert deals._shelf_drops({"wazen.eg"}, now) == []  # a store the price list reads itself is judged there
+    assert run(2, {"LG": 30000})[1] == 1 and run(0, {"clock": 300})[1] == 1  # (the clock is no kind the page has a section for)
+    got = [d for d in deals._shelf_deals(set()) if d["kind"] == "drop"]
+    assert [(d["category"], d["price"], d["was"], d["pct"], d["sure"]) for d in got] == [("fridges", 30000, 34000, 12, True)]
+    assert deals._shelf_deals({"wazen.eg"}) == []  # a store the price list reads itself is judged there
+
+
+def test_the_smaller_stores_own_discounts_follow_the_pages_rules():
+    from app import deals
+    now = 1_800_000_000.0
+    def row(title, price, old, store="aghezty.com"):
+        return {"store": store, "title": title, "price": price, "old_price": old, "url": f"https://{store}/{title[-4:]}"}
+    rows = [row("LG Refrigerator 450L AAA1", 30000, 36000), row("LG Refrigerator 450L AAA2", 30000, 60000),  # 50%: too much to believe
+            row("LG Refrigerator 450L AAA3", 30000, 31000), row("Sharp Refrigerator 385L AAA4", 30000, 36000),
+            row("Wall clock AAA5", 300, 360)]
+    flat = [[now - d * 86400, 30000] for d in range(20, 0, -1)]  # we read it for 20 days: it never asked 36,000
+    got = deals.shelf_deals(rows, {rows[3]["url"]: flat}, now)
+    assert [(d["url"][-4:], d["kind"], d["pct"]) for d in got] == [("AAA1", "store", 17)]
+    assert deals._shelf_category("MEMO CX12 Mobile Phone Cooler Magnetic") is None
+    assert deals._shelf_category("Samsung Galaxy A56 5G 256GB Smartphone") == "phones"
