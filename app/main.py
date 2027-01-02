@@ -87,6 +87,10 @@ async def _watch_event_loop() -> None:
     answers nothing, not even Render's health check, which gives up after 5 s."""
     loop = asyncio.get_running_loop()
     _LOOP_BEAT.update(at=time.monotonic(), thread=threading.get_ident())
+    # Python's lock changes hands every 5 ms by default. With a tenth of a CPU that is 50 ms by the clock, and the event
+    # loop waits for it again after every read and write while worker threads parse pages. With three busy threads and
+    # the same CPU share, /health took 0.4 s (1.5-2.8 at worst) at 5 ms and 0.1 s (0.7) at half a millisecond.
+    sys.setswitchinterval(0.0005)
     if not any(t.name == "loop-watchdog" for t in threading.enumerate()):
         threading.Thread(target=_loop_watchdog, name="loop-watchdog", daemon=True).start()
     try:
@@ -94,7 +98,9 @@ async def _watch_event_loop() -> None:
             t = loop.time()
             _LOOP_BEAT["at"] = time.monotonic()
             await asyncio.sleep(1)
-            if (late := loop.time() - t - 1) > LOOP_LAG_WARN:
+            if (late := loop.time() - t - 1) > LOOP_LAG_WARN / 2:
+                agent.llm.LOOP_LATE["at"] = time.monotonic()
+            if late > LOOP_LAG_WARN:
                 log.warning("event loop held for %.1fs (requests waited)", late)
     finally:
         _LOOP_BEAT["thread"] = None  # stopped (server shutting down): nothing to watch
@@ -1906,7 +1912,14 @@ class _LightAnswers:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD") or scope["path"].startswith(self.NEVER):
+        if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD"):
+            return await self.app(scope, receive, send)
+        if scope["path"] == "/health":  # Render restarts a server that takes over 5 s: answered before everything else
+            body = b'{"ok":true}'
+            await send({"type": "http.response.start", "status": 200, "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            return await send({"type": "http.response.body", "body": b"" if scope["method"] == "HEAD" else body})
+        if scope["path"].startswith(self.NEVER):
             return await self.app(scope, receive, send)
         head_only = scope["method"] == "HEAD"
         agent_name = next((v for k, v in scope["headers"] if k == b"user-agent"), b"").decode("latin-1")
