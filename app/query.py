@@ -943,6 +943,9 @@ def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
         if not seen and w.isdigit() and i > 0 and (req[i - 1] in BRANDS or req[i - 1] in SERIES):
             # the shopper's "اس 24" is read as "galaxy 24" (the Arabic letter left out): the title's "S24" is it
             seen = [_variants_after(t_words, j) for x, j in names if re.fullmatch(rf"[a-z]{w}", x)]
+        if not want and i and req[i - 1] in VARIANTS:
+            # the variant word comes before the code in one and after it in the other ("MacBook Air M5", "M5 Air Chip")
+            seen = [frozenset() if got == {req[i - 1]} else got for got in seen]
         if want not in seen:
             return True
     return False

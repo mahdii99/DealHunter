@@ -7757,15 +7757,18 @@ def _honest_summary(summary: str, picks: list[Product], pending: bool = False) -
         best = min(picks, key=_paid)
         return (f"مفيش تطابق مؤكد {what} في المتاجر اللي دورنا فيها. دي أقرب بدائل ليه ومتعلم على كل واحدة إنها بديل، "
                 f"أرخصها {text_ar(_paid(best), sign=None)} في {best.store}. {keep}").strip()
-    sure = [p for p in exact if not _unsure(p)]
-    ranked = [p for p in sure or exact if p.fit_rank is not None and not _doubtful(p)]
+    # a narrower kind comes after the plain ones, so the line never names it over them (live 2027-01-02: a coffee whisk
+    # named first over 24 blenders)
+    plain = [p for p in exact if p.variant not in NARROWER_LABELS] or exact
+    sure = [p for p in plain if not _unsure(p)]
+    ranked = [p for p in sure or plain if p.fit_rank is not None and not _doubtful(p)]
     if ranked:  # the list is best fit first (a need, a gift, "أحسن موبايل"): the line names the first card, never the
         # cheapest one further down (live 2026-12-23: "cheapest 17,777" over a Galaxy A17 first for the best phone)
         best = min(ranked, key=lambda p: (_size_unsure(p), bool(p.unconfirmed), p.fit_rank, _paid(p)))
         lead = (f"{RANKED_LEAD} {_short_name(best.title)} بـ {text_ar(_paid(best), sign=None)} في {best.store}، "
                 f"بسعر اتأكدنا منه من صفحة المتجر.")  # (not "now": some come from our price pages, checked hours ago)
     else:
-        best = min(sure or [p for p in exact if not _doubtful(p)] or exact, key=_paid)
+        best = min(sure or [p for p in plain if not _doubtful(p)] or plain, key=_paid)
         lead = f"أرخص سعر اتأكدنا منه من صفحة المتجر دلوقتي: {text_ar(_paid(best), sign=None)} في {best.store}."
     if not sure:  # (the first card itself says what's still to check: the line says it too)
         lead = lead[:-1] + f"، بس لسه اتأكد من {_unsure(best)} على صفحته."
