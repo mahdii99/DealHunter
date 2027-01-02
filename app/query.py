@@ -916,6 +916,8 @@ def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
         return lettered_model(_title_words(_xs_max_spelled(title))) != letters
     sizes = {n for n, _ in wanted_sizes(eng)}  # "256" next to "256 gb" in the same request is that size, not a model
     t_words = _title_words(title)
+    if _other_line_model(t_words, req):
+        return True
     names = _model_names(t_words)
     kinds = kinds_in(eng) if codes_only else set()
     for w, i in _model_names(req):
@@ -934,12 +936,32 @@ def other_variant(title: str, eng: str, codes_only: bool = False) -> bool:
             # an Arabic title writes the letter in Arabic ("جالاكسي ايه 15"): its number alone counts, unless a
             # Latin letter before it makes it another model ("M 15")
             num = re.sub(r"[a-z]", "", w)
+            # (only in an Arabic title, and never a count: live 2027-01-01, a MacBook Neo's "5-core GPU" read as "M5")
             seen = [_variants_after(t_words, j) for j, x in enumerate(t_words)
-                    if x == num and not (j and _single_letter(t_words[j - 1]))]
+                    if x == num and not (j and _single_letter(t_words[j - 1]))
+                    and t_words[j + 1:j + 2] not in (["core"], ["cores"])] if _ARABIC_LETTER.search(title) else []
         if not seen and w.isdigit() and i > 0 and (req[i - 1] in BRANDS or req[i - 1] in SERIES):
             # the shopper's "اس 24" is read as "galaxy 24" (the Arabic letter left out): the title's "S24" is it
             seen = [_variants_after(t_words, j) for x, j in names if re.fullmatch(rf"[a-z]{w}", x)]
         if want not in seen:
+            return True
+    return False
+
+
+_ARABIC_LETTER = re.compile(r"[\u0621-\u064a]")
+# Lines whose models are named by the word after them, whatever chip or number follows ("MacBook Air M5", "iPad Pro 11")
+_WORD_LINES = {"macbook", "ipad"}
+
+
+def _other_line_model(t_words: list[str], req: list[str]) -> bool:
+    """The request names one of a line's models by its word ("macbook air") and the title names that line but another
+    of its models ("MacBook Pro M5", "MacBook Neo"). A title with the word elsewhere ("iPad 11-inch Air") is it."""
+    for i, w in enumerate(req):
+        want = _variants_after(req, i) if w in _WORD_LINES else None
+        if not want:
+            continue
+        named = [_variants_after(t_words, j) for j, x in enumerate(t_words) if x == w]
+        if named and not any(got == want if got else want <= set(t_words) for got in named):
             return True
     return False
 
@@ -1082,6 +1104,8 @@ SUBTYPES = (
      "كريم رجلين"),
     (r"\beye\s*(?:cream|gel|serum)|كريم\s*(?:ال)?(?:عين|عيون|عينين)\b|(?:محيط|حول|حوالين)\s*(?:ال)?(?:عين|عيون)",
      "للعين بس"),
+    # (live 2027-01-01: a 25 W coffee whisk came first for "خلاط كهربائي"; a blender "with coffee grinder" is a blender)
+    (r"\bcoffee\s*(?:blender|mixer)|(?:خلاط|مضرب)\s*(?:ال)?(?:قهوه|نسكافيه)\b", "خلاط قهوة صغير"),
     (r"\blip\s*(?:balm|cream|care|moisturi[sz]er)|(?:مرطب|كريم|بلسم)\s*(?:ال)?(?:شفايف|شفاه)", "للشفايف"),
 )
 
