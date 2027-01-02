@@ -29,8 +29,9 @@ import re
 import time
 from collections import Counter
 
-from . import agent, catalog, coupons, db, extract, market, pages, pricechart, query
+from . import agent, catalog, coupons, db, extract, market, pages, pricechart, query, shelf
 from .models import Product
+from .trust import domain
 
 log = logging.getLogger("uvicorn.error")
 
@@ -87,6 +88,7 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
     now = now or time.time()
     mk = market.current().code
     rows = db.catalog_since(mk, now - 26 * 3600)
+    seen_all = seen
     if seen is not None:
         seen.update(r["url"] for r in rows)
     if not rows:
@@ -148,7 +150,43 @@ def candidates(now: float | None = None, seen: set | None = None) -> list[dict]:
                 d["hist"] = [[round(p["seen_at"]), p["price"]] for p in hist[d["url"]]]
     for d in picked:
         d.setdefault("hist", [])
-    return sorted(picked, key=best)
+    more = _shelf_drops({domain(r["url"]) for r in rows}, now)
+    if seen_all is not None:
+        seen_all.update(d["url"] for d in more)
+    return sorted(picked + more, key=best)
+
+
+_PC_PART = re.compile(r"\b(?:rtx|gtx|radeon|ssd|nvme|hdd|ddr[345]|motherboard|monitor|graphics?\s+card|processor|router|"
+                      r"keyboard|mouse|power\s+supply)\b", re.I)
+
+
+SHELF_DROPS = 120           # of the smaller stores' drops per run: each is a page to open and a card the page sends
+
+
+def _shelf_category(title: str) -> str | None:
+    """The deals page section of a shop's product by its title alone; None when the title doesn't say what it is."""
+    kinds = query.kinds_in(title)
+    if len(kinds) == 1:
+        return _SHELF_KINDS.get(next(iter(kinds)))
+    return "computing" if not kinds and _PC_PART.search(title) else None
+
+
+def _shelf_drops(read_here: set[str], now: float) -> list[dict]:
+    """The smaller stores' real drops (app/shelf.py), by the GitHub job's own readings of them. Never their crossed-out
+    prices: only a drop we are sure of (sure). A store the price list reads itself (`read_here`) is judged there."""
+    out = []
+    try:
+        found = shelf.drops()
+    except Exception:  # (the file being replaced: this list goes on without it)
+        log.exception("deals: the shelf's drops weren't read")
+        return []
+    for d in found:
+        category = _shelf_category(d["title"])
+        if domain(d["url"]) in read_here or not category or query.is_accessory(d["title"]) or pages.said_used(d["title"]):
+            continue
+        if held := sure(d, now):
+            out.append({**d, "category": category, "kind": "drop", "was": held["was"], "pct": held["pct"], "sure": True})
+    return fair_share(out)[:SHELF_DROPS]
 
 
 def _candidate(r: dict, points: list[dict], now: float) -> dict | None:
@@ -340,6 +378,9 @@ KIND_CATEGORY = {"tv": "tvs", "refrigerator": "fridges", "washing machine": "was
                  "air fryer": "airfryers", "tablet": "tablets", "phone": "phones", "laptop": "laptops",
                  "earbuds": "headphones", "watch": "smartwatches", "perfume": "perfumes",
                  "shoes": "shoes"}
+_SHELF_KINDS = {"fan": "home", "iron": "home", "blender": "home", "speaker": "electronics", "camera": "electronics",
+                "printer": "computing", "cream": "skincare", "cleanser": "skincare", "serum": "skincare",
+                "toner": "skincare", "shampoo": "haircare", "freezer": "fridges"} | KIND_CATEGORY
 
 
 async def build() -> dict:

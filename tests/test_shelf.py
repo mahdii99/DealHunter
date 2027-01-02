@@ -302,3 +302,32 @@ def test_an_appliance_is_its_makers_code_in_every_store():
     assert catalog.guess_attrs("Lenovo L24 24 inch شاشة كمبيوتر L24E410AB", "tvs") is None
     assert catalog.guess_attrs("Samsung Twins Refrigerator RB34C671ES9 RR39", "fridges") is None
     assert catalog.guess_attrs("Aura Split AC 5 HP Cool Heat AGE-36HP-DN", "acs")["size"] == "5HP"
+
+
+def test_the_job_keeps_daily_readings_and_only_real_drops_reach_the_deals(tmp_path, monkeypatch):
+    import sqlite3
+    import time as _t
+
+    from app import deals
+    from scripts import build_shelf
+    _shelf_file(tmp_path, monkeypatch, [("wazen.eg", "LG Refrigerator 450L GTF452SVAN", 30000), ("wazen.eg", "Sharp Refrigerator 385L SJ48C", 20000),
+                                        ("wazen.eg", "Wall clock A55", 300)])
+    now, packed = _t.time(), str(tmp_path / "readings.db.gz")
+
+    def run(days_ago, prices):
+        c = sqlite3.connect(shelf.PATH)
+        for word, price in prices.items():
+            c.execute("UPDATE items SET price=?, old_price=? WHERE title LIKE ?", (price, 90000, f"%{word}%"))
+        c.execute("DELETE FROM drops")
+        c.execute("INSERT OR REPLACE INTO info VALUES('read:wazen.eg', ?)", (str(now - days_ago * 86400),))
+        c.commit()
+        c.close()
+        return build_shelf.record(shelf.PATH, packed)
+
+    assert run(10, {"LG": 34000, "Sharp": 20000, "clock": 500}) == (3, 0)
+    for d in (8, 5, 2):  # a shop's crossed-out 90,000 is never a drop
+        assert run(d, {})[1] == 0
+    assert run(2, {"LG": 30000})[1] == 1 and run(0, {"clock": 300})[1] == 2  # (the same reading again isn't a new one)
+    got = deals._shelf_drops(set(), now)  # the clock is no kind the page has a section for
+    assert [(d["category"], d["price"], d["was"], d["pct"]) for d in got] == [("fridges", 30000, 34000, 12)]
+    assert deals._shelf_drops({"wazen.eg"}, now) == []  # a store the price list reads itself is judged there
