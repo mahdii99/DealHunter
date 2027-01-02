@@ -5,6 +5,7 @@ products.json), or the category pages of a shop that has none, robots.txt first,
 side by side. A shop that fails keeps the products it had in the previous file for a day."""
 import asyncio
 import gzip
+import json
 import os
 import re
 import shutil
@@ -136,7 +137,56 @@ def _kept(path: str, domain: str) -> tuple | None:
         c.close()
 
 
-async def build(out: str, shops: list[str]) -> int:
+HISTORY_DAYS = 40
+
+
+def _unpack(packed: str, raw: str) -> None:
+    for f in (raw, raw + "-journal"):
+        if os.path.exists(f):
+            os.remove(f)
+    if os.path.exists(packed):
+        with gzip.open(packed, "rb") as src, open(raw, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
+def record(shelf_file: str, packed: str) -> tuple[int, int]:
+    """Adds this run's prices to the price readings (`packed`: one a day for each product, HISTORY_DAYS of them, kept on
+    the release and never downloaded by the server), and writes the real drops into the shelf file (deals.sure: our own
+    readings, never a shop's crossed-out price). Returns (products with readings, drops)."""
+    from app import deals
+    raw = packed.removesuffix(".gz")
+    _unpack(packed, raw)  # a broken file stops here: a new one would throw the past weeks away
+    h, c, now = sqlite3.connect(raw), sqlite3.connect(shelf_file), time.time()
+    h.execute("CREATE TABLE IF NOT EXISTS readings(url TEXT PRIMARY KEY, points TEXT, last REAL) WITHOUT ROWID")
+    had = {u: json.loads(p) for u, p in h.execute("SELECT url, points FROM readings")}
+    read = {k[5:]: float(v) for k, v in c.execute("SELECT key, value FROM info WHERE key LIKE 'read:%'")}
+    drops = []
+    for domain, url, price in c.execute("SELECT domain, url, price FROM items").fetchall():
+        at, points = round(read.get(domain, 0)), had.get(url, [])
+        # a shop that didn't answer keeps its last products: those are not a new reading
+        if at and (not points or at > points[-1][0]):
+            same_day = points and time.gmtime(points[-1][0])[:3] == time.gmtime(at)[:3]
+            points = (points[:-1] if same_day else points) + [[at, price]]  # (the day's last reading)
+            points = [p for p in points if p[0] >= now - HISTORY_DAYS * 86400]
+            h.execute("INSERT OR REPLACE INTO readings VALUES(?,?,?)", (url, json.dumps(points, separators=(",", ":")), at))
+        if deals.sure({"price": price, "hist": points}, now):
+            drops.append((url, json.dumps(points, separators=(",", ":"))))
+    h.execute("DELETE FROM readings WHERE last < ?", (now - HISTORY_DAYS * 86400,))
+    h.commit()
+    n = h.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
+    h.execute("VACUUM")
+    h.close()
+    c.executemany("INSERT OR REPLACE INTO drops VALUES(?,?)", drops)
+    c.commit()
+    c.close()
+    with open(raw, "rb") as src, gzip.open(packed + ".part", "wb", compresslevel=9) as dst:
+        shutil.copyfileobj(src, dst)
+    os.replace(packed + ".part", packed)
+    print(f"price readings: {n} products, {os.path.getsize(packed) / 1e6:.1f} MB packed; {len(drops)} real drops")
+    return n, len(drops)
+
+
+async def build(out: str, shops: list[str], readings: str = "") -> int:
     raw = out.removesuffix(".gz")
     before = raw + ".before"
     for f in (raw, before):
@@ -170,6 +220,10 @@ async def build(out: str, shops: list[str]) -> int:
         print(f"{domain:28} {n:6} products  {note}")
     c.execute("INSERT INTO info VALUES('built', ?)", (str(now),))
     c.commit()
+    c.close()
+    if readings:
+        record(raw, readings)
+    c = sqlite3.connect(raw)
     c.execute("VACUUM")
     c.close()
     with open(raw, "rb") as src, gzip.open(out, "wb", compresslevel=9) as dst:
@@ -180,5 +234,6 @@ async def build(out: str, shops: list[str]) -> int:
 
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else "shelf.db.gz"
-    if asyncio.run(build(path, sys.argv[2:] or [*shelf.SHOPS, *shelf.PAGES])) < 1000 and not sys.argv[2:]:
+    if asyncio.run(build(path, sys.argv[2:] or [*shelf.SHOPS, *shelf.PAGES],
+                         os.getenv("SHELF_READINGS", ""))) < 1000 and not sys.argv[2:]:
         sys.exit("too few products: the last file stays")

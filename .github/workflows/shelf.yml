@@ -30,11 +30,26 @@ jobs:
           mkdir -p out
           # the last file: a store that doesn't answer now keeps its products of the last day
           gh release download shelf-latest -p shelf.db.gz -D out || echo "no earlier file"
-          python -m scripts.build_shelf out/shelf.db.gz
+          # our own readings of the prices, day after day (the real drops on /deals come from them): when the release
+          # has them and they don't download, the run stops, so weeks of readings are never replaced by an empty file
+          have=$(gh release view shelf-latest --json assets --jq '.assets[].name' || true)
+          if grep -qE '^readings(\.before)?\.db\.gz$' <<< "$have"; then
+            for n in 1 2 3; do
+              gh release download shelf-latest -p readings.db.gz -D out --clobber && break
+              # (an upload that broke off after removing the old one: the copy put up just before it)
+              gh release download shelf-latest -p readings.before.db.gz -O out/readings.db.gz --clobber && break
+              sleep 20
+            done
+            test -s out/readings.db.gz
+            cp out/readings.db.gz out/readings.before.db.gz
+          fi
+          SHELF_READINGS=out/readings.db.gz python -m scripts.build_shelf out/shelf.db.gz
       - name: Put it on the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view shelf-latest >/dev/null 2>&1 || gh release create shelf-latest --prerelease \
             --title "Store price list" --notes "The stores' public prices the site searches. Replaced twice a day."
+          [ ! -f out/readings.before.db.gz ] || gh release upload shelf-latest out/readings.before.db.gz --clobber
+          gh release upload shelf-latest out/readings.db.gz --clobber
           gh release upload shelf-latest out/shelf.db.gz --clobber
