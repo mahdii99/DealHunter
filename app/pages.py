@@ -21,7 +21,7 @@ import re
 import time
 from collections import Counter
 
-from . import agent, catalog, db, market
+from . import agent, catalog, db, market, shelf
 from .query import is_accessory
 from .models import Product
 
@@ -31,15 +31,17 @@ SHOW_HOURS = 6           # an offer checked longer ago than this isn't shown (th
 LIST_HOURS = 40          # price list rows this recent are the products' candidates (the list is read twice a day)
 RECHECK_MINUTES = 60     # a page opened by a shopper whose last check is older is checked again before it's shown
 RECHECK_SECONDS = 12     # ... at most this long (else the last check is shown, while still within SHOW_HOURS)
-MAX_PAGES = 150          # products checked per run (each offer is one store page, read with no LLM call)
+MAX_PAGES = 180          # products checked per run (each offer is one store page, read with no LLM call)
 OFFERS_PER_PAGE = 6      # offers opened per product, cheapest first, at most PER_STORE per store
 PER_STORE = 2
 BATCH = 25               # pages opened together (agent.checked_only's batch, as in deals.build)
 OUTLIER = 0.5            # an offer under half the product's middle price is something else (a part, a case...)
 BANDS = 5                # each section's products split by price into this many bands, cheapest to dearest ...
 PER_BAND = 3             # ... and this many of each band always get a page: every budget finds products of the kind
+PER_BAND_IN = {"airfryers": 2, "cookers": 2, "microwaves": 1}  # (sections with fewer shoppers get fewer pages)
 STORE_CHEAPEST = 4       # for every store, this many products sold elsewhere too where it asks the lowest price get a page
-CATEGORY_ORDER = ["phones", "tvs", "washers", "fridges", "laptops", "acs", "tablets", "headphones", "smartwatches"]
+CATEGORY_ORDER = ["phones", "tvs", "washers", "fridges", "laptops", "acs", "tablets", "headphones", "smartwatches",
+                  "airfryers", "cookers", "microwaves"]
 
 
 def _norm(text: str) -> str:
@@ -101,8 +103,13 @@ KINDS = {
     "tablets": ("tablet", "ipad"),
     "headphones": ("headphone", "headphones", "earbuds", "earbud", "earphones", "earphone", "headset"),
     "smartwatches": ("smartwatch", "smart watch", "watch", "smart band", "fitness band"),
+    "airfryers": ("air fryer", "air fryer oven", "airfryer"),
+    "cookers": ("gas cooker", "gas stove", "stove", "cooking range", "electric cooker"),
+    "microwaves": ("microwave", "microwave oven"),
 }
+MIXED = {"home", "appliances", "electronics", "flash"}
 _KIND_RE = {c: re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + r")s?\b") for c, words in KINDS.items()}
+_KIND_RE["cookers"] = re.compile(_KIND_RE["cookers"].pattern + r"|^cookers?$")  # (not a rice or a pressure cooker)
 _CPU = re.compile(r"\b(?:core\s*)?(i[3579])\b|\b(ultra\s*[3579])\b|\b(ryzen\s*[3579])\b|\b(celeron|pentium)\b"
                   r"|\b(snapdragon\s*x(?:\s*(?:elite|plus))?)\b", re.I)
 _APPLE_CHIP = re.compile(r"\b(m[1-5])(?:\s+(pro|max))?\b", re.I)  # only in a MacBook / iMac title
@@ -114,6 +121,8 @@ def section(category: str, attrs: dict) -> str | None:
     """The section a price list row belongs in: its own store section when what it is fits there, else the section
     that fits it ("monitor" read from laptops pages fits none: no product page), its own when the kind is unknown."""
     kind = _norm((attrs or {}).get("kind"))
+    if kind and category in MIXED:  # a store's page of several kinds ("home"): a kettle stays there, an air fryer doesn't
+        return next((c for c, words in KINDS.items() if kind in words), category)
     if not kind or category not in KINDS or _KIND_RE[category].search(kind):
         return category
     return next((c for c, rx in _KIND_RE.items() if rx.search(kind)), None)
@@ -138,6 +147,15 @@ def product_key(attrs: dict, title: str = "", category: str = "") -> tuple[str, 
     if not isinstance(attrs, dict) or attrs.get("accessory"):
         return None
     brand, line, size = (str(attrs.get(k) or "").strip() for k in ("brand", "line", "size"))
+    if category in catalog.CODE_KINDS and (code := catalog.model_code(title)):
+        # a TV or an appliance is its maker's code: the same in every store, while what the stores (and the LLM) call it
+        # isn't ("Class Mini LED UHD 4K Smart TV 65 inch" put several Samsung models on one page)
+        brand = catalog.maker_of(title) or brand
+        if brand and named_model(brand, code):
+            size = catalog.main_size(title, category) or size
+            inches = size if category == "tvs" and size.split(" ")[0] not in code else ""  # ("QNED85": several sizes)
+            return (re.sub(r"[^a-z0-9]+", "-", f"{_norm(brand)} {catalog.code_key(code).lower()} {inches.lower()}").strip("-")[:90],
+                    " ".join(x for x in (brand, code.upper(), size) if x)[:120])
     if not brand or not line:
         return None
     if _norm(line).startswith(_norm(brand) + " "):  # "Samsung Galaxy A56" given as the line too
@@ -300,7 +318,7 @@ def spread(ranked: list[dict], limit: int) -> list[dict]:
             # (live 2026-12-11: no laptop under 33,000 on /p while the list had new ones from 13,999)
             cheap = sorted(band, key=_low)
             picks = []
-            for i in range(PER_BAND):
+            for i in range(PER_BAND_IN.get(section, PER_BAND)):
                 pool = band if i % 2 == 0 else cheap
                 g = next((g for g in pool if g["slug"] not in picks), None)
                 if g:
@@ -332,6 +350,87 @@ def cheapest_per_store(ranked: list[dict]) -> list[str]:
     return [slug for slugs in by_store.values() for slug in slugs]
 
 
+SHELF_PER_PAGE = 3       # offers of the shelf's stores (app/shelf.py) that may join a product's page, cheapest first
+SHELF_WITHIN = (0.6, 1.5)  # ... priced within this share of the product's own offers (two sold together, a typo)
+
+
+def _net(title: str) -> str:
+    """The network a phone's title names: '5g', '4g' or ''. The same name in 4G and 5G is two phones (Galaxy A17)."""
+    t = (title or "").lower()
+    return ("5g" if re.search(r"\b5g\b", t) else "4g" if re.search(r"\b(?:4g|lte)\b", t) else
+            "wifi" if re.search(r"\bwi-?fi\b", t) else "")
+
+
+_GPU = re.compile(r"\b(?:rtx|gtx|rx|arc)\s*-?\s*([a-z]?\d{3,4}(?:\s*(?:ti|super|xt))?)\b", re.I)
+
+
+def _build_of(title: str) -> tuple[str, str]:
+    """A laptop title's graphics card and memory ('' when it doesn't say): another one is another laptop."""
+    gpu, ram = _GPU.search(title or ""), _RAM.search(title or "")
+    return (re.sub(r"\s", "", gpu.group(1).lower()) if gpu else "", (ram.group(1) or ram.group(2)) if ram else "")
+
+
+def _same_name(slug: str) -> str:
+    """A page address for comparing: some stores write 'Xiaomi Redmi A7', others 'Redmi A7'."""
+    return same_page(re.sub(r"^(?:xiaomi|apple)-(?=redmi|poco|iphone|ipad)", "", slug))
+
+
+def shelf_offers(g: dict) -> list[Product]:
+    """The shelf's offers of a product that gets a page: the many smaller stores whose full lists are read ahead of
+    time (app/shelf.py). They were found in searches only, so a page said "cheapest" of six stores while one of thirty
+    others sold it for less (2027-01-02). An offer joins only when our own reading of its title gives this very page's
+    address, and like every offer it is then opened on its store page before its price is shown."""
+    if is_used({"slug": g["slug"]}) or not g["rows"] or g["category"] not in {**catalog.SECTION_KINDS, **catalog.CODE_KINDS}:
+        return []
+    titles = [r.get("title") or "" for r in g["rows"]]
+    prices = sorted(r["price"] for r in g["rows"])
+    mid = prices[len(prices) // 2]
+    codes = {c for t in titles if (c := catalog.model_code(t))} if g["category"] in catalog.CODE_KINDS else set()
+    line = _named_line({"name": g["name"], "brand": g.get("brand")})
+    keys = {catalog.code_key(c) for c in codes}  # ("GTF402SBAN" is "GTF-402SBAN" in another shop's title)
+    texts = sorted(codes | keys | {re.sub(r"^([A-Z]+)(?=\d)", r"\1 ", k) for k in keys})
+    texts = texts or [f"{line} {_size(g.get('size') or '')}".strip()]
+    have, nets = {r["url"] for r in g["rows"]}, {n for t in titles if (n := _net(t))}
+    out: dict[str, Product] = {}
+    for text in texts:
+        if not shelf.model_words(shelf.words(text)):
+            continue
+        found = shelf.find(text, minp=mid * SHELF_WITHIN[0], maxp=mid * SHELF_WITHIN[1])
+        # a page whose titles don't say: the network all the shelf's titles that do say agree on, else only those silent too
+        said = nets or (set() if g["category"] == "tablets" else {n for p in found if (n := _net(p.title))})
+        for p in found:
+            attrs = catalog.guess_attrs(p.title, g["category"])
+            key = attrs and product_key(attrs, p.title, g["category"])
+            if (p.url in have or not key or _same_name(key[0]) != _same_name(g["slug"]) or said_used(p.title)
+                    or other_size(p.title, g.get("size") or "")
+                    or not codes and _net(p.title) and (len(said) > 1 or _net(p.title) not in said)
+                    or g["category"] == "laptops" and _build_of(p.title) not in {_build_of(t) for t in titles}):
+                continue
+            out.setdefault(p.url, p)
+    per_store: Counter = Counter(r["store"] for r in g["rows"])
+    picked = []
+    for p in sorted(out.values(), key=lambda p: p.price):
+        if per_store[p.store] < 1 and len(picked) < SHELF_PER_PAGE:
+            per_store[p.store] += 1
+            picked.append(p)
+    return picked
+
+
+def with_shelf(todo: list[dict]) -> list[dict]:
+    """The products that get a page, each with the shelf's offers of it beside its own rows (the cheapest are kept)."""
+    for g in todo:
+        try:
+            more = shelf_offers(g)
+        except Exception:  # (the file being replaced: this build goes on without it)
+            log.exception("product pages: the shelf wasn't read")
+            return todo
+        if more:
+            g["rows"] = sorted(g["rows"] + [{"store": p.store, "title": p.title, "price": p.price, "url": p.url, "image": p.image,
+                                             "old_price": p.old_price} for p in more], key=lambda r: r["price"])[:OFFERS_PER_PAGE]
+            g["shelf"] = sum(r["url"] in {p.url for p in more} for r in g["rows"])
+    return todo
+
+
 async def build(limit: int = MAX_PAGES) -> dict:
     """Opens the offers of the top products on their store pages and saves each product's page with the offers whose
     page showed a price just now."""
@@ -341,7 +440,7 @@ async def build(limit: int = MAX_PAGES) -> dict:
     # (live 2026-12-12/13: groups() on the loop froze the server, Render's health check failed every 4 minutes and the
     # instance was killed, then the clock ran the same overdue job again after the restart). The rows come one at a
     # time: only those that get a page are kept (the whole list as dicts ran the server out of memory, 2026-12-22)
-    todo = await asyncio.to_thread(lambda: spread(groups(db.catalog_since_iter(mk, since)), limit))
+    todo = await asyncio.to_thread(lambda: with_shelf(spread(groups(db.catalog_since_iter(mk, since)), limit)))
     picks, owner = [], {}
     sizes = {g["slug"]: g.get("size") or "" for g in todo}
     for g in todo:
@@ -377,6 +476,7 @@ async def build(limit: int = MAX_PAGES) -> dict:
             "cheapest": {c: [f"{s} {lo:.0f}{'' if ok else ' (no checked offer)'}" for lo, s, ok in sorted(v)[:4]]
                          for c, v in cheap.items()},
             "products": len(todo), "with_offers": made, "offers": len(shown), "sold_out": gone, "candidates": len(picks),
+            "from_shelf": sum(g.get("shelf") or 0 for g in todo),
             "by_store": {st: f"{ok[st]}/{n}" for st, n in tried.most_common()}}
 
 

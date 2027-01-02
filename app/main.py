@@ -29,8 +29,11 @@ from urllib.parse import quote, quote_plus, urlparse
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi import Path as UrlPart
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -3054,6 +3057,57 @@ def _need_user(request: Request) -> dict:
     return user
 
 
+# A wrong or an old link opened by a person: a page that says so and leads on, not {"detail": "Not Found"}. Programs
+# (the app, our scripts) still get the JSON; search engines get the same status with "noindex".
+_NO_404_PAGE = ("/api/", "/img", "/sp-img", "/go", "/admin", "/app/", "/email/")
+
+
+def _wants_page(request: Request) -> bool:
+    return (request.method == "GET" and "text/html" in request.headers.get("accept", "")
+            and not request.url.path.startswith(_NO_404_PAGE))
+
+
+def _missing_html(path: str, site: str) -> str:
+    """"This page isn't here", in the address's language, with a search for the product its address names."""
+    from html import escape as e
+    en = path == "/en" or path.startswith("/en/")
+    m = re.fullmatch(r"(?:/en)?/p/([a-z0-9-]{3,100})", path)
+    name = m.group(1).removesuffix(pages.USED_END).replace("-", " ").strip() if m else ""
+    def L(ar, eng):
+        return eng if en else ar
+    again = (f'<p><a class="btn404" href="/?q={quote(name)}{"&lang=en" if en else ""}">'
+             f'{L("دوّر على", "Search every store for")} <b dir="ltr">{e(name)}</b>{L(" في كل المتاجر", "")}</a></p>' if name else "")
+    links = [("/deals", "عروض النهارده", "Today's deals"), ("/p", "أسعار الموبايلات والأجهزة", "Phone and appliance prices"),
+             ("/brands", "براندات لبس مصرية", "Egyptian clothing brands")]
+    body = again + '<div class="plist g404">' + "".join(
+        f'<a href="{"/en" if en else ""}{to}"><span>{L(ar, eng)}</span></a>' for to, ar, eng in links) + "</div>"
+    head = INDEX_STYLE + ('<meta name="robots" content="noindex"><style>.btn404{display:inline-block;background:var(--accent);color:var(--on);'
+                          'border-radius:12px;padding:12px 18px;text-decoration:none;font-weight:600}.g404{margin:16px 0 24px}</style>')
+    page = _shell_en("", site, head) if en else _shell("", site, head)
+    title = L("الصفحة دي مش موجودة", "This page isn't here")
+    return (page.replace("{TITLE}", f"{title} | Catchna").replace("{DESC}", title).replace("{H1}", title)
+            .replace("{LEAD}", L("ممكن اللينك يكون اتكتب غلط أو المنتج مابقاش متاح في المتاجر. كمّل من هنا:",
+                                 "The link may be mistyped, or the product isn't sold any more. Carry on from here:"))
+            .replace("{BODY}", body))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def _http_error(request: Request, exc: StarletteHTTPException):
+    if exc.status_code in (404, 410) and _wants_page(request):
+        return Response(_missing_html(request.url.path, _site(request)), status_code=exc.status_code,
+                        media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def _bad_address(request: Request, exc: RequestValidationError):
+    """"/p/Galaxy A56": an address no page can have (the same page as a missing one)."""
+    if _wants_page(request):
+        return Response(_missing_html(request.url.path, _site(request)), status_code=404,
+                        media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.get("/api/suggestions")
 async def suggestions():
     """Request ideas for the empty page, made from what's trending now ({} = the page keeps its own examples)."""
@@ -5971,7 +6025,8 @@ PRODUCTS_STYLE = """<style>
 </style>"""
 
 _CATEGORY_ICON = {"phones": "📱", "tvs": "📺", "washers": "🧺", "fridges": "🧊", "laptops": "💻", "acs": "❄️",
-                  "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚", "shoes": "👟"}
+                  "tablets": "📱", "headphones": "🎧", "smartwatches": "⌚", "airfryers": "🍟", "cookers": "🔥",
+                  "microwaves": "🍲", "shoes": "👟"}
 
 
 def _pic(url: str | None, alt: str = "", icon: str = "🛍️", ours: bool = False) -> str:
@@ -6686,7 +6741,7 @@ more.addEventListener('click',function(){limit+=PAGE;render(true);});
 try{var seen=JSON.parse(localStorage.getItem('dealsSeen')||'null');
 if(seen&&seen.length){var had={};seen.forEach(function(u){had[u]=1;});cards.forEach(function(c){if(!had[c.dataset.u]&&!c.dataset.new){
 c.dataset.new='1';var pic=c.querySelector('.pic');if(pic)pic.insertAdjacentHTML('beforeend','<b class="nw">🆕 جديد</b>');}});}
-localStorage.setItem('dealsSeen',JSON.stringify(cards.map(function(c){return c.dataset.u;}).slice(0,500)));}catch(e){}
+localStorage.setItem('dealsSeen',JSON.stringify(cards.map(function(c){return c.dataset.u;}).slice(0,3000)));}catch(e){}
 var fresh=cards.filter(function(c){return c.dataset.new;}).length;
 if(fresh){nb.hidden=false;nb.querySelector('span').textContent='('+fresh.toLocaleString('ar-EG')+')';}
 nb.addEventListener('click',function(){st.fresh=st.fresh?'':'1';render();});

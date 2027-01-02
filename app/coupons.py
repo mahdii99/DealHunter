@@ -378,4 +378,11 @@ def current() -> list[dict]:
         seen.add(key)
         out.append({**c, "link": link, "store_name": store_name(c["store"]), "from": source_label(c["source"]),
                     "bank": bank_of(c["code"], c["title"])})
-    return out
+    # the codes anyone can use first, one of each store in turn; the ones for one bank's cards after them
+    # (live 2027-01-02: the page opened with three codes for two banks' gold cards)
+    turn: dict[tuple, int] = {}
+    def place(c: dict) -> tuple:
+        k = (bool(c["bank"]), c["store"])
+        turn[k] = turn.get(k, 0) + 1
+        return k[0], turn[k]
+    return [c for _, c in sorted(((place(c), c) for c in out), key=lambda x: x[0])]

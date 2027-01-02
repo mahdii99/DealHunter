@@ -6508,6 +6508,11 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
                              abs(_paid(p) - ref) if ref else 0))
     if lettered_model(eng.split()) or _WANTS_USED.search(_fold(request)):
         # an old model, wanted used: its nearest choices are the cheapest ones, not this year's "Max" (live 2026-12-27)
+        if not ref and not lettered_model(eng.split()):
+            # none of it found, so no price to be near: only the same line ("S22 Ultra": the S phones and the Ultras),
+            # never the brand's cheapest phones (live 2027-01-02: a new Galaxy A07s at 8,803 for a used S22 Ultra)
+            line = _model_letters(eng)
+            near = [p for p in near if wants & set(english_words(p.title).split()) or line & _model_letters(english_words(p.title))]
         near.sort(key=_paid)
         if not ref and lettered_model(eng.split()):  # none of it found: this year's phones at 5 times its price are no
             near = []  # choice for who wants it (live 2026-12-27: from 58,490 for an XS Max that sells around 12,000)
@@ -6524,6 +6529,11 @@ async def _other_models_instead(raw: str, request: str, minp, maxp, options: str
     out = [_mark_other_size(p, got_of[id(p)], eng) for p in same if fits(p) and id(p) in got_of]
     out += [_mark_other_model(p) for p in others if fits(p)]
     return out[:most or OTHER_MODELS_MAX]
+
+
+def _model_letters(eng: str) -> set[str]:
+    """The letters of the model numbers a text names: 's22 ultra' -> {'s'}, 'note 14' and '128gb' -> none."""
+    return {m.group(1) for w in eng.split() if (m := re.fullmatch(r"([a-z]{1,2})\d{1,3}[a-z]?", w))}
 
 
 async def _nothing3() -> tuple[list, list, int]:

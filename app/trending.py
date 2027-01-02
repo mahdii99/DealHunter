@@ -13,7 +13,7 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from . import catalog, db, llm, market, websearch
+from . import catalog, db, llm, market, shelf, websearch
 
 log = logging.getLogger("uvicorn.error")
 REFRESH = 12 * 3600   # new ideas twice a day
@@ -29,8 +29,8 @@ RETRY = 1800
 
 # ideas made by an older recipe are not shown again (v1 copied web titles: "فيب نكهات مبيعًا في مصر"; v2 read our own
 # checks' searches as shoppers' and showed "موبايل Nubia Z70 Ultra سعر"; v3 sent shoppers' own words to the LLM and
-# could echo one person's search)
-VERSION = 4
+# could echo one person's search; v4 put a bare made-up price after a model: "آيفون ١٥ برو ٣٠٠٠", live 2027-01-02)
+VERSION = 5
 
 PROMPT = """You pick the {n} example requests shown under the search box of a price-comparison site (and its phone
 app) for shoppers in {country}. Today is {today}. A shopper taps one and the site searches the online stores for the
@@ -48,7 +48,9 @@ They must be what people in {country} are looking for RIGHT NOW, so a shopper fe
   Mother's Day, Valentine's, summer, winter...), only if they are within about a month of today.
 Rules: each one is a short natural request in correct Egyptian Arabic, written the way a shopper would type it in a
 search box (e.g. "هدية لأمي في حدود ٥٠٠", "سخان كهربا ٥٠ لتر رخيص", "ايفون ١٧ برو ماكس ٢٥٦", "دفاية للشتا"),
-at most 40 characters, with a budget only when it helps. Never filler or headline words ("سعر", "أسعار", "عرض",
+at most 40 characters. A budget only on a general request (a gift, a kind of product), always with its words ("في
+حدود ٥٠٠"), never on a brand or a model and never as a bare number ("آيفون ١٥ برو ٣٠٠٠" is wrong): prices here are
+real and a shopper laughs at an impossible one. Never filler or headline words ("سعر", "أسعار", "عرض",
 "عروض", "سعر خاص", "سعر مخفض", "الأكثر مبيعًا", "مميزة", "في مصر", "أونلاين") and never a kind word in front of a
 model name ("موبايل Infinix ..." -> "انفينكس نوت ٥٠"): the site already finds the best price. Never services,
 courses, subscriptions, vapes or tobacco, medicines, or anything not sold as a product in those stores.
@@ -71,6 +73,40 @@ Keep the order. Reply JSON: {{"ideas": [{{"ar": "...", "en": "...", "kind": "...
 
 def _ok(x) -> bool:
     return isinstance(x, str) and 2 <= len(x.strip()) <= MAX_LEN
+
+
+# a bare round number at the end ("... ٣٠٠٠"): a price nobody labelled, and "256", "5060" (storage, a model) aren't
+_BARE_PRICE = re.compile(r"(?<=\S)\s+(?!(?:2000|3000)\s*(?:w|watt|وات))(?:[3-9]00|[1-9]\d{1,3}00|[1-9]\d{0,2},\d00)\s*"
+                         r"(?:egp|le|l\.e\.?|جنيه|جنيها|ج\.?م?)?\s*$", re.I)
+_SAID_BUDGET = re.compile(r"\s*(?:في\s*حدود|فى\s*حدود|تحت|لحد|أقل\s*من|اقل\s*من|حوالي|بحوالي|ميزانية|بميزانية|under|below|up\s*to|around|"
+                          r"about|for\s*under|within|less\s*than)\s*[\d,.]+\s*(?:k|الف|ألف|آلاف|الاف|egp|le|جنيه|ج\.?م?)*\s*"
+                          r"(?:egp|جنيه|ج\.م)?\s*$", re.I)
+_EASTERN = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _real_price(idea: dict) -> dict:
+    """An idea without a price the shopper would laugh at: a bare number at its end goes, and so does a budget under the
+    cheapest one of that product in the stores' lists we keep (app/shelf.py), or one on a brand or a model those
+    lists can't confirm."""
+    from . import agent, query  # (agent is heavy and imports much of the app)
+    ar, en = idea["ar"], idea.get("en") or ""
+    plain = ar.translate(_EASTERN)
+    if m := _BARE_PRICE.search(plain):
+        if not _SAID_BUDGET.search(plain):
+            en_plain = _BARE_PRICE.search(en)
+            return {**idea, "ar": ar[:m.start()].strip(), "en": (en[:en_plain.start()] if en_plain else en).strip() or None}
+    m = _SAID_BUDGET.search(plain)
+    top = agent.budget_in(plain)[1] if m else None
+    if not m or not top:
+        return idea
+    text = agent._shelf_text(en) or agent._shelf_text(plain[:m.start()])
+    words = shelf.words(text)
+    named = bool(shelf.model_words(words)) or any(w in query.BRANDS for w in words)
+    found = shelf.find(text) if words else []
+    if (found[0].price > top) if found else named:
+        cut = _SAID_BUDGET.search(en) or _BARE_PRICE.search(en)
+        return {**idea, "ar": ar[:m.start()].strip(), "en": (en[:cut.start()] if cut else en).strip() or None}
+    return idea
 
 
 def _kinds() -> dict[str, str]:
@@ -170,7 +206,8 @@ async def _make(mk: str) -> dict | None:
     review = REVIEW.format(country=m.country_en, kinds=", ".join(kinds),
                            ideas=json.dumps(ideas, ensure_ascii=False))
     ideas = _ideas(await llm.ask_json(review, timeout=15, budget=25, prefer="strong", step="trending"))
-    ideas = [i for i in ideas if i["ar"] not in hidden][:MADE]
+    ideas = await asyncio.to_thread(lambda: [_real_price(i) for i in ideas])
+    ideas = [i for i in ideas if _ok(i["ar"]) and i["ar"] not in hidden][:MADE]
     if len(ideas) < 3:
         return None
     ar, en = _pairs(_mixed(ideas))

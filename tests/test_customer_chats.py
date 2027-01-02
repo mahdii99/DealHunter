@@ -550,3 +550,16 @@ def test_new_phones_are_no_alternative_to_an_old_model_nobody_has(monkeypatch):
     got = asyncio.run(agent._other_models_instead("ايفون XS Max", "ايفون XS Max مستعمل", None, None, found=[]))
     assert got == []
     assert is_accessory("Apple D Lito Iphone 11 Pro Max Screen Privacy Orginal")
+
+
+def test_a_used_flagship_never_gets_the_brands_cheapest_phones_instead(monkeypatch):
+    """Live 2027-01-02: a used S22 Ultra, none found, was answered with a new Galaxy A07s at 8,803."""
+    ps = [Product(store="Amazon.eg", title=t, price=c, url=f"https://www.amazon.eg/dp/{i}", trusted=True) for i, (t, c) in enumerate([
+        ("Samsung Galaxy A07s 64GB", 8803), ("Samsung Galaxy S26 Ultra 256GB", 69900), ("Samsung Galaxy S24 FE 256GB", 24500)])]
+    monkeypatch.setattr(agent, "_shelf_offers", lambda *a, **k: [])
+
+    async def checked(picks, *a, **k):
+        return picks, [], 0
+    monkeypatch.setattr(agent, "checked_only", checked)
+    got = asyncio.run(agent._other_models_instead("سامسونج S22 الترا مستعمل", "سامسونج S22 الترا مستعمل", None, None, found=ps))
+    assert [p.price for p in got] == [24500, 69900]

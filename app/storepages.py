@@ -23,10 +23,15 @@ TOP_CHEAPEST = 24    # products where it's the cheapest, shown on its page
 TOP_DEALS = 24       # its deals shown on its page
 
 
+_SUBDOMAINS = {"eg", "egypt", "shop", "store", "ar", "en", "m", "online"}
+
+
 def slug_of(domain: str) -> str:
     """'btech.com' -> 'btech', 'jumia.com.eg' -> 'jumia', 'dreamstores-eg.com' -> 'dreamstores-eg'."""
     host = re.sub(r"^www\.", "", (domain or "").lower())
-    first = host.split(".")[0]
+    parts = host.split(".")
+    # 'eg.feel22.com' -> 'feel22': a country or shop subdomain isn't the store's name ("/stores/eg", live 2027-01-02)
+    first = parts[1] if len(parts) > 2 and parts[0] in _SUBDOMAINS else parts[0]
     return re.sub(r"[^a-z0-9-]", "", first) or re.sub(r"[^a-z0-9-]", "-", host)
 
 
