@@ -111,3 +111,23 @@ def test_offers_checked_after_the_cap_reach_the_shopper_before_the_end(monkeypat
     assert [(e["type"], len((e.get("data") or {}).get("results") or [])) for e in events] == [
         ("partial", 1), ("done", 1), ("done", 2), ("update", 3)]
     assert all(e["data"].get("pending") for e in events[1:3])
+
+
+def test_background_work_rests_while_the_event_loop_is_late(monkeypatch):
+    """Live 2027-01-02 11:05 UTC: the health check waited behind page parsing and Render restarted the server."""
+    import asyncio
+    import time
+
+    from app import llm
+    monkeypatch.setattr(llm, "LATE_REST", 0.8)
+
+    async def took(background):
+        token = llm.background() if background else None
+        t = time.monotonic()
+        llm.LOOP_LATE["at"] = t
+        await llm.shopper_first()
+        if token:
+            llm.background_end(token)
+        return time.monotonic() - t
+    monkeypatch.setitem(llm.LOOP_LATE, "at", -1e9)
+    assert asyncio.run(took(False)) < 0.3 <= 0.7 < asyncio.run(took(True)) < 3

@@ -111,7 +111,18 @@ async def shopper_first() -> None:
     while _LIVE > 0 and waited < SHOPPER_FIRST_WAIT:
         await asyncio.sleep(0.5)
         waited += 0.5
+    while time.monotonic() - LOOP_LATE["at"] < LATE_REST and waited < SHOPPER_FIRST_WAIT + LATE_WAIT:
+        await asyncio.sleep(0.5)
+        waited += 0.5
     await memory_room()
+
+
+# When the event loop last ran late (main._watch_event_loop): background work starts no new page for LATE_REST seconds
+# after it, LATE_WAIT at most, so the requests that waited are answered first. On 2027-01-02 11:05 UTC a page of 40
+# pictures came while the deals' pages were being checked, and Render's health check waited over 5 s: restarted.
+LOOP_LATE = {"at": -1e9}
+LATE_REST = 3
+LATE_WAIT = 20
 
 
 MEMORY_SOFT_MB = float(os.getenv("MEMORY_SOFT_MB", "400"))  # the free server has 512 MB: background work waits above
