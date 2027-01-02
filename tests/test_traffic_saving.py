@@ -224,4 +224,29 @@ def test_pages_are_counted_as_the_edge_packs_them(monkeypatch):
     size = len(TestClient(main.app).get("/about").content)
     assert abs(main._PLAIN_SENT[0] - size) < 5_000 and size > 1_000
     main._PLAIN_SENT[0] = 50_000_000
-    assert 59 < main.billed_mb() < 61
+    assert 64 < main.billed_mb() < 66
+
+
+def test_link_checkers_and_previews_get_only_what_they_need():
+    client = TestClient(main.app)
+    page = client.get("/about", headers={"user-agent": CHROME})
+    r = client.head("/about", headers={"user-agent": CHROME})
+    assert r.status_code == 200 and not r.content and r.headers["content-type"] == page.headers["content-type"]
+    assert client.head("/no-such-page").status_code == 404
+    assert client.head("/go?u=x").status_code == 405  # (would count as a click)
+    r = client.get("/about", headers={"user-agent": "facebookexternalhit/1.1"})
+    assert r.status_code == 200 and "og:title" in r.text and "<title>" in r.text
+    assert r.text.endswith("</head><body></body></html>") and len(r.content) < len(page.content)
+    assert client.get("/robots.txt", headers={"user-agent": "WhatsApp/2"}).text == client.get("/robots.txt").text
+    assert client.get("/health", headers={"user-agent": "WhatsApp/2"}).json() == {"ok": True}
+
+
+def test_one_address_walking_the_filter_pages_waits(monkeypatch):
+    monkeypatch.setattr(main, "FILTER_PAGES_AN_HOUR", 3)
+    monkeypatch.setattr(main, "_FILTER_PAGES", {"hour": 0})
+    client = TestClient(main.app)
+
+    def ask(path, agent=CHROME, ip="5.5.5.5"):
+        return client.get(path, headers={"user-agent": agent, "x-forwarded-for": ip}).status_code
+    assert [ask(f"/compare?s={i}") == 429 for i in range(5)] == [False] * 3 + [True] * 2
+    assert ask("/compare?s=9", GOOGLE) != 429 and ask("/compare?s=9", ip="6.6.6.6") != 429 and ask("/about") == 200
