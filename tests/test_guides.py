@@ -65,3 +65,11 @@ def test_guide_pages_and_sitemap(tmp_path, monkeypatch):
     finally:
         main._PRICE_INDEX.clear()
         db.close()
+
+
+def test_the_ramadan_guide_takes_each_kind_in_turn():
+    def sec(name, *prices):
+        return {"items": [{"slug": f"{name}-{p}", "name": name, "price": p, "stores": 1} for p in prices]}
+    index = {"airfryers": sec("airfryer", 3000, 4000, 5000), "cookers": sec("cooker", 9000), "fridges": sec("fridge", 20000)}
+    got = [i["slug"] for i in guides.items_for(guides.get("ramadan-kitchen"), index)]
+    assert got == ["airfryer-3000", "cooker-9000", "fridge-20000", "airfryer-4000", "airfryer-5000"]

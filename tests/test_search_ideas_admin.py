@@ -137,3 +137,21 @@ def test_owner_idea_without_english_is_translated(monkeypatch):
         raise llm.LLMError(details="busy")
     monkeypatch.setattr(llm, "ask_json", busy)
     assert asyncio.run(trending.to_english("دفاية")) == ""
+
+
+def test_an_idea_never_carries_an_impossible_price(monkeypatch):
+    """Live 2027-01-02: the home page suggested "آيفون ١٥ برو ٣٠٠٠" and a 55-inch Samsung TV at 10,000."""
+    from app import shelf
+    from app.models import Product
+    stock = {"blender": 900.0, "samsung tv": 14000.0}
+    monkeypatch.setattr(shelf, "find", lambda text, **k: [
+        Product(store="s", title=t, price=p, url="https://s/1") for t, p in stock.items()
+        if all(w in text for w in t.split())][:1])
+    real = lambda ar, en="": (lambda i: (i["ar"], i["en"] or ""))(trending._real_price({"ar": ar, "en": en, "kind": "tvs"}))
+    assert real("آيفون ١٥ برو ٣٠٠٠", "iPhone 15 Pro 3000") == ("آيفون ١٥ برو", "iPhone 15 Pro")
+    assert real("تلفزيون سامسونج 55 بوصة ١٠٠٠٠", 'Samsung 55" TV 10000') == ("تلفزيون سامسونج 55 بوصة", 'Samsung 55" TV')
+    assert real("تلفزيون سامسونج تحت ١٠٠٠٠", "samsung tv under 10000") == ("تلفزيون سامسونج", "samsung tv")
+    for ar, en in (("هدية لأمي في حدود ٥٠٠", "Gift for mom around 500"), ("خلاط تحت ١٥٠٠", "blender under 1500"),
+                   ("ايفون ١٧ برو ماكس ٢٥٦", "iPhone 17 Pro Max 256"), ("كارت RTX 5060", "RTX 5060"),
+                   ("سخان كهربا ٥٠ لتر رخيص", "cheap 50 liter heater")):
+        assert real(ar, en) == (ar, en)

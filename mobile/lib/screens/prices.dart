@@ -32,6 +32,9 @@ const _icons = <String, IconData>{
   'tablets': Icons.tablet_mac_rounded,
   'headphones': Icons.headphones_rounded,
   'smartwatches': Icons.watch_outlined,
+  'airfryers': Icons.outdoor_grill_outlined,
+  'cookers': Icons.local_fire_department_outlined,
+  'microwaves': Icons.microwave_outlined,
 };
 
 List<Map<String, dynamic>> _maps(dynamic v) =>

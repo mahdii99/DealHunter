@@ -244,3 +244,61 @@ def test_a_category_that_does_not_answer_is_reported_and_the_rest_are_read(monke
     said = capsys.readouterr().out
     assert ("3 pages not read: no answer https://p.eg/en/tvs?page=1; 404 https://p.eg/en/gone?page=1; "
             "no products in 29 chars (Are you human?) https://p.eg/en/wall?page=1") in said
+
+
+# ---- the shelf's stores on the price pages (2027-01-02) ----
+def _shelf_file(tmp_path, monkeypatch, items):
+    import time as _t
+    path = str(tmp_path / "s.db")
+    c = shelf.create(path)
+    for dom in {d for d, *_ in items}:
+        c.execute("INSERT INTO shops VALUES(?,?,?,?)", (dom, 100, "", "woo"))
+    for dom, title, price in items:
+        shelf.add(c, dom, [Product(store=dom, title=title, price=price, url=f"https://{dom}/p/{abs(hash(title))}")])
+    c.execute("INSERT INTO info VALUES('built', ?)", (str(_t.time()),))
+    c.commit()
+    c.close()
+    monkeypatch.setattr(shelf, "PATH", path)
+    monkeypatch.setattr(shelf, "_state", {"looked": 0.0, "etag": "", "built": 0.0})
+
+
+def _group(slug, name, cat, title, price, size=""):
+    return {"slug": slug, "name": name, "brand": name.split()[0], "category": cat, "size": size, "stores": 1,
+            "rows": [{"store": "Big", "title": title, "price": price, "url": "https://big/1", "image": ""}]}
+
+
+def test_a_price_page_gets_the_shelfs_stores_of_the_very_same_product(tmp_path, monkeypatch):
+    from app import pages
+    _shelf_file(tmp_path, monkeypatch, [
+        ("wazen.eg", "iPhone 16 128GB", 58500), ("kimostore.net", "iPhone 16 Pro 128GB", 60000),
+        ("ahw.store", "iPhone 16 256GB", 59000), ("softlink-eg.com", "Used iPhone 16 128GB", 45000),
+        ("elghazawy.com", "LG 401L No Frost Refrigerator GTF-402SBAN Silver", 30000),
+        ("aghezty.com", "LG Refrigerator, 450 L, Silver - GTF452SVAN", 31000)])
+    phone = _group("apple-iphone-16-128gb", "Apple iPhone 16 128GB", "phones", "Apple iPhone 16 128GB Black", 60799, "128GB")
+    assert [p.price for p in pages.shelf_offers(phone)] == [58500]
+    fridge = _group("lg-gtf402sban", "LG GTF402SBAN 401L", "fridges", "LG Refrigerator No Frost 401L - GTF402SBAN", 33000, "401L")
+    got = pages.with_shelf([fridge])[0]
+    assert [r["price"] for r in got["rows"]] == [30000, 33000] and got["shelf"] == 1
+
+
+def test_a_4g_phone_page_never_takes_the_5g_one(tmp_path, monkeypatch):
+    from app import pages
+    _shelf_file(tmp_path, monkeypatch, [("wazen.eg", "Samsung Galaxy A17 5G 128GB 6GB RAM", 13000),
+                                        ("ahw.store", "Samsung Galaxy A17 4G 128GB 6GB RAM", 12500)])
+    g = _group("samsung-galaxy-a17-128gb", "Samsung Galaxy A17 128GB", "phones", "Samsung Galaxy A17 LTE 128GB", 13500, "128GB")
+    assert [p.price for p in pages.shelf_offers(g)] == [12500]
+    g["rows"][0]["title"] = "Samsung Galaxy A17 128GB"  # (it doesn't say which, and the shops sell both)
+    assert pages.shelf_offers(g) == []
+
+
+def test_an_appliance_is_its_makers_code_in_every_store():
+    from app import catalog, pages
+    a = pages.product_key({"brand": "LG", "line": "No Frost"}, "LG Refrigerator, No Frost, 450 L - GTF452SVAN", "fridges")
+    b = pages.product_key({"brand": "lg"}, "ثلاجة إل جي 450 لتر GTF-452SVAN", "fridges")
+    assert a[0] == b[0] == "lg-gtf452svan" and a[1] == "LG GTF452SVAN 450L"
+    for title in ("LG 1.5HP Split AC R410A 220V", "Toshiba Washing Machine 8KG 1400RPM", "TV 3840x2160 HDR10 65inch",
+                  "Haier Cool-12 AC"):
+        assert catalog.model_code(title) is None
+    assert catalog.guess_attrs("Lenovo L24 24 inch شاشة كمبيوتر L24E410AB", "tvs") is None
+    assert catalog.guess_attrs("Samsung Twins Refrigerator RB34C671ES9 RR39", "fridges") is None
+    assert catalog.guess_attrs("Aura Split AC 5 HP Cool Heat AGE-36HP-DN", "acs")["size"] == "5HP"

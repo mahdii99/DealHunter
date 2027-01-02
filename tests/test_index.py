@@ -268,7 +268,9 @@ def test_titles_from_the_stores_sections_are_read_with_no_llm():
     assert g("Samsung Odyssey G5 27 inch Gaming Monitor", "laptops") is None  # another kind on a laptops page
     assert g("HP Laptop Bag 15.6", "laptops") is None  # an accessory
     assert g("Lenovo Laptop 15.6 inch", "laptops") is None  # no model line: not one product
-    assert g("Toshiba 55 Inch Smart TV 55C350", "tvs") is None  # size first, model last: left to the LLM
+    tv = g("Toshiba 55 Inch Smart TV 55C350", "tvs")  # size first, the maker's code last: the code is the model
+    assert (tv["brand"], tv["line"], tv["size"], tv["kind"]) == ("Toshiba", "55C350", "55 inch", "tv")
+    assert g("Toshiba 55 Inch Smart TV", "tvs") is None  # no code: left to the LLM
 
 
 def test_cheap_laptops_the_llm_never_read_are_found_for_a_budget(monkeypatch):
@@ -425,3 +427,14 @@ def test_the_price_pages_top_joins_whatever_the_planner_suggested():
         P(39865, "Samsung Galaxy S26 FE 256GB"), P(38800, "Xiaomi 17T 256GB"), P(22000, "Realme C85 256GB")]
     plan = {"wants_best": True, "suggested_products": names}
     assert [p.price for p in agent._more_models(picks, shelf, plan)] == [39865, 38800, 22000]
+
+
+def test_kitchen_appliances_are_read_by_their_code_and_sorted_from_mixed_pages():
+    from app import pages
+    fryer = catalog.guess_attrs("Philips Air Fryer, 7.2 Liters, 2000 Watt, Black - HD9285/93", "home")
+    assert (fryer["line"], fryer["size"], pages.section("home", fryer)) == ("HD9285/93", "7.2L", "airfryers")
+    stove = catalog.guess_attrs("Zanussi Gas Cooker 5 Burners 90 x 60 cm ZCG92686XA", "cookers")
+    assert (stove["size"], pages.section("cookers", stove)) == ("90x60 cm", "cookers")
+    assert catalog.guess_attrs("Tefal Rice Cooker 1.8L RK102E15", "cookers") is None
+    assert pages.section("home", {"kind": "kettle"}) == "home"
+    assert pages.section("cookers", {"kind": "cooker"}) == "cookers" and pages.section("cookers", {"kind": "rice cooker"}) is None

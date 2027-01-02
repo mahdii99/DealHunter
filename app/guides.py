@@ -7,6 +7,8 @@ The advice is written here by hand and stays true whatever the prices do: it tel
 spec or a price we didn't read. The list under it is only checked prices (the price accuracy rule), recomputed with
 the price index, and a guide whose band holds fewer than MIN_ITEMS products isn't shown (a thin page helps nobody).
 """
+from itertools import zip_longest
+
 from . import priceindex
 
 MIN_ITEMS = 3      # a guide needs this many checked products in its band
@@ -104,6 +106,32 @@ GUIDES = [
                 ("فول أوتوماتيك ولا هاف", "الفول أوتوماتيك بتوفر مجهود؛ الهاف أرخص ومناسبة لو الماية ضعيفة."),
                 ("فتحة أمامية ولا علوية", "الأمامية بتوفر ماية وكهربا، والعلوية مريحة في الضهر."),
                 ("الضمان وقطع الغيار", "الماركات اللي ليها توكيل كبير في مصر قطع غيارها أسهل.")]},
+    {"slug": "ramadan-kitchen", "section": "airfryers", "sections": ("airfryers", "cookers", "microwaves", "fridges"),
+     "price": (0, 1000000), "title": "تجهيزات رمضان: أجهزة المطبخ اللي تستاهل وأسعارها في مصر",
+     "intro": "قبل رمضان الطلب بيزيد على أجهزة المطبخ. ابدأ باللي ناقصك فعلًا، وقارن سعر نفس الموديل في كذا متجر قبل "
+              "ما تدفع.",
+     "points": [("القلاية الهوائية", "للسمبوسك والفراخ بزيت أقل. 4 لـ 5 لتر لفردين أو تلاتة، و6 لتر أو أكتر للعزومات."),
+                ("البوتاجاز", "قيس مكانه الأول: 60 سم للمطبخ الصغير و90 سم لو بتطبخ كذا حلة مع بعض. والأمان الكامل "
+                 "يقفل الغاز لو الشعلة طفت."),
+                ("الميكروويف", "لو للتسخين بس خد سولو، ولو عايز تحمير خد واحد بجريل."),
+                ("التلاجة والفريزر", "لو بتخزن أكل الشهر مرة واحدة بص على سعة الفريزر لوحدها، مش السعة الكلية."),
+                ("اشتري بدري", "التوصيل والتركيب بياخدوا وقت في الزحمة؛ اسأل المتجر على الميعاد قبل ما تطلب.")]},
+    {"slug": "best-air-fryers", "section": "airfryers", "price": (0, 1000000),
+     "title": "أحسن قلاية هوائية في مصر: السعة والوات والسعر",
+     "intro": "القلايات الهوائية شبه بعض في الشكل، والفرق في السعة وسهولة التنضيف. حدد هتطبخ لكام فرد الأول.",
+     "points": [("السعة", "4 لـ 5 لتر لفردين أو تلاتة، و6 لتر أو أكتر لأسرة من 4 أفراد."),
+                ("القدرة", "الوات الأعلى بيسخن أسرع، واتأكد إن الفيشة والوصلة يستحملوا."),
+                ("درج ولا درجين", "الدرجين بيعملوا صنفين مع بعض، بس كل درج أصغر لوحده."),
+                ("التنضيف", "شوف لو السلة بتتفك وطبقتها مانعة للالتصاق.")]},
+    {"slug": "best-refrigerators", "section": "fridges", "price": (0, 1000000),
+     "title": "أحسن تلاجة في مصر: السعة والنوع والسعر",
+     "intro": "التلاجة بتعيش سنين وشغالة طول اليوم، فالسعة والاستهلاك أهم من الشكل. وفرق السعر بين المتاجر لنفس "
+              "الموديل ممكن يبقى كبير.",
+     "points": [("السعة", "حوالي 300 لتر لفردين أو تلاتة، و400 لتر أو أكتر لأسرة أكبر."),
+                ("نو فروست ولا ديفروست", "النو فروست مش محتاجة تسييح تلج؛ الديفروست أرخص."),
+                ("إنفرتر", "سعرها أعلى بس بتوفر في الكهربا لأنها شغالة طول اليوم."),
+                ("المقاس", "قيس المكان والباب والسلم قبل ما تطلب، وسيب مسافة حواليها للتهوية."),
+                ("نفس الكود", "كود الموديل هو اللي بيقولك إنها نفس التلاجة؛ قارن بيه بين المتاجر.")]},
 ]
 
 
@@ -120,6 +148,10 @@ def _size(item: dict) -> float | None:
 def items_for(guide: dict, index: dict) -> list[dict]:
     """The checked products in a guide's band: the ones sold in more stores first (easy to compare, often the
     popular ones), then the cheaper."""
+    if "sections" in guide:  # a guide for a season: each section's best in turn, so no one kind fills the list
+        each = [items_for({k: v for k, v in guide.items() if k != "sections"} | {"section": s}, index)
+                for s in guide["sections"]]
+        return [i for row in zip_longest(*each) for i in row if i][:MAX_ITEMS]
     sec = index.get(guide["section"])
     if not sec:
         return []

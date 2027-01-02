@@ -29,7 +29,7 @@ from urllib.parse import urlparse
 import httpx
 
 from . import db, fetchers, llm, market, trust
-from .query import BRANDS, is_accessory, kinds_in
+from .query import BRANDS, is_accessory, kinds_in, names_brand
 from .extract import extract_products
 from .models import Product
 from .stores.amazon import parse_amazon_cards
@@ -570,14 +570,23 @@ def _words(attrs: dict) -> str:
 # budget search reads (agent.budget_shelf, agent._index_offers, pages.KINDS). The LLM may not get to a title for days
 # (live 2026-12-10: its answers read no title in a week of runs, so Jumia's 240 laptops had no kind, and with Amazon
 # answering 503 "لابتوب تحت 20 ألف" found 0-1 laptops). KIND_WORDS kind, then the English and Arabic kind saved.
-# Only sections whose titles start with the brand and the model line ("Lenovo IdeaPad 1 15AMN7 Laptop ..."): a TV's or
-# a washer's title puts its size first and its model code last, which only the LLM reads well.
+# A TV's or an appliance's title puts its size first and its model code last ("LG Refrigerator, No Frost, 450 L, Silver -
+# GTF452SVAN"): the maker's code is its model (model_code), read by _guess_by_code. Live 2027-01-02: 2,077 titles were
+# waiting for the LLM, so the price pages had one fridge and four washers.
 SECTION_KINDS = {"phones": ("phone", "smartphone", "موبايل"), "laptops": ("laptop", "laptop", "لابتوب"),
                  "tablets": ("tablet", "tablet", "تابلت")}
+CODE_KINDS = {"tvs": ("tv", "tv", "شاشة"), "fridges": ("refrigerator", "refrigerator", "تلاجة"),
+              "washers": ("washing machine", "washing machine", "غسالة"),
+              "acs": ("air conditioner", "air conditioner", "تكييف"),
+              "airfryers": ("air fryer", "air fryer", "قلاية هوائية"), "cookers": ("cooker", "gas cooker", "بوتاجاز"),
+              "microwaves": ("microwave", "microwave", "ميكروويف")}
+_MIXED_SECTIONS = ("home", "appliances")  # a store's page of several of those kinds: each title says which
+_OTHER_COOKER = re.compile(r"\b(?:rice|pressure|slow|egg|multi)[\s-]*cooker|\b(?:hob|hood|built[\s-]*in)\b|ضغط|رز|ارز|أرز|مسطح|شفاط|بلت", re.I)
 GUESS_MAX = 5000  # titles guessed per run (a database read and string work, no LLM)
 # words that end a product line in a title: what comes after them is the specs, not the name
 _LINE_END = {"intel", "amd", "core", "ryzen", "celeron", "pentium", "snapdragon", "mediatek", "windows", "win", "with",
-             "laptop", "notebook", "smartphone", "mobile", "phone", "tv", "smart", "ram", "ssd", "hdd", "dual", "sim",
+             "laptop", "notebook", "smartphone", "mobile", "phone", "tv", "smart", "ram", "ssd", "hdd", "dual", "single", "sim",
+             "tablet",
              "4g", "5g", "lte", "fhd", "uhd", "hd", "led", "oled", "qled", "android", "for", "and", "&", "+", "by",
              "inch", "inches", "black", "white", "silver", "grey", "gray", "blue", "green", "gold", "red", "-"}
 _SPEC_TOKEN = re.compile(r"\d+(?:\.\d+)?(?:gb|tb|mb|inch|in|\"|hz|mah|mp|w|kg|l|ft|cm|mm|g)$|\d+(?:\.\d+)?\"$", re.I)
@@ -591,11 +600,108 @@ _NOT_LAPTOP = re.compile(r"\b(?:desktop|all[\s-]*in[\s-]*one|aio|mini\s*pc|tower
 _STORAGE = re.compile(r"\b(\d{2,4})\s*(gb|tb)\b(?!\s*(?:of\s*)?(?:ram|ddr|lpddr|memory))", re.I)
 
 
+# Makers of TVs and appliances sold in Egypt beside query.BRANDS (two-word names, local makers)
+_MAKERS = ("white point", "white whale", "black+decker", "black & decker", "universal", "aura", "prifix", "ocean",
+           "gorenje", "indesit", "candy", "hoover", "electrolux", "siemens", "daewoo", "passap", "elaraby", "el araby",
+           "koldair", "alaska", "electrostar", "hitachi", "franke", "la germania", "jac", "atvio", "syinix", "skyworth",
+           "trane", "unionair", "general goldin", "g-guard", "sary", "mjk")
+_MAKER = re.compile(r"(?<![a-z0-9])(" + "|".join(re.escape(m) for m in sorted(_MAKERS, key=len, reverse=True))
+                    + r")(?![a-z0-9])")
+_BRAND_SHOWN = {"white": "White Point", "lg": "LG", "tcl": "TCL", "jac": "JAC", "hp": "HP", "unionair": "Unionaire"}
+_CODE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)*(?![A-Za-z0-9])")
+# letters and digits together that are a spec, not a model: '1400RPM', '3840x2160', 'R410A', 'HDR10', '2IN1', 'WIFI6'
+_NOT_CODE = re.compile(r"(?:\d+(?:\.\d+)?(?:RPM|V|W|HZ|KG|KGS|L|LT|LTR|LITERS?|LITRES?|BTU|INCH(?:ES)?|IN|CM|MM|MP|GB|TB|K|D|"
+                       r"FT|FEET|SECONDS?|MIN|YEARS?|STARS?|DOORS?|PROGRAMS?|PROGRAMMES?|TUBS?|WAYS?|PCS|DB|AMP|PORTS?|USB|HDMI))+|"
+                       r"\d{1,2}5?HP(?=$)|\d+X\d+|\d+IN\d+|R\d{2,3}[A-Z]?|HDR\d+|WIFI\d+|DVBT\d.*|HDMI\d*|USB\d*|BT\d+|\d+(?:ST|ND|RD|TH)", re.I)
+
+
+def model_code(title: str) -> str | None:
+    """The maker's model code a TV's or an appliance's title gives ('GTF452SVAN', 'S4-UH12RZACA'), written as in the
+    title; None when it gives none for sure. The same code is the same product in every store (code_key)."""
+    best = None
+    for m in _CODE.finditer(title or ""):
+        w = m.group(0)
+        flat = re.sub(r"[-/]", "", w)
+        digits = sum(c.isdigit() for c in flat)
+        # ('WFST9GWHR' has one digit; 'AGE-36HP-DN' isn't 36 horsepower)
+        if (len(flat) < 6 or digits == len(flat) or digits < 2 and not re.fullmatch(r"[A-Z]{2,}\d[A-Z]{3,}", flat)
+                or _NOT_CODE.fullmatch(flat) or re.search(r"(?<![A-Za-z0-9])[A-Z]?[a-z]{3,}(?![A-Za-z0-9])", w)  # ("Cool-12")
+                or "HP" not in w and all(_NOT_CODE.fullmatch(b) or b.isalpha() for b in re.split(r"[-/]", w))):
+            continue
+        best = w  # (the last one: a title ends with it)
+    return best
+
+
+def code_key(code: str) -> str:
+    """One way of writing a code: 'FTM-15B', 'ftm15b' -> 'FTM15B'."""
+    return re.sub(r"[^A-Z0-9]", "", code.upper())
+
+
+def maker_of(title: str) -> str | None:
+    """The maker a TV's or an appliance's title names, as it is written on a page."""
+    low = " ".join((title or "").lower().split())
+    if m := _MAKER.search(low):
+        name = m.group(1)
+    else:
+        name = next((w for w in re.findall(r"[a-z]+", low)[:6] if w in BRANDS and w not in ("white", "ultra")), None)
+    if name is None:  # an Arabic title ("ثلاجة شارب نوفروست")
+        name = next((b for b in _CODE_BRANDS if names_brand(title, b)), None)
+    return None if name is None else _BRAND_SHOWN.get(name, name.title())
+
+
+_CODE_BRANDS = ("sharp", "toshiba", "samsung", "lg", "fresh", "tornado", "zanussi", "beko", "ariston", "unionaire", "carrier",
+                "gree", "hisense", "haier", "midea", "bosch", "kiriazi", "olympic", "whirlpool", "hitachi", "sony", "tcl")
+_MAIN_SIZE = {
+    "tvs": (re.compile(r"(?<![\d.])(\d{2,3})\s*[-–]?\s*(?:inch(?:es)?|in\b|\"|”|''|بوصة|بوصه)", re.I), "{} inch"),
+    "fridges": (re.compile(r"(?<![\d.])(\d{2,4})\s*[-–]?\s*(?:l\b|lt\b|lit(?:er|re)s?\b|لتر)", re.I), "{}L"),
+    "washers": (re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d)?)\s*[-–]?\s*(?:kgs?\b|kilo|كيلو|كجم)", re.I), "{}kg"),
+    "airfryers": (_LITERS := re.compile(r"(?<![\d.])(\d{1,2}(?:\.\d{1,2})?)\s*[-–]?\s*(?:l\b|lt\b|lit(?:er|re)s?\b|لتر)", re.I), "{}L"),
+    "microwaves": (_LITERS, "{}L"),
+    "cookers": (re.compile(r"(?<!\d)(\d{2}\s*[x×*]\s*\d{2})(?!\d)", re.I), "{} cm"),
+    "acs": (re.compile(r"(?<![\d.])(\d(?:\.\d{1,2})?)\s*[-–]?\s*(?:hp\b|horse|حصان)", re.I), "{}HP"),
+}
+
+
+_NOT_TV = re.compile(r"\b(?:monitor|projector|stand|trolley|mount|display|laptop)\b|حامل|عاكس|شاشة\s*(?:كمبيوتر|العاب|ألعاب)", re.I)
+
+
+def main_size(title: str, category: str) -> str | None:
+    """The size that matters in a section, from a title: '55 inch', '450L', '8kg', '1.5HP'."""
+    rx, shown = _MAIN_SIZE.get(category, (None, ""))
+    m = rx.search(title or "") if rx else None
+    return shown.format(re.sub(r"\s*[x×*]\s*", "x", m.group(1).lower())) if m else None
+
+
+def _guess_by_code(title: str, category: str) -> dict | None:
+    """guess_attrs for the sections whose products are told apart by the maker's code."""
+    key, kind, kind_ar = CODE_KINDS[category]
+    if key not in kinds_in(title) or is_accessory(title) or re.search(r"\btwins?\b|توينز", title, re.I):
+        return None  # ("Twins": two appliances sold together under one price)
+    if category == "cookers" and _OTHER_COOKER.search(title):
+        return None
+    size = main_size(title, category)
+    if category == "tvs" and (not size or int(size.split()[0]) < 32 or _LAPTOP_SPECS.search(title) or _NOT_TV.search(title)):
+        return None  # (a monitor or a laptop: "شاشة" is their screen)
+    brand, code = maker_of(title), model_code(title)
+    if not brand or not code:
+        return None
+    attrs = {"brand": brand, "line": code, "model": code, "kind": kind, "kind_ar": kind_ar, "specs": [],
+             "accessory": False, "guessed": True}
+    if size:
+        attrs["size"] = size
+    return attrs
+
+
 def guess_attrs(title: str, category: str) -> dict | None:
     """What the title of a product from a store's own section surely is (brand, line, kind, size), with no LLM; None
     when it doesn't say clearly: another kind, an accessory, no known brand, or no model line. The LLM's reading
     replaces this when it comes."""
     kinds = SECTION_KINDS.get(category)
+    if title and category in CODE_KINDS:
+        return _guess_by_code(title, category)
+    if title and category in _MIXED_SECTIONS:
+        named = kinds_in(title)
+        return next((a for c, (key, *_) in CODE_KINDS.items() if key in named and (a := _guess_by_code(title, c))), None)
     if not kinds or not title:
         return None
     key, kind, kind_ar = kinds
@@ -641,7 +747,7 @@ def guess_attrs(title: str, category: str) -> dict | None:
 def guess_unread(mk: str, limit: int = GUESS_MAX) -> int:
     """The big stores' products the LLM hasn't read yet get what their section and title surely say, so searches
     and product pages find them by kind, brand and line now (the LLM's reading still comes and replaces it)."""
-    rows = db.catalog_unread(mk, tuple(SECTION_KINDS), limit)
+    rows = db.catalog_unread(mk, (*SECTION_KINDS, *CODE_KINDS, *_MIXED_SECTIONS), limit)
     items = [(r["url"], json.dumps(a, ensure_ascii=False), _words(a))
              for r in rows if (a := guess_attrs(r["title"], r["category"]))]
     if items:
