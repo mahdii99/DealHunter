@@ -6,6 +6,7 @@ side by side. A shop that fails keeps the products it had in the previous file f
 import asyncio
 import gzip
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -54,6 +55,9 @@ async def _read_pages(client: httpx.AsyncClient, rules: RobotFileParser, address
                 break
             got = await asyncio.to_thread(catalog.read_listing, r.text, str(r.url))
             await asyncio.sleep(PAUSE)
+            if not got and n == 1:  # a category's first page always has products: say what came instead
+                title = re.search(r"<title[^>]*>(.*?)</title>", r.text, re.S | re.I)
+                failed.append(f"no products in {len(r.text)} chars ({' '.join(title.group(1).split())[:60] if title else 'no title'}) {url}")
             if not {p.url for p in got} - seen:
                 break
             seen.update(p.url for p in got)

@@ -230,7 +230,7 @@ def test_a_category_that_does_not_answer_is_reported_and_the_rest_are_read(monke
     class R:
         def __init__(self, url, status=200):
             self.url, self.status_code = url, status
-            self.text = "" if "page" not in url else "".join(
+            self.text = "" if "page" not in url else "<title>Are you human?</title>" if "/wall" in url else "".join(
                 f'<div><a href="/en/product/{i}/washing-machine-{i}"><img alt="Sharp Washing Machine number {i}">'
                 f'<h4>{i},999 EGP</h4></a></div>' for i in range(10, 15))
 
@@ -238,8 +238,9 @@ def test_a_category_that_does_not_answer_is_reported_and_the_rest_are_read(monke
         return None if "/tvs" in url else R(url, 404 if "/gone" in url else 200)
     monkeypatch.setattr(build_shelf, "_get", get)
     monkeypatch.setattr(build_shelf, "PAUSE", 0)
-    monkeypatch.setattr(shelf, "PAGES", {"p.eg": [f"https://p.eg/en/{s}?page={{n}}" for s in ("tvs", "gone", "wash")]})
+    monkeypatch.setattr(shelf, "PAGES", {"p.eg": [f"https://p.eg/en/{s}?page={{n}}" for s in ("tvs", "gone", "wall", "wash")]})
     got = asyncio.run(build_shelf.read_shop(None, "p.eg"))
     assert len(got["products"]) == 5
     said = capsys.readouterr().out
-    assert "2 pages not read: no answer https://p.eg/en/tvs?page=1; 404 https://p.eg/en/gone?page=1" in said
+    assert ("3 pages not read: no answer https://p.eg/en/tvs?page=1; 404 https://p.eg/en/gone?page=1; "
+            "no products in 29 chars (Are you human?) https://p.eg/en/wall?page=1") in said
