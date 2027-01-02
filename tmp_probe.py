@@ -1,20 +1,19 @@
-import asyncio,sys
-
-import httpx
+import asyncio, sys, time
 from scripts import build_shelf as b
-from app import shelf,catalog
-shelf.PAGES={k:v[:2] for k,v in shelf.PAGES.items()}; b.MAX_PAGES=1
-orig=b._get
+from app import shelf, catalog
+t0=time.time(); orig=b._get; n=[0]
 async def g(c,u):
     r=await orig(c,u)
-    if 'aghezty' in u: print(u,r and (r.status_code,len(r.text),str(r.url),r.headers.get('content-type')),repr(r.text[:80]) if r else '')
+    if 'aghezty' in u and n[0]<30:
+        n[0]+=1
+        k=len(catalog.read_listing(r.text,str(r.url))) if r is not None else None
+        print('##',round(time.time()-t0),u,r is not None and (r.status_code,len(r.text),str(r.url)),k,repr(r.text[:200]) if r is not None and not k else '',flush=True)
     return r
 b._get=g
-async def m():
-    async with httpx.AsyncClient(headers={"User-Agent":b.UA},timeout=40,follow_redirects=True) as c:
-        for d,a in zip(sys.argv[1:],await asyncio.gather(*(b.read_shop(c,d) for d in sys.argv[1:]),return_exceptions=True)):
-            print('##',d,len(a.get('products',[])) if isinstance(a,dict) else repr(a),a.get('error') if isinstance(a,dict) else '')
-asyncio.run(m())
-from urllib.robotparser import RobotFileParser
-rp=RobotFileParser(); rp.parse(httpx.get("https://aghezty.com/robots.txt",headers={"User-Agent":b.UA}).text.splitlines())
-print("## robots",[rp.can_fetch(b.UA,u) for u in ("https://aghezty.com/en/TVs/?page=1","https://aghezty.com/en/TVs/")],b.UA)
+ot=b._with_trust
+async def w(c,base,kind,p):
+    a=await ot(c,base,kind,p)
+    if kind=='pages': print('##',base,len(p),a.get('error'),flush=True)
+    return a
+b._with_trust=w
+asyncio.run(b.build('/tmp/x.gz',[*shelf.SHOPS,*shelf.PAGES]))

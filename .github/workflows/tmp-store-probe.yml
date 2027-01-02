@@ -10,4 +10,4 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.12", cache: pip}
       - run: pip install -q -r requirements.txt
-      - run: PYTHONPATH=. python tmp_probe.py elghazawy.com aghezty.com amanstores.com; echo "## ALL"; PYTHONPATH=. python tmp_probe.py $(python -c "from app import shelf;print(*shelf.SHOPS,*shelf.PAGES)")
+      - run: PYTHONPATH=. timeout 400 python tmp_probe.py
