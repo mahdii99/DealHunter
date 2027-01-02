@@ -107,7 +107,7 @@ def create(path: str) -> sqlite3.Connection:
         CREATE TABLE shops(domain TEXT PRIMARY KEY, trust INTEGER, signals TEXT, kind TEXT);
         CREATE TABLE items(id INTEGER PRIMARY KEY, domain TEXT, title TEXT, price REAL, old_price REAL, url TEXT UNIQUE,
                            image TEXT);
-        CREATE TABLE drops(url TEXT PRIMARY KEY, hist TEXT);
+        CREATE TABLE deals(url TEXT PRIMARY KEY, data TEXT);
         CREATE VIRTUAL TABLE found USING fts5(words, content='', tokenize="unicode61 remove_diacritics 0 tokenchars '.'");
     """)
     return c
@@ -192,36 +192,32 @@ def ready() -> bool:
     return time.time() - _state["built"] < FRESH_HOURS * 3600
 
 
-DROPS_PER_SHOP = 15  # of one shop's real drops, the biggest: each is a page the server opens
-
-
-def drops() -> list[dict]:
-    """The products whose price really fell, by the job's own readings of the shop (scripts/build_shelf.py keeps them,
-    at most one a day): store, title, price, url, image, old_price, hist ([time, price], oldest first). None until a
-    shop was read for a week. The price is still checked on the product's page before anyone sees it."""
+def deals() -> list[dict]:
+    """The shops' deals as the job judged them (app/deals.shelf_deals: real drops by its own daily readings, and the
+    shops' own discounts under the deals page's rules). Each price is still checked on the product's page before
+    anyone sees it."""
     if market.current().code != "EG" or not ready():
         return []
     c = sqlite3.connect(f"file:{PATH}?mode=ro", uri=True)
     try:
-        rows = c.execute("SELECT i.domain, i.title, i.price, i.old_price, i.url, i.image, d.hist, s.trust, s.kind FROM drops d "
-                         "JOIN items i ON i.url = d.url JOIN shops s ON s.domain = i.domain").fetchall()
+        rows = c.execute("SELECT i.title, i.price, i.old_price, i.url, i.image, d.data, s.trust, s.kind FROM deals d "
+                         "JOIN items i ON i.url = d.url JOIN shops s ON s.domain = i.domain ORDER BY d.rowid").fetchall()
     except sqlite3.Error as e:  # (a file made before this table)
-        log.info("shelf: no drops read: %s", e)
+        log.info("shelf: no deals read: %s", e)
         return []
     finally:
         c.close()
-    out: dict[str, list[dict]] = {}
-    for domain, title, price, old, url, image, hist, score, kind in rows:
+    out = []
+    for title, price, old, url, image, data, score, kind in rows:
         if not trust.is_known(url) and (score or 0) < MIN_TRUST:
             continue
         if kind == "shopify":
             shopify.remember(url)
         elif kind == "woo":
             woo.remember(url, True)
-        hist = json.loads(hist)
-        out.setdefault(domain, []).append({"store": trust.store_name(url), "title": title, "price": price, "old_price": old,
-                                           "url": url, "image": image, "hist": hist, "cut": 1 - price / max(p for _, p in hist)})
-    return [d for shop in out.values() for d in sorted(shop, key=lambda d: -d["cut"])[:DROPS_PER_SHOP]]
+        out.append({"store": trust.store_name(url), "title": title, "price": price, "old_price": old, "url": url,
+                    "image": image, **json.loads(data)})
+    return out
 
 
 def model_words(ws: list[str]) -> list[str]:

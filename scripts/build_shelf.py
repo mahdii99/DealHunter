@@ -151,8 +151,8 @@ def _unpack(packed: str, raw: str) -> None:
 
 def record(shelf_file: str, packed: str) -> tuple[int, int]:
     """Adds this run's prices to the price readings (`packed`: one a day for each product, HISTORY_DAYS of them, kept on
-    the release and never downloaded by the server), and writes the real drops into the shelf file (deals.sure: our own
-    readings, never a shop's crossed-out price). Returns (products with readings, drops)."""
+    the release and never downloaded by the server), and writes the deals among the shelf's products into
+    its file (deals.shelf_deals). Returns (products with readings, real drops)."""
     from app import deals
     raw = packed.removesuffix(".gz")
     _unpack(packed, raw)  # a broken file stops here: a new one would throw the past weeks away
@@ -160,8 +160,11 @@ def record(shelf_file: str, packed: str) -> tuple[int, int]:
     h.execute("CREATE TABLE IF NOT EXISTS readings(url TEXT PRIMARY KEY, points TEXT, last REAL) WITHOUT ROWID")
     had = {u: json.loads(p) for u, p in h.execute("SELECT url, points FROM readings")}
     read = {k[5:]: float(v) for k, v in c.execute("SELECT key, value FROM info WHERE key LIKE 'read:%'")}
-    drops = []
-    for domain, url, price in c.execute("SELECT domain, url, price FROM items").fetchall():
+    rows = [dict(zip(("store", "url", "title", "price", "old_price"), r))
+            for r in c.execute("SELECT domain, url, title, price, old_price FROM items").fetchall()]
+    readings = {}
+    for r in rows:
+        domain, url, price = r["store"], r["url"], r["price"]
         at, points = round(read.get(domain, 0)), had.get(url, [])
         # a shop that didn't answer keeps its last products: those are not a new reading
         if at and (not points or at > points[-1][0]):
@@ -169,21 +172,24 @@ def record(shelf_file: str, packed: str) -> tuple[int, int]:
             points = (points[:-1] if same_day else points) + [[at, price]]  # (the day's last reading)
             points = [p for p in points if p[0] >= now - HISTORY_DAYS * 86400]
             h.execute("INSERT OR REPLACE INTO readings VALUES(?,?,?)", (url, json.dumps(points, separators=(",", ":")), at))
-        if deals.sure({"price": price, "hist": points}, now):
-            drops.append((url, json.dumps(points, separators=(",", ":"))))
+        readings[url] = points
     h.execute("DELETE FROM readings WHERE last < ?", (now - HISTORY_DAYS * 86400,))
     h.commit()
     n = h.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
     h.execute("VACUUM")
     h.close()
-    c.executemany("INSERT OR REPLACE INTO drops VALUES(?,?)", drops)
+    got = deals.shelf_deals(rows, readings, now)
+    keep = ("category", "kind", "was", "pct", "sure", "real", "hist")
+    c.executemany("INSERT OR REPLACE INTO deals VALUES(?,?)",
+                  [(d["url"], json.dumps({k: d[k] for k in keep if k in d}, separators=(",", ":"))) for d in got])
+    drops = sum(d["kind"] == "drop" for d in got)
     c.commit()
     c.close()
     with open(raw, "rb") as src, gzip.open(packed + ".part", "wb", compresslevel=9) as dst:
         shutil.copyfileobj(src, dst)
     os.replace(packed + ".part", packed)
-    print(f"price readings: {n} products, {os.path.getsize(packed) / 1e6:.1f} MB packed; {len(drops)} real drops")
-    return n, len(drops)
+    print(f"price readings: {n} products, {os.path.getsize(packed) / 1e6:.1f} MB packed; {drops} real drops, {len(got) - drops} of the stores' own discounts")
+    return n, drops
 
 
 async def build(out: str, shops: list[str], readings: str = "") -> int:
