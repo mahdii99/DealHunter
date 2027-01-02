@@ -40,8 +40,21 @@ SHOPS = [
     "compunilestore.com", "compu-station.com", "tpc-store.com", "vstore1.com", "barakacomputer.net", "meststores.com",
     "alarabiya-computer.com", "wifigroup.shop", "shikostore.com", "tharaastore.com", "planetgate.net",
     "moreshopping.com", "smartkoshk.com", "ahw.store", "compumarts.com", "ennap.com", "kimostore.net", "dream2000.com",
-    "myxprs.com",
+    "myxprs.com", "wazen.eg", "shaheeneg.com", "ehabgroup.com", "alfouadpharmacies.com", "tradelinestores.com",
 ]
+
+# Shops with no public product data: their category pages, read with the price list's own reader (catalog.read_listing).
+# {n} = every page of the category. Read by the job too, so they cost the server's monthly traffic nothing.
+PAGES = {
+    "elghazawy.com": [f"https://elghazawy.com/en/sub-category/{s}?page={{n}}" for s in (
+        "smart-phone", "tablet", "laptop", "smart-tv", "refrigerators-and-freezers", "washing-machines", "dishwasher",
+        "air-conditioners", "cooker", "water-heaters", "kitchen-appliances", "small-home-appliances")],
+    "aghezty.com": [f"https://aghezty.com/en/{s}/?page={{n}}" for s in (
+        "TVs", "Refrigerator", "Freezers", "washing-machines", "Dish-washer", "Air-Conditioner", "cookers", "Water-Heater",
+        "MICROWAVE", "Air-Fryer", "Coffee-Espresso-Makers")],
+    "amanstores.com": [f"https://www.amanstores.com/en/{s}/" for s in (  # (one page each: it answers no page number)
+        "mobiles", "laptops", "headphones-and-headsets", "large-appliances", "large-appliances/washing-machines")],
+}
 
 URL = os.getenv("SHELF_URL", "https://github.com/mahdii99/dealhunter/releases/download/shelf-latest/shelf.db.gz")
 PATH = os.getenv("SHELF_PATH", os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "shelf.db"))
@@ -230,7 +243,11 @@ def _find(want: list[str], part: bool, minp: float | None, maxp: float | None) -
         p.trust_signals = [s for s in (signals or "").split("|") if s]
         if p.trusted or (p.trust_score or 0) >= MIN_TRUST:
             # its price is then checked with the shop's own small product data, not its whole page
-            shopify.remember(url) if kind == "shopify" else woo.remember(url, True)
+            # (a shop read from its category pages has no such data: its page is opened)
+            if kind == "shopify":
+                shopify.remember(url)
+            elif kind == "woo":
+                woo.remember(url, True)
             out.append(p)
     if len(out) >= 4 and not part:
         middle = statistics.median(p.price for p in out)

@@ -17,7 +17,7 @@ KNOWN_STORES = {
     "samsung.com": "Samsung", "xiaomi.com": "Xiaomi", "mi.com": "Xiaomi", "anker.com": "Anker",
     "oraimo.com": "Oraimo", "hyperone.com.eg": "HyperOne", "elghazawy.com": "El Ghazawy",
     "compumarts.com": "CompuMarts", "sigma-computer.com": "Sigma", "elbadrgroupeg.store": "El Badr",
-    "elboghdadystore.com": "El Boghdady", "kaza.com.eg": "KAZA",
+    "elboghdadystore.com": "El Boghdady", "kaza.com.eg": "KAZA", "amanstores.com": "Aman Stores",
     # beauty and personal care
     "sourcebeauty.com": "Source Beauty", "bloompharmacy.com": "Bloom Pharmacy", "drdawoodstore.com": "Dr.Dawood",
     "feel22.com": "Feel22", "pinkngreens.com": "Pinkngreens", "alfouadpharmacies.com": "AlFouad Pharmacies",
@@ -57,6 +57,7 @@ def _match(host: str, d: str) -> bool:
 STORE_NAMES = {"kimostore.net": "Kimo Store", "cairosales.com": "Cairo Sales", "tradelinestores.com": "Tradeline",
                "dreamstores-eg.com": "Dream Stores", "myxprs.com": "XPRS", "ennap.com": "ENNAP",
                # the shelf's shops (app/shelf.py)
+               "wazen.eg": "Wazen", "shaheeneg.com": "Shaheen", "ehabgroup.com": "Ehab Group", "aghezty.com": "Aghezty",
                "softlink-eg.com": "SoftLink", "elhodatell.com": "El Hoda Tell", "techmartme.com": "Tech Mart",
                "pctech-eg.com": "PC Tech", "solidhardware.store": "Solid Hardware", "evotecheg.com": "EvoTech",
                "compunilestore.com": "CompuNile", "compu-station.com": "Compu Station", "tpc-store.com": "TPC Store",

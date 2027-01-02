@@ -187,3 +187,38 @@ def test_build_reads_a_shop_and_keeps_the_last_list_when_it_fails(tmp_path, monk
     assert asyncio.run(build_shelf.build(out, ["s.eg"])) == 30  # it didn't answer: yesterday's list stays
     monkeypatch.setattr(build_shelf, "KEEP_HOURS", 0)
     assert asyncio.run(build_shelf.build(out, ["s.eg"])) == 0
+
+
+def test_build_reads_the_category_pages_of_a_shop_without_public_data(tmp_path, monkeypatch):
+    """2027-01-02: El Ghazawy, Aghezty and Aman publish no product data: every page of each category is read until one
+    brings nothing new (El Ghazawy answers any page number with its last page), and robots.txt is kept."""
+    from scripts import build_shelf
+    asked = []
+
+    class R:
+        status_code = 200
+
+        def __init__(self, text, url):
+            self.text, self.url = text, url
+
+    def page(numbers):
+        return "<html><body>" + "".join(
+            f'<div><a href="/en/product/{i}/washing-machine-{i}"><img alt="Sharp Washing Machine number {i}" src="/{i}.jpg">'
+            f'<h4>{i},999 EGP</h4></a></div>' for i in numbers) + "</body></html>"
+
+    async def get(client, url):
+        asked.append(url)
+        if url.endswith("robots.txt"):
+            return R("User-agent: *\nDisallow: /en/closed", url)
+        if "page=" in url:
+            return R(page(range(10, 15) if url.endswith("page=1") else range(15, 19)), url)
+        return R(page(range(20, 24)) if "/one/" in url else "<html></html>", url)
+    monkeypatch.setattr(build_shelf, "_get", get)
+    monkeypatch.setattr(build_shelf, "PAUSE", 0)
+    monkeypatch.setattr(shelf, "PAGES", {"p.eg": ["https://p.eg/en/wash?page={n}", "https://p.eg/en/closed?page={n}",
+                                                   "https://p.eg/en/one/"]})
+    got = asyncio.run(build_shelf.read_shop(None, "p.eg"))
+    assert got["kind"] == "pages" and sorted(p.price for p in got["products"]) == [
+        i * 1000 + 999 for i in [*range(10, 19), *range(20, 24)]]
+    assert [u for u in asked if "/en/" in u] == ["https://p.eg/en/wash?page=1", "https://p.eg/en/wash?page=2",
+                                                  "https://p.eg/en/wash?page=3", "https://p.eg/en/one/"]
