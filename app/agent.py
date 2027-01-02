@@ -2044,6 +2044,7 @@ async def _llm_read_page(url: str, html: str, query: str, spread: int = 0, focus
                            old_price=float(old) if isinstance(old, (int, float)) and price < old <= price * 10 else None,
                            trusted=trust.is_known(link), condition=cond if cond in ("used", "refurbished") else None,
                            in_stock=x.get("in_stock") if isinstance(x.get("in_stock"), bool) else None))
+    _name_restaurant(out, html)
     score, signals = trust.page_signals(html, url, False)
     for p in out:
         p.trust_score, p.trust_signals = (100, ["متجر مشهور"]) if p.trusted else (score, signals)

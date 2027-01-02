@@ -582,3 +582,16 @@ def test_a_menus_meal_names_its_restaurant_and_says_to_check_the_price():
     assert agent.MENU_PRICE_NOTE in got[0].note
     got, _ = agent._parse_page("https://menuwy.com/eg/x", page("بازوكا", "وهمي"))  # a list of restaurants: whose is unknown
     assert got[0].title == "وجبة فراخ 0"
+
+
+def test_a_meal_the_model_read_from_a_menu_names_its_restaurant_too(monkeypatch):
+    import asyncio
+
+    from app import agent
+
+    async def read(*a, **k):
+        return {"page": "product", "currency": "EGP", "products": [{"title": "عرض دبل ديل", "price": 614}]}
+    monkeypatch.setattr(agent.llm, "ask_json", read)
+    html = '<script type="application/ld+json">{"@type": "Restaurant", "name": "روما بيتزا"}</script><p>عرض دبل ديل 614</p>'
+    [p] = asyncio.run(agent._llm_read_page("https://menuwy.com/eg/roma", html, "بيتزا"))
+    assert p.title == "عرض دبل ديل · مطعم روما بيتزا"
