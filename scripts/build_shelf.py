@@ -36,9 +36,11 @@ async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response | None:
     return None
 
 
-async def _read_pages(client: httpx.AsyncClient, rules: RobotFileParser, addresses: list[str]) -> list:
-    """The products of a shop's category pages, each category until a page brings nothing new."""
+async def _read_pages(client: httpx.AsyncClient, rules: RobotFileParser, addresses: list[str]) -> tuple[list, list[str]]:
+    """The products of a shop's category pages, each category until a page brings nothing new, and the pages that
+    didn't answer (the shop is then given a longer rest before its next page)."""
     found: dict = {}
+    failed: list[str] = []
     for address in addresses:
         seen: set[str] = set()  # of this category (a product can be in two of them)
         for n in range(1, MAX_PAGES + 1 if "{n}" in address else 2):
@@ -46,15 +48,18 @@ async def _read_pages(client: httpx.AsyncClient, rules: RobotFileParser, address
             if not rules.can_fetch(UA, url):
                 break
             r = await _get(client, url)
-            got = (await asyncio.to_thread(catalog.read_listing, r.text, str(r.url))
-                   if r is not None and r.status_code == 200 else [])
+            if r is None or r.status_code != 200:
+                failed.append(f"{r.status_code if r is not None else 'no answer'} {url}")
+                await asyncio.sleep(PAUSE * 10)
+                break
+            got = await asyncio.to_thread(catalog.read_listing, r.text, str(r.url))
             await asyncio.sleep(PAUSE)
             if not {p.url for p in got} - seen:
                 break
             seen.update(p.url for p in got)
             for p in got:
                 found.setdefault(p.url, p)
-    return list(found.values())
+    return list(found.values()), failed
 
 
 async def _with_trust(client: httpx.AsyncClient, base: str, kind: str, products: list) -> dict:
@@ -80,7 +85,9 @@ async def read_shop(client: httpx.AsyncClient, domain: str) -> dict:
                     if t.lstrip().startswith('{"products"') else None),
     }
     if domain in shelf.PAGES:
-        products = await _read_pages(client, rules, shelf.PAGES[domain])
+        products, failed = await _read_pages(client, rules, shelf.PAGES[domain])
+        if failed:
+            print(f"{domain:28} {len(failed)} pages not read: {'; '.join(failed[:3])}")
         return await _with_trust(client, base, "pages", products) if products else {"error": "no products read"}
     why = "no public product data"
     for kind, (address, size, parse) in kinds.items():
