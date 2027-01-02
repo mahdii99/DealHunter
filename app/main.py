@@ -1891,12 +1891,81 @@ class _PlainCount:
 app.add_middleware(_PlainCount)
 
 
+class _LightAnswers:
+    """Who needs only a part of a page gets only that part.
+    - HEAD ("is this link alive?"): the page's status and headers. It was a 405, so a link checker asked for the whole
+      page after each one (2027-01-01 16:27 UTC: 1,260 pages, 53 MB in 20 minutes).
+    - A link's preview (Facebook, WhatsApp...): the page's <head>, where its title, text and picture are. They fetch
+      without compression: each share of /deals sent 2.1 MB (2027-01-01 13:50 UTC: 50 MB in an hour)."""
+    NEVER = ("/health", "/api/", "/go", "/img", "/admin", "/app/", "/bot")  # (/go counts a click)
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in ("GET", "HEAD") or scope["path"].startswith(self.NEVER):
+            return await self.app(scope, receive, send)
+        head_only = scope["method"] == "HEAD"
+        agent_name = next((v for k, v in scope["headers"] if k == b"user-agent"), b"").decode("latin-1")
+        if not head_only and not LINK_PREVIEW_AGENT.search(agent_name):
+            return await self.app(scope, receive, send)
+        start, body, cut = None, b"", False
+
+        async def part(message):
+            nonlocal start, body, cut
+            if message["type"] == "http.response.start":
+                start = message
+                html = any(k.lower() == b"content-type" and v.startswith(b"text/html") for k, v in message["headers"])
+                cut = html and message["status"] == 200 and not head_only
+                if not cut:
+                    await send(message)
+            elif head_only:
+                if not message.get("more_body"):
+                    await send({"type": "http.response.body", "body": b""})
+            elif not cut:
+                await send(message)
+            else:
+                body += message.get("body") or b""
+                if message.get("more_body"):
+                    return
+                at = body.find(b"</head>")
+                if at != -1:
+                    body = body[:at] + b"</head><body></body></html>"
+                keep = [(k, v) for k, v in start["headers"] if k.lower() != b"content-length"]
+                await send({**start, "headers": [*keep, (b"content-length", str(len(body)).encode())]})
+                await send({"type": "http.response.body", "body": body})
+        await self.app({**scope, "method": "GET"} if head_only else scope, receive, part)
+
+
+# down whatever it calls itself; nobody opens this many by hand. Search engines are left to their own pace.
+FILTER_PAGES_AN_HOUR = 150
+_FILTER_PAGES: dict = {"hour": 0}
+
+
+def _walks_filters(request: Request) -> bool:
+    if not (request.url.query and request.url.path in SAVING_CRAWL_PATHS) or request.method != "GET" \
+            or SEARCH_ENGINE_AGENT.search(request.headers.get("user-agent", "")):
+        return False
+    # (Cloudflare, in front of Render, names the visitor; the forwarded list may end with its own shared address)
+    hour, who = time.time() // 3600, request.headers.get("cf-connecting-ip") or client_id(request)
+    if _FILTER_PAGES["hour"] != hour:
+        _FILTER_PAGES.clear()
+        _FILTER_PAGES["hour"] = hour
+    _FILTER_PAGES[who] = _FILTER_PAGES.get(who, 0) + 1
+    if _FILTER_PAGES[who] == FILTER_PAGES_AN_HOUR + 1:
+        log.info("traffic: one address opened %d filter pages this hour (%s): the rest wait", FILTER_PAGES_AN_HOUR,
+                 request.headers.get("user-agent", "")[:80])
+    return _FILTER_PAGES[who] > FILTER_PAGES_AN_HOUR
+
+
 @app.middleware("http")
 async def _crawlers_later(request: Request, call_next):
     """While traffic is saved: a crawler on the filter pages is told to come back later (503 + Retry-After, which search
     engines read as "try again", not as a removed page). When the month is nearly used up (level 2), on every page: search
     engines still get some (_search_engine_turn). People, the phone app, our own jobs and link previews are served."""
     level, path = saving_traffic(), request.url.path
+    if _walks_filters(request):
+        return Response("", status_code=429, headers={"Retry-After": "3600", "Cache-Control": "no-store"})
     if (level and is_bot(request) and not path.startswith(SAVING_ALWAYS)
             and not LINK_PREVIEW_AGENT.search(request.headers.get("user-agent", ""))
             and ((request.url.query and path in SAVING_CRAWL_PATHS) if level == 1 else not _search_engine_turn(request))):
@@ -1918,6 +1987,9 @@ async def _count_page_views(request: Request, call_next):
     body = body[:at] + script + body[at:] if at >= 0 else body + script
     headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
     return Response(body, status_code=response.status_code, headers=headers, background=response.background)
+
+
+app.add_middleware(_LightAnswers)  # (the outermost: what the others add to a page is cut too)
 
 
 # ---------- the owner's /admin page (app/admin.py): off unless ADMIN_PASSWORD is set ----------
@@ -2184,8 +2256,8 @@ _CLOCK = {"on": False, "rounds": 0, "last_job": None, "last_at": None, "last_err
 # 12:41 UTC). The server counts what it sent this month (_traffic_watch) and saves by itself: level 1 when the month runs
 # ahead of an even pace (jobs less often, crawlers later on the filter pages: ~60 KB each, hundreds a day), level 2 when
 # what is left no longer covers the days left (no price list, crawlers later everywhere). Both end by themselves.
-TRAFFIC_MONTH_MB = 5120
-TRAFFIC_SPARE_MB = 220       # never planned for: what a restart loses of the count, and a busy last day
+TRAFFIC_MONTH_MB = 5000      # (5,120; the count itself runs ~100 low: what a restart loses, and 1 January's first hours)
+TRAFFIC_SPARE_MB = 220       # never planned for: a busy last day
 TRAFFIC_HEAD_START_MB = 300  # a busy first day is no reason to save
 TRAFFIC_HARD_DAY_MB = 75     # what a day still takes at level 1-2 (measured 28-30 December: 68-90)
 TRAFFIC_EVERY = 5 * 60
@@ -2249,11 +2321,12 @@ def traffic_level(mb: float, now: float, level: int = 0) -> int:
 
 def billed_mb() -> float:
     """About what Render counts of this server's sent MB since it started. The container's own number is higher: the
-    health checks (~2 MB an hour), the acknowledgements of what it downloads (~3%) and the pages before the edge packs
-    them (_PlainCount) aren't billed."""
+    pages before the edge packs them (_PlainCount: to a fifth, but some visitors take them unpacked, so 0.3 on average),
+    the health checks and the acknowledgements of what it downloads aren't billed. Fitted to Render's graph of
+    1 January 07:10 - 2 January 07:00 UTC: 196 MB billed of 527 sent."""
     net = net_mb()
     up = (time.monotonic() - _STARTED) / 3600
-    return max(0.0, net.get("net_out_mb", 0) - 0.03 * net.get("net_in_mb", 0) - 2 * up - 0.8 * _PLAIN_SENT[0] / 1e6)
+    return max(0.0, net.get("net_out_mb", 0) - 0.02 * net.get("net_in_mb", 0) - 0.3 * up - 0.7 * _PLAIN_SENT[0] / 1e6)
 
 
 def _count_traffic(now: float | None = None) -> None:
