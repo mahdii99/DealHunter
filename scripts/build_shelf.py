@@ -1,7 +1,7 @@
-"""Reads the shelf's shops (app/shelf.py SHOPS) into one SQLite file: python -m scripts.build_shelf out/shelf.db.gz
+"""Reads the shelf's shops (app/shelf.py SHOPS and PAGES) into one SQLite file: python -m scripts.build_shelf out/shelf.db.gz
 
 Run by .github/workflows/shelf.yml. Each shop's public product data only (WooCommerce's Store API, Shopify's
-products.json), robots.txt first, our own crawler name, one page at a time per shop with a pause. The shops are read
+products.json), or the category pages of a shop that has none, robots.txt first, our own crawler name, one page at a time per shop with a pause. The shops are read
 side by side. A shop that fails keeps the products it had in the previous file for a day."""
 import asyncio
 import gzip
@@ -36,6 +36,35 @@ async def _get(client: httpx.AsyncClient, url: str) -> httpx.Response | None:
     return None
 
 
+async def _read_pages(client: httpx.AsyncClient, rules: RobotFileParser, addresses: list[str]) -> list:
+    """The products of a shop's category pages, each category until a page brings nothing new."""
+    found: dict = {}
+    for address in addresses:
+        seen: set[str] = set()  # of this category (a product can be in two of them)
+        for n in range(1, MAX_PAGES + 1 if "{n}" in address else 2):
+            url = address.replace("{n}", str(n))
+            if not rules.can_fetch(UA, url):
+                break
+            r = await _get(client, url)
+            got = (await asyncio.to_thread(catalog.read_listing, r.text, str(r.url))
+                   if r is not None and r.status_code == 200 else [])
+            await asyncio.sleep(PAUSE)
+            if not {p.url for p in got} - seen:
+                break
+            seen.update(p.url for p in got)
+            for p in got:
+                found.setdefault(p.url, p)
+    return list(found.values())
+
+
+async def _with_trust(client: httpx.AsyncClient, base: str, kind: str, products: list) -> dict:
+    home = await _get(client, base + "/")
+    if home is None or home.status_code != 200:
+        return {"error": "home page not read"}
+    score, signals = trust.page_signals(home.text, str(home.url), True)
+    return {"kind": kind, "products": products, "trust": score, "signals": signals}
+
+
 async def read_shop(client: httpx.AsyncClient, domain: str) -> dict:
     """{"products", "trust", "signals"} of one shop, or {"error"}."""
     base = f"https://{domain}"
@@ -50,6 +79,9 @@ async def read_shop(client: httpx.AsyncClient, domain: str) -> dict:
                     lambda t, u: shopify.parse_collection(t, u, trust.store_name(base), name_option=False)
                     if t.lstrip().startswith('{"products"') else None),
     }
+    if domain in shelf.PAGES:
+        products = await _read_pages(client, rules, shelf.PAGES[domain])
+        return await _with_trust(client, base, "pages", products) if products else {"error": "no products read"}
     why = "no public product data"
     for kind, (address, size, parse) in kinds.items():
         if not rules.can_fetch(UA, address.format(n=1)):
@@ -70,11 +102,7 @@ async def read_shop(client: httpx.AsyncClient, domain: str) -> dict:
             n += 1
             await asyncio.sleep(PAUSE)
         if products:
-            home = await _get(client, base + "/")
-            if home is None or home.status_code != 200:
-                return {"error": "home page not read"}
-            score, signals = trust.page_signals(home.text, str(home.url), True)
-            return {"kind": kind, "products": products, "trust": score, "signals": signals}
+            return await _with_trust(client, base, kind, products)
     return {"error": why}
 
 
@@ -141,5 +169,5 @@ async def build(out: str, shops: list[str]) -> int:
 
 if __name__ == "__main__":
     path = sys.argv[1] if len(sys.argv) > 1 else "shelf.db.gz"
-    if asyncio.run(build(path, sys.argv[2:] or shelf.SHOPS)) < 1000 and not sys.argv[2:]:
+    if asyncio.run(build(path, sys.argv[2:] or [*shelf.SHOPS, *shelf.PAGES])) < 1000 and not sys.argv[2:]:
         sys.exit("too few products: the last file stays")
